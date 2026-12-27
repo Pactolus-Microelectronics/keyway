@@ -406,6 +406,8 @@ class Hub:
 
     EVERY = 4  # seconds between two questions for the voltage
     QUIET = 1  # so long nobody has said anything
+    LATEST = 30  # after so long we ask also if somebody always says something. It takes 0.02 s
+    PRESS = 2  # so long the blue button can be silent in the middle of its work. The slowest answer takes a quarter of a second
     ACT = 20  # so long an act of a page can be silent. Then the page is gone
     TABS = 4  # A browser opens six connections to one address, for all its tabs together, and each page holds one for ever: its stream.
     # With six pages, no button worked any more in any of them, and a click could be sent much later.
@@ -413,7 +415,7 @@ class Hub:
     def __init__(self, port):
         self.port, self.pages, self.answers, self.lock, self.board = port, [], queue.Queue(), threading.Lock(), None
         self.counts = {"reconnects": 0, "restarts": 0}
-        self.pressed = False  # the next JSON line belongs to the blue button
+        self.pressed = False  # or the time of the last whole line of a press. The next JSON line belongs to the blue button
         self.presses = 0  # commands of the blue button. A short press sends two: plug and check
         self.window = queue.Queue()
         threading.Thread(target=self.print_all, daemon=True).start()
@@ -482,8 +484,10 @@ class Hub:
             return self.answer_to_us(clean, mine)
         self.talked = time.monotonic()
         if line.startswith("~press "):
-            self.pressed = True
+            self.pressed = self.talked
             self.presses += 1
+        elif self.pressed and clean[:1] == "~":  # only a whole line, so garbage can't keep a press alive
+            self.pressed = self.talked
         if line[:1] == "{" and self.pressed:
             self.pressed = False
             try:
@@ -502,18 +506,23 @@ class Hub:
         with contextlib.suppress(ValueError, RecursionError):
             answer = json.loads(line) if line[:1] == "{" else {}
             if answer.get("r") == "hello":
-                self.valid = answer
+                self.valid = True
+                self.supply.reading(answer)  # at once: the end of this answer may never come
 
     def free(self):
         """Is this a moment in which our question disturbs nobody?"""
         now = time.monotonic()
-        return (now - self.asked > self.EVERY and now - self.talked > self.QUIET and not self.pressed and not self.board.why
+        quiet = now - self.talked > self.QUIET or now - self.asked > self.LATEST
+        return (now - self.asked > self.EVERY and quiet and not self.pressed and not self.board.why
                 and all(now - t > self.ACT for t in list(self.acts.values())))
 
     def watch_supply(self):
         """Asks the real board for its voltage, again and again, as long as Keyway runs."""
         while not getattr(self.board, "over", False):
             time.sleep(min(0.2, self.EVERY))
+            if (pressed := self.pressed) and time.monotonic() - pressed > self.PRESS:  # noise has eaten its end, and each page waits for that too
+                self.pressed = False
+                self.tell({"line": '{"r":"err","m":"noise"}'})
             if self.board and self.board.kind == "real" and self.lock.acquire(blocking=False):  # if somebody has it, it isn't our moment
                 try:
                     if self.free():
@@ -525,7 +534,7 @@ class Hub:
         """One hello of our own. The board answers it in about 0.02 s, and whoever wants to talk now waits so long.
         If noise has eaten the end of our line, the board waits for it. So an empty line follows after 0.5 s, and it ends the half one.
         After the usual patience the board is silent for everybody. Then the link opens again: a late answer must not reach somebody else."""
-        self.valid, self.mine, self.asked = None, queue.Queue(), time.monotonic()
+        self.valid, self.mine, self.asked = False, queue.Queue(), time.monotonic()
         try:
             self.board.send("hello")
             try:
@@ -534,9 +543,9 @@ class Hub:
                 self.board.send("")
                 self.mine.get(timeout=self.board.PATIENCE)
                 with contextlib.suppress(queue.Empty):
-                    self.mine.get(timeout=0.2)  # the board was only slow, so there are two answers
-            if not self.board.why:
-                self.supply.reading(self.valid)
+                    self.mine.get(timeout=1)  # the board was only slow, so there are two answers
+            if not self.valid and not self.board.why:
+                self.supply.reading(None)
         except queue.Empty:
             self.board.drop(SILENT)
         finally:

@@ -1164,6 +1164,87 @@ class Question(Supplied):
         self.world.open["COM5"].push(b'{"r":"heal"}\n')
         soon(lambda: len(board.commands) > before, LONG)
 
+    def garbage(self, every):
+        """Something sends rubbish again and again, until the test ends."""
+        stop = threading.Event()
+
+        def noise():
+            while not stop.wait(every):
+                self.world.open["COM5"].push(b"\xf3\x81\n")
+        threading.Thread(target=noise, daemon=True).start()
+        self.addCleanup(stop.set)
+
+    def test_a_press_without_an_end(self):
+        """Noise eats the last line of a press. After PRESS seconds of silence it is over, also if something sends rubbish all the time."""
+        board = self.start(1800)
+        self.shows("in range", 1800)
+        for name, seconds in ("PRESS", 0.5), ("LATEST", 1):
+            p = mock.patch.object(keyway.Hub, name, seconds)
+            p.start()
+            self.addCleanup(p.stop)
+        for noise in False, True:
+            if noise:
+                self.garbage(0.02)
+            soon(lambda: not self.hub.mine, LONG)
+            self.world.open["COM5"].push(b"~press heal\n~fram r 002000 1024\n")
+            soon(lambda: self.hub.pressed, LONG)
+            self.assertLess(0.3, soon(lambda: not self.hub.pressed, LONG))
+            before = board.commands.count("hello")
+            soon(lambda: board.commands.count("hello") > before, LONG)
+            lines = [m["line"] for m in self.page.heard if "line" in m]
+            self.assertEqual(lines[lines.index("~press heal"):], ["~press heal", "~fram r 002000 1024", '{"r":"err","m":"noise"}'])  # or the page would take the next answer for the end
+            self.assertEqual(self.ask("check")["ok"], 15)
+            self.page.heard.clear()
+
+    def test_a_long_press_is_not_over(self):
+        """Its lines come one after the other, and each one gives it more time."""
+        self.start(1800, every=99)
+        with mock.patch.object(keyway.Hub, "PRESS", 0.6):
+            for line in b"~press heal", b"~fram r 002000 1024", b"~crc 0 1111 1111", b"~crc 1 1111 1111", b"~crc 2 1111 1111":
+                self.world.open["COM5"].push(line + b"\n")
+                time.sleep(0.35)
+            self.assertTrue(self.hub.pressed)
+        self.world.open["COM5"].push(b'{"r":"heal"}\n')
+        soon(lambda: not self.hub.pressed, LONG)
+        self.assertNotIn("noise", str(self.page.heard))
+
+    def test_a_good_line_counts_although_its_end_is_lost(self):
+        """The board says 2,600 mV in a whole line. Then the cable goes, the board starts again, or ~irq is damaged."""
+        for fault in "pull", "restart", b"\xff":
+            with self.subTest(fault):
+                board = self.start(1800)
+                self.shows("in range", 1800)
+                soon(lambda: not self.hub.mine, LONG)
+                hear, said = board.heard, []
+
+                def once(data, hear=hear, said=said, fault=fault):
+                    if data != b"hello\n" or said:
+                        return hear(data)
+                    self.mv = 2600
+                    line = hear(data)[0].split(b"\n")[0] + b"\n"
+                    self.now = self.top = 1800  # and nobody will ever measure it again
+                    said.append(line)
+                    return {"pull": (line, "pull"), "restart": (line + b'{"r":"boot"}\n', None)}.get(fault, (line + b"~irq\xff 6\n", None))
+                board.heard = once
+                soon(lambda: self.page.supply[-1]["high"] == 2600, LONG)
+                self.hub.board.close()
+
+    def test_garbage_without_a_pause(self):
+        """It can't stop the question for ever. But an act of a page can."""
+        board = self.start(1800, quiet=0.3)
+        self.shows("in range", 1800)
+        with mock.patch.object(keyway.Hub, "LATEST", 1.5):
+            self.garbage(0.05)
+            time.sleep(0.2)
+            self.mv = 2600
+            self.assertGreater(soon(lambda: self.page.supply[-1]["mv"] == 2600, LONG), 0.5)  # it waited for a pause first
+            self.request("POST", "/api/cmd", "check", **self.me, **{"X-Page": "one"})
+            before = len(board.commands)
+            time.sleep(2.5)
+            self.assertEqual(len(board.commands), before)
+            self.request("POST", "/api/rest", "", **self.me, **{"X-Page": "one"})
+            soon(lambda: len(board.commands) > before, LONG)
+
     def test_a_question_that_gets_lost(self):
         """Noise eats the end of the line, or all of it. The next command must not find half a line in the board."""
         board = self.start(1800)
@@ -1189,11 +1270,11 @@ class Question(Supplied):
         board = self.start(1800)
         self.shows("in range", 1800)
         hear = board.heard
-        for delay in 0.45, 0.55, 0.7, 1.5:
+        for delay, gap in (0.45, 0.05), (0.55, 0.05), (0.7, 0.05), (0.7, 0.8), (1.5, 0.05):
             soon(lambda: not self.hub.mine, LONG)
             late = []  # all answers from our question on, until they come, one after the other
 
-            def slow(data, delay=delay, late=late):
+            def slow(data, delay=delay, gap=gap, late=late):
                 if data != b"hello\n" and not late:
                     return hear(data)
                 late.append(hear(data)[0])
@@ -1202,7 +1283,7 @@ class Question(Supplied):
                         board.heard = hear
                         for answer in late:
                             self.world.open["COM5"].push(answer)
-                            time.sleep(0.05)
+                            time.sleep(gap)
                     threading.Timer(delay, come).start()
                 return b"", None
             board.heard = slow
