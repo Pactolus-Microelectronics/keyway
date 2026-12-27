@@ -12,10 +12,17 @@
 # firmware/h6.elf. Only for a board WITHOUT the F-RAM. See firmware/h6.c.
 set -e
 cd "$(dirname "${BASH_SOURCE[0]}")"   # not $0: flash.sh reads this file too
+# The firmware goes into the folder OUT. flash.sh has one of its own, so that no other window can change its file.
+[ "${BASH_SOURCE[0]}" != "$0" ] || OUT=firmware
+# The old files go first. If anything below fails, nobody can take yesterday's firmware for the new one.
+rm -f $OUT/keyway-hw.elf $OUT/h6.elf
+MV=0                                  # what a person has measured, in millivolts
 SUPPLY=
-ELF=firmware/keyway-hw.elf
+ELF=$OUT/keyway-hw.elf
+H6=
 if [ "$*" = --h6 ]; then
-  ELF=firmware/h6.elf
+  ELF=$OUT/h6.elf
+  H6=yes
 elif [ $# -gt 0 ]; then
   [ "$1" = --i-measured ] && [ $# -le 2 ] || { echo "I don't know \"$*\". Use one of these, or nothing: --i-measured 1.80 or --h6"; exit 1; }
   [[ ${2-} =~ ^1\.[0-9]{2,3}$ ]] || { echo "After --i-measured, type the volts that your multimeter shows at the F-RAM, with two or three digits after a point, for example 1.80"; exit 1; }
@@ -38,7 +45,7 @@ need arm-none-eabi-gcc "Install STM32CubeIDE from st.com, or the Arm GNU toolcha
 F="-mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16 -Os -Wall -Wextra -Werror -ffunction-sections -fno-builtin
   -nostdlib -nostartfiles -T firmware/link.ld -Wl,--gc-sections,-z,noexecstack"
 
-if [ $ELF = firmware/h6.elf ]; then
+if [ $H6 ]; then
   arm-none-eabi-gcc $F firmware/startup.s firmware/h6.c firmware/uart.c -lgcc -o $ELF
   arm-none-eabi-size $ELF
   echo "ATTENTION: this is the H6 wire test, NOT the show. The F-RAM must not be in its place."
