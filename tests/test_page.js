@@ -9,11 +9,11 @@ const freePort = () => new Promise(r => { const s = net.createServer().listen(0,
 
 /* One Keyway with a fake board, and a page in the browser. */
 class Show {
-  static async start(browser, { real = BARE, still = true } = {}) {
+  static async start(browser, { real = BARE, still = true, mv = '0 0' } = {}) {
     const s = new Show(); Show.all.push(s); s.browser = browser; s.port = await freePort(); s.said = '';
     s.kw = spawn(python, ['-u', __dirname + '/fake/bench.py', 'start', '--quiet', '--http', s.port], { stdio: ['pipe', 'pipe', 'pipe'] });
     s.kw.stdout.on('data', d => s.said += d); s.kw.stderr.on('data', d => s.said += d);
-    await s.hand('real ' + real);
+    await s.hand('real ' + real); await s.hand('mv ' + mv);
     await until(() => s.said.includes('Now try this'), 'start');
     await s.open(still);
     return s;
@@ -222,6 +222,28 @@ const tests = {
     await sleep(300); assert.match(await s.text('#wk'), /10 of 11 weeks run on the real chip/); assert((await s.dark()).includes(6));
     await s.hand('gone make'); await s.act(6); await s.click('Make it'); assert.match(await s.words(), /exists.*With the real F-RAM it would stay/);
     await sleep(300); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/); assert.deepStrictEqual((await s.dark()).filter(w => ![5, 8, 11, 12].includes(w)), []);
+    return s;
+  },
+  async 'a voltage that is too high stands above everything, and the first order is the 1.8 V stick'(b) {
+    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 1800' }), OFF = /^Switch the 1\.8 V stick off now\. .*2,600 mV.*Pulling USB does not help/;
+    const seen = () => s.page.eval(`(e => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.height > 40 && r.width > innerWidth * .9 && r.bottom <= innerHeight && r.top <= document.querySelector('h1').getBoundingClientRect().top && parseFloat(c.fontSize) >= 20 && c.visibility === 'visible'; })(document.getElementById('alarm'))`);
+    await until(async () => OFF.test(await s.text('#alarm')), 'the order, before anybody has pressed a button', 3000); assert(await seen());
+    await s.click('Connect'); for (const n of [1, 2, 3, 4, 5, 6]) { await s.act(n); assert.match(await s.text('#alarm'), OFF); assert(await seen(), 'act ' + n); }
+    assert.doesNotMatch(await s.words(), /not dangerous/);
+    await s.hand('mv 0 1800'); await until(async () => /^The board measures no high voltage any more\. Now unplug USB/.test(await s.text('#alarm')), 'the page asks again by itself, and says what comes next', 8000);
+    await s.hand('mv 1800 1800'); await s.act(1); await s.click('Connect'); assert.strictEqual(await s.page.eval(`document.getElementById('alarm').getBoundingClientRect().height`), 0);
+    return s;
+  },
+  async 'a voltage that is too low is not dangerous'(b) {
+    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '1000 1800' }); await s.click('Connect');
+    assert.match(await s.words(), /1,000 mV, and that is too low, but not dangerous: the 1\.8 V stick is set too low, or a contact is loose/); assert.doesNotMatch(await s.words(), /off now/i);
+    assert.strictEqual(await s.page.eval(`document.getElementById('alarm').getBoundingClientRect().height`), 0);
+    return s;
+  },
+  async 'the voltage goes up in the middle of the show'(b) {
+    const s = await Show.start(b, { real: ALL, mv: '1800 1800' }); await s.click('Connect'); await s.act(3);
+    await s.hand('mv 2600 1800'); await s.hand('real 5,7,8,11,12'); await s.hand('plan ~fram w 002384 1\\n|~fram lost\\n'); await s.post('poke 900 11');
+    await until(async () => /^Switch the 1\.8 V stick off now/.test(await s.text('#alarm')), 'the board gives the F-RAM up, and the page asks why', 3000);
     return s;
   },
   async 'a name with a line in it'(b) {
