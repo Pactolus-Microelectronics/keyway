@@ -295,7 +295,7 @@ const tests = {
       if (kind !== 'two and two') { const now = await s.stick(); await s.hand('pull'); put(now); await s.hand('plug'); await s.back(); } // the page finds this card on the stick, and takes it for the original
       for (let mask = 1; mask < 16; mask++) {
         put(await s.stick()); await until(async () => (await s.stick()).equals(was), 'the old card is back'); for (const [i, at] of [655, 719, 783, 852].entries()) if (mask >> i & 1) await s.post(`poke ${at} ${(was[at] ^ 0x55).toString(16)}`);
-        await sleep(20); await s.idle(); await s.act(4);
+        await until(async () => (await s.words()).startsWith(`Byte ${[655, 719, 783, 852][31 - Math.clz32(mask)]} is broken`), 'the page hears the last damage'); await s.idle(); await s.act(4);
         for (const press of ['first', 'second']) { const damaged = broken(await s.stick()); await s.page.eval(`document.querySelector('#tools .go').disabled = false`); await s.click('Heal'); await s.truth(was, damaged, `${kind}, damage ${mask}, ${press} press`); met.add((await s.words()).split(' | ')[0].replace(/:.*/, '')); }
       }
     }

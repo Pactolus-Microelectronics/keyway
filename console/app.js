@@ -371,13 +371,16 @@ function compare(was, now) {
   });
   if (!gone.length && !fresh.length && !moved.length) return null;
   const other = (fresh[0] || last)?.maker === 'Intel' ? 'AMD' : 'Intel', alone = keys.delete('controller voltage'), many = keys.size > 1;
-  return { title: gone.length ? 'A profile is missing now' : `Every key fits, but ${fresh.length ? 'there is a new profile' : many ? 'some numbers have changed' : 'a number has changed'}`,
+  const why = gone.length ? 'a profile is missing' : fresh.length ? 'there is a new profile' : many ? 'some numbers have changed' : 'a number has changed';
+  return { why, title: gone.length ? 'A profile is missing now' : `Every key fits, but ${why}`,
     text: [...gone.length || fresh.length ? [`Before: ${speedText(was)}. Now: ${speedText(now)}.`] : [], ...moved].join(' '),
     from: (fresh.length ? ` The board made the new profile from ${other}\u2019s copy.` : '') + (keys.size ? ` The new number${many ? 's come' : ' comes'} from ${other}\u2019s copy: the two copies were not the same.` : '') + (alone ? ' AMD\u2019s copy does not hold the controller voltage, so the board wrote its usual value.' : '') };
 }
 const whole = c => BLOCKS.every(b => fits(c, b)), another = c => { origin = whole(c) ? c.slice() : null; }, sameCard = c => c.every((v, a) => a >= 640 || v === card[a]); // the open half tells which card it is
 const repairs = () => (thumbs[9] || []).reduce((n, v, a) => n + (a % 4 === 3 && v), 0); // each entry of the repair log ends with 1
 const NOT_SEEN = 'This page did not see the card before the damage, so it can\u2019t compare them.';
+/* The same for Check: the page remembers what a heal has changed until another card comes. */
+const remember = () => { const d = origin && compare(origin, card); return !origin ? NOT_SEEN : d ? `But ${d.why}. ${d.text}` : 'This card is healthy.'; };
 /* Every key fits. Is it the old card, too? */
 function healthy(next, diff) {
   const differ = (from, to) => { let n = 0; for (let q = from; q < to; q++) n += next[q] !== origin[q]; return n; };
@@ -544,7 +547,7 @@ async function play(line, a) {
   if (!connected && c !== 'hello' && c !== 'map') { const m = await send('map'); slots = Object.fromEntries(m.slots); connected = true; sweep = 1; await take(await fetchCard()); if (c === 'poke') { ref[a.a] = parseInt(a.was, 16); another(ref); } if (c === 'heal' && a.broken) origin = null; }
   if (c === 'poke') { if (!document.querySelector('.bench')) go('break'); card[a.a] = parseInt(a.now, 16); const k = BLOCKS.findIndex(b => a.a < b.at + b.len); state[k] = 0; lampPaint(); paint(a.a); tone(170, .12, 'square'); tell(''); verdict = 0; kd = -600; cur = k; lockV = card[BLOCKS[k].at + BLOCKS[k].len - 2] | card[BLOCKS[k].at + BLOCKS[k].len - 1] << 8; teeth.fill(0); drawLock(); say(`Byte ${a.a} is broken: ${a.was} became ${a.now}`, 'Is it noticed? Check the card.'); await wait(130); }
   else if (c === 'check' && (act === 'file' || act === 'make')) { state = BLOCKS.map((_, k) => a.ok >> k & 1 ? 1 : 2); lampPaint(); }
-  else if (c === 'check') { const bad = await showCheck(a); say(bad ? `${names(bad)} ${bad & bad - 1 ? 'are' : 'is'} damaged` : 'All four keys fit', bad ? 'The key is calculated from the bytes. One wrong byte is enough to spoil it.' : 'This card is healthy.'); }
+  else if (c === 'check') { const bad = await showCheck(a); say(bad ? `${names(bad)} ${bad & bad - 1 ? 'are' : 'is'} damaged` : 'All four keys fit', bad ? 'The key is calculated from the bytes. One wrong byte is enough to spoil it.' : remember()); }
   else if (c === 'heal') await showHeal(a);
   else if (c === 'write') await (act === 'heal' && (a.err || isBox()) ? showLabel(a) : showWrite(a));
   else if (c === 'file') await showFile(a);

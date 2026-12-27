@@ -43,7 +43,7 @@ function open(change = (_, answers) => answers, card) {
     async press(text, act) {
       await pause(20);
       if (act) find('acts').onclick({ target: { closest: () => ({ dataset: { a: act } }) } });
-      const button = find('tools').querySelectorAll('button').find(b => b.textContent === text);
+      const button = [...find('tools').querySelectorAll('button'), ...find('view').querySelectorAll('button')].find(b => b.textContent === text);
       assert(button && !button.disabled, `no button "${text}"`);
       button.onclick();
       for (const end = Date.now() + 9000; busy(); await pause(20)) assert(Date.now() < end, `"${text}" doesn't end`);
@@ -180,6 +180,21 @@ const tests = {
       if (gone.length) assert(/profile is missing/.test(heal), 'a profile is gone');
       if (fresh.length) assert(/new profile/.test(heal), 'a profile is new');
     });
+  },
+  async 'after Heal, Check remembers what is not as before'() {
+    await everyDamage(({ was, now, heal, check, again, broken }) => {
+      if (broken.length) return assert(/damaged/.test(check) && check === again, 'damaged');
+      const a = numbers(was), b = numbers(now), other = [...Object.keys(a), ...Object.keys(b)].filter(k => a[k] !== b[k]);
+      assert.strictEqual(check, again, 'the same in act 3 and act 4'); assert(check.startsWith('All four keys fit | '), 'the keys');
+      assert.strictEqual(/This card is healthy/.test(check), !other.length, 'healthy, or not');
+      for (const k of other) if (a[k] && b[k]) assert(check.includes(`${a[k]} is ${b[k]} now`), `it forgets ${k}`); else assert(/profile is missing|new profile/.test(check) && /Before: .*Now: /.test(check), `it forgets ${k}`);
+    });
+  },
+  async 'the same card again, and then another one'() {
+    const was = KINDS["1 of Intel's and 2 of AMD's"], p = open(undefined, was); await p.press('Connect'); p.stick[900] ^= 0x55;
+    await p.press('Check', 'heal'); await p.press('Heal'); assert.match(p.title, /^A profile is missing now/);
+    await p.press('Connect', 'connect'); await p.press('Check', 'heal'); assert.match(p.words, /^All four keys fit \| But a profile is missing\. Before: /);
+    await p.press('1UD5-6000', 'connect'); await p.press('Check', 'heal'); assert.strictEqual(p.words, 'All four keys fit | This card is healthy.');
   },
 };
 (async () => {
