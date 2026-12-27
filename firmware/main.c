@@ -115,10 +115,16 @@ static void unbuild(void) {
     }
     put("\"}\n");
 }
+/* The F-RAM has two locks (fram.c), and "hello" shows both: "mv" is what the board measures now, and
+   "typed" is what a person has measured and typed at the build. 0: nobody did. */
+#ifndef FRAM_HAND_MV
+#define FRAM_HAND_MV 0
+#endif
 static void run(const char *p) {
     if (word(&p, "hello")) {
         put("{\"r\":\"hello\",\"fw\":\"keyway 0.1\",\"cpu\":\""); hex(*(volatile uint32_t *)0xE000ED00, 8);
-        put("\",\"fram\":\""); hex(fram_id(), 8); put("\",\"mv\":"); num(rail_mv()); put(",\"real\":"); put(board_real()); put("}\n");
+        put("\",\"fram\":\""); hex(fram_id(), 8); put("\",\"mv\":"); num(rail_mv());
+        put(",\"typed\":"); num(FRAM_HAND_MV); put(",\"real\":"); put(board_real()); put("}\n");
     } else if (word(&p, "map")) {
         put("{\"r\":\"map\",\"slots\":[");
         for (uint32_t s = 1, some = 0; s <= STICK; s++) {
@@ -157,6 +163,7 @@ static void run(const char *p) {
     else if (word(&p, "write")) build(0);
     else if (word(&p, "make")) build(1);
     else if (word(&p, "file")) unbuild();
+    else if (word(&p, "test")) { board_test(); put("{\"r\":\"test\",\"seconds\":20}\n"); }
     else if (word(&p, "poke")) {
         uint32_t a = number(&p, 10);
         uint8_t v = (uint8_t)number(&p, 16), was;

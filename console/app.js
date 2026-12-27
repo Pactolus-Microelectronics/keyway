@@ -96,17 +96,23 @@ function pump() {
 }
 // Without the real F-RAM, ordinary memory of the processor stands in for it. The page must say so.
 const realFram = () => real.includes(6);
-const COMMANDS = { hello: 'Who are you?', map: 'Which cards do you hold?', dump: 'Send me the bytes', plug: 'Put this card on the stick', read: 'Decode the card', check: 'Check all four blocks', heal: 'Heal what you can', poke: 'Break one byte', src: 'Send one line of the file', write: 'Write both formats', file: 'Read the card as a file', make: 'Make a new card' };
+// The F-RAM opens only when a person has typed its voltage and the board measures a good one (firmware/fram.c).
+const locked = h => realFram() || !real.length ? ''
+  : !h.typed ? ' It stays locked: nobody has typed its voltage of today (flash.sh --i-measured).'
+  : h.mv < 1710 || h.mv > 1890 ? ` It stays locked: a person typed ${big(h.typed)} mV, but the board measures ${h.mv ? 'another voltage' : 'none'}.`
+  : ' Both locks are open, but it is not in use. Press the black button; if that does not help, look at its wires.';
+const millivolt = mv => `${big(mv)} mV${mv > 2800 ? ' or more' : ''}`;    // the board's own supply is the end of its scale
+const COMMANDS = { hello: 'Who are you?', map: 'Which cards do you hold?', dump: 'Send me the bytes', plug: 'Put this card on the stick', read: 'Decode the card', check: 'Check all four blocks', heal: 'Heal what you can', poke: 'Break one byte', src: 'Send one line of the file', write: 'Write both formats', file: 'Read the card as a file', make: 'Make a new card', test: 'Show that lights, sound and button work' };
 const logCmd = (c, from) => log((COMMANDS[c.split(' ')[0]] || c) + (from === 'script' ? ' (script)' : ''), '> ' + c, [5, 11], ['laptop', 'usart', 'cpu'], 'cmd');
-let lamp = null;
 function heard(l) {
-  if (l[0] !== '~') { if (l.startsWith('{"r":"hello"')) { try { real = JSON.parse(l).real || []; } catch {} part.framText.textContent = realFram() ? '2 MB' : 'stand-in'; log('Pins PA2 and PA3 belong to USART2 now', 'GPIOA_MODER and GPIOA_AFRL, set at start-up', [12], ['cpu']); } return; }
+  if (l[0] !== '~') { if (l.startsWith('{"r":"hello"')) { try { real = JSON.parse(l).real || []; } catch {} part.framText.textContent = realFram() ? '2 MB' : 'stand-in'; log('Pins PA2 and PA3 belong to USART2 now', 'GPIOA_MODER and GPIOA_AFRL, set at start-up', [12], ['cpu']); const mv = real.includes(7) && +l.match(/"mv":(\d+)/)?.[1]; if (mv) log(`Pin PC1 measures ${millivolt(mv)}`, 'ADC1 channel 11 on pin PC1, compared with VREFINT', [7], ['cpu']); } return; }
   const w = l.slice(1).split(' ');
-  if (w[0] === 'fram') { const n = +w[3]; log(`${w[1] === 'r' ? 'Read' : 'Wrote'} ${big(n)} byte${n === 1 ? '' : 's'} ${w[1] === 'r' ? 'from' : 'to'} the F-RAM`, `${realFram() ? '' : 'ordinary memory stands in for: '}SPI ${w[1] === 'r' ? '03h read' : '02h write'}, address 0x${w[2]}`, [3, 6], ['cpu', 'spi', 'fram']); }
+  if (w[0] === 'fram') { const n = +w[3]; log(`${w[1] === 'r' ? 'Read' : 'Wrote'} ${big(n)} byte${n === 1 ? '' : 's'} ${w[1] === 'r' ? 'from' : 'to'} the F-RAM`, `${realFram() ? '' : 'ordinary memory stands in for: '}SPI ${w[1] === 'r' ? '03h read' : '02h write'}, address 0x${w[2]}`, [6], ['cpu', 'spi', 'fram']); }
   else if (w[0] === 'crc') log(`${BLOCKS[w[1]].n}: the key ${w[2] === w[3] ? 'fits' : 'does not fit'}`, `calculated ${w[2]}, stored ${w[3]}`, [], ['cpu']);
   else if (w[0] === 'press') log(`The blue button: ${COMMANDS[w[1]] || w[1]}`, '> ' + w.slice(1).join(' '), [4], ['cpu'], 'cmd');
-  else if (w[0] === 'light') lamp = w;
-  else if (w[0] === 'tone' && lamp) { log(`${BLOCKS[lamp[1]].n} light ${lamp[2] === '1' ? 'on' : 'blinks'}, note ${big(+w[1])} Hz`, real.includes(9) ? '' : 'only on this page, nothing is connected to the board yet', [3, 9, 10, 13], ['cpu', 'out', 'lamps']); lamp = null; }
+  else if (w[0] === 'light') log(`${BLOCKS[w[1]].n} light ${w[2] === '1' ? 'on' : 'blinks'}`, real.includes(10) ? `TIM4 channel ${+w[1] + 1} on pin PD${+w[1] + 12}` : 'only on this page, there is no light on the board yet', [3, 9, 10, 13], ['cpu', 'out', 'lamps']);
+  // The board can't know if a piezo is connected, so we only say what the pin does.
+  else if (w[0] === 'tone') log(`Note of ${big(+w[1])} Hz`, real.includes(9) ? 'TIM3 channel 1 on pin PC6. A piezo on that pin plays it' : 'only on this page, the board has no sound yet', [9, 10, 13], ['cpu', 'out', 'lamps']);
   else if (w[0] === 'irq') log(`Receive interrupt ran ${w[1]} times`, 'USART2_IRQHandler, once per letter', [8], ['usart', 'cpu']);
 }
 
@@ -154,15 +160,17 @@ function library(l = document.querySelector('.lib')) {
 }
 const connect = () => queueUp(async () => {
   say('Connecting', 'First the board tells who it is. Then it reads its list of cards.');
-  const h = await send('hello'), m = await send('map');
+  const h = await send('hello');
+  if (!h.fw.startsWith('keyway')) return say('This is not the show', `The board says: ${h.fw}. Write the show on it again with flash.bat.`);
+  const m = await send('map');
   slots = Object.fromEntries(m.slots);
   await tween(900, p => { sweep = p; drawChip(); });
   connected = true; library();
   for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 9]) { thumbs[i] = await fetchCard(i); drawChip(); await wait(90); }
   await take(await fetchCard()); drawChip();
   const real = Object.keys(slots).filter(i => i < 7).length;
-  say(`${real + (slots[7] ? 6 : 5)} of 2,048 places are in use`, `The F-RAM holds ${real} real RAM card${real > 1 ? 's' : ''},${slots[7] ? ' a card made here,' : ''} the card that is on the stick now, a repair log, a list with a second copy, and a test pattern.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : '') + (realFram() ? '' : ' Ordinary memory stands in for the F-RAM here, so nothing stays without power.')
-    + (!h.mv ? '' : h.mv < 1710 || h.mv > 1890 ? ` The F-RAM's supply is ${big(h.mv)} mV, but it needs 1,710 to 1,890.` : ` The board measures ${big(h.mv)} mV for the F-RAM.`));
+  say(`${real + (slots[7] ? 6 : 5)} of 2,048 places are in use`, `The F-RAM holds ${real} real RAM card${real > 1 ? 's' : ''},${slots[7] ? ' a card made here,' : ''} the card that is on the stick now, a repair log, a list with a second copy, and a test pattern.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : '') + (realFram() ? '' : ' Ordinary memory stands in for the F-RAM here, so nothing stays without power.') + locked(h)
+    + (!h.mv ? '' : h.mv < 1710 || h.mv > 1890 ? ` Pin PC1 measures ${millivolt(h.mv)}, but the F-RAM needs 1,710 to 1,890.` : ` Pin PC1 measures ${millivolt(h.mv)}. The F-RAM needs 1,710 to 1,890.`));
 });
 async function take(c, keep) { card = c; orig = null; if (!keep) ref = c.slice(); state = [0, 0, 0, 0]; if (document.querySelector('.rows')) rowsPaint(); }
 

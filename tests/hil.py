@@ -181,6 +181,7 @@ class Bench:
     def hello(self):
         self.info = self.b.sync()
         cpu = self.info["cpu"]
+        need(self.info["fw"].startswith("keyway"), f"the board says \"{self.info['fw']}\": write the show on it with flash.sh")
         if self.emulated:
             need(cpu == QEMU_CPU, f"the processor says {cpu}, and QEMU's Cortex-M4 says {QEMU_CPU}")
             return ABSENT, f"{self.info['fw']} answers, but {cpu} is QEMU's processor, not a real one"

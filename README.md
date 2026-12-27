@@ -60,17 +60,25 @@ You need Rust with the target `thumbv7em-none-eabihf`, and `arm-none-eabi-gcc`. 
 | Build for the emulator | `bash build.sh` |
 | Build for the STM32F407 Discovery | `bash build-hw.sh` |
 | Build and write it on the board | `bash flash.sh`, or double-click `flash.bat` |
+| The same, and the F-RAM may be used | `bash flash.sh --i-measured 1.80`, with the voltage that your multimeter shows today |
+| Test the wires at the F-RAM's place, before the F-RAM is in | `bash flash.sh --h6` |
 
-`firmware/board_hw.c` starts the real board. The F-RAM is still 16 KB of ordinary memory there, and the
-lights, sound, button, voltage, screen and stick are empty functions. A driver file that defines the
-same function replaces the empty one. `board_real` returns the syllabus weeks whose hardware is real,
-now `"[5,8,11,12]"`, and the page shows them as real.
+`firmware/board_hw.c` starts the real board. `ui_hw.c` drives the lights, the piezo, the button and the
+voltage meter, and `i2c1.c` the small screen. The stick is still an empty function. A driver file that
+defines the same function replaces the empty one.
+
+More than 1.89 V can destroy the F-RAM, so it has two locks. A person measures its supply and types the value
+(`--i-measured`), and the board measures it too, at the start and around every access. If one of them says no,
+nothing touches the F-RAM, and 16 KB of ordinary memory take its place.
+
+`board_real` returns the syllabus weeks whose hardware is real, and the page shows them as real. Week 7
+is one of them only while the board measures a voltage on pin PC1.
 
 ## The text protocol (115200 baud, one line each)
 
 | Send | Answer |
 | --- | --- |
-| `hello` | the processor, the F-RAM's ID, its supply in mV (0 = not measured), and which parts are real |
+| `hello` | the processor, the F-RAM's ID, its supply in mV (0 = not measured), the voltage that a person typed (0 = nobody), and which parts are real |
 | `map` | which cards the board holds |
 | `dump 8` | the 1,024 bytes of a place in the F-RAM; 8 is the stick |
 | `plug 3` | copies card 3 to the stick |
@@ -82,6 +90,7 @@ now `"[5,8,11,12]"`, and the page shows them as real.
 | `write` | writes that file on the stick, and says where each of the 320 bytes came from |
 | `make` | the same, on a new card without a maker or a serial number |
 | `file` | the stick as an OFP file |
+| `test` | starts a self-test of 20 seconds: each light with its own note, the voltage (all lights on: good, blinking: wrong, dark: not measured), then all lights follow the blue button |
 
 Lines that start with `~` show the work: F-RAM access, checksums, lights, tones, interrupts.
 
@@ -97,7 +106,7 @@ to write them again.
 
 - `core/`: 8 tests on x86-64 Linux with rustc 1.97.1. Every possible change of a single byte in
   the 320 bytes is noticed in the right block, and 20,000 randomly damaged cards never cause a crash.
-- Firmware: 1,362 commands on QEMU's Cortex-M4 gave the same 6,067 lines as the browser version,
+- Firmware: 1,363 commands on QEMU's Cortex-M4 gave the same 6,069 lines as the browser version,
   apart from the processor's own ID. Repeated on Windows 11.
 - `keyway.py`, `hil.py` and the `.bat` files: 92 tests on Windows 11 with a fake serial port that is busy,
   silent, noisy, pulled out in the middle of a line, or restarts. The `.bat` files ran in `cmd`, also from

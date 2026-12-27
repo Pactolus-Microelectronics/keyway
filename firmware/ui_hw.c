@@ -133,9 +133,9 @@ static int measure(uint32_t *mv) {
 /* For main.c's side, at any time, but never from an interrupt: the ADC has no lock. Before ui_board_start()
    the answer is 0.
 
-   fram.c asks around every access, and one 0 or one wrong voltage puts the F-RAM out of use until
-   the next start. A single spike on the wire makes a measurement useless (rail_sum), so we try
-   up to three times. A clean but wrong voltage gets no second chance: it is the truth.
+   fram.c asks around every access. After one 0 or one wrong voltage it lets go of the F-RAM and asks
+   again. A single spike on the wire makes a measurement useless (rail_sum), so we try up to three
+   times. A clean but wrong voltage gets no second chance here: it is the truth.
 
    How long? By counting the machine code at 16 MHz: one reading of the pin takes 570 to 920 cycles, most of them
    for the pull-down, and one of VREFINT 290 to 320. With 16 of each, the arithmetic and the SysTick

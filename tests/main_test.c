@@ -47,6 +47,7 @@ int button_held(void) { return held; }
 uint32_t rail_mv(void) { return mv; }
 void screen(const char *a, const char *b) { snprintf(top, sizeof top, "%s", a); snprintf(big, sizeof big, "%s", b); }
 void board_idle(void) { now += 600; if (++idle > 12) longjmp(off, 2); }   /* nothing left to do: the test is over */
+void board_test(void) { }
 void uart_init(void) { }
 void uart_put(char c) { if (said_n < sizeof said - 1) said[said_n++] = c; said[said_n] = 0; }
 int uart_line(char *to, int cap) {
