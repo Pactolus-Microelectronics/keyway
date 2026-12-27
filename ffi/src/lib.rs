@@ -95,4 +95,13 @@ pub static mut FROM: [u8; 320] = [0; 320];
 pub static mut OUT: [u8; 4096] = [0; 4096];
 #[cfg(not(test))]
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    // On the board, a panic ends where every fault ends: in startup.s. It switches the F-RAM's level shifter off.
+    #[cfg(target_arch = "arm")]
+    {
+        unsafe extern "C" { fn Stop() -> !; }
+        unsafe { Stop() }
+    }
+    #[cfg(not(target_arch = "arm"))]
+    loop {}
+}

@@ -9,7 +9,7 @@ if not exist "%GITBASH%" (
   pause
   exit /b 1
 )
-"%GITBASH%" flash.sh
+"%GITBASH%" flash.sh %*
 set "RESULT=%errorlevel%"
 pause
 exit /b %RESULT%

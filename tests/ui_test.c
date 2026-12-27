@@ -119,11 +119,15 @@ static void test_light(void) {
 }
 
 static void test_lights(void) {
-    /* Nothing was checked yet: all dark, not blinking. */
+    /* Nothing was checked yet: only the first light blinks, on at once, once a second. flash.sh tells people to look for it. */
     start(0u - 500u, 0);
-    int seen = 0;
-    for (int i = 0; i < 2000; i++) { pass(0, 1); for (int k = 0; k < 4; k++) seen |= out.light[k]; }
-    CHECK(seen == 0);
+    int wrong = 0;
+    for (int ms = 1; ms <= 3000; ms++) {
+        pass(0, 1);
+        wrong += out.light[0] != (ms % 1000 < 500 ? UI_BRIGHT : 0);
+        for (int k = 1; k < 4; k++) wrong += out.light[k] != 0;
+    }
+    CHECK(wrong == 0);
 
     /* The check act tells one block after the other, about 4 ms apart. Block 2 is broken. */
     static const uint32_t step[4] = { 1, 3, 3, 11 };
@@ -198,6 +202,53 @@ static void test_tone(void) {
     pass(0, 9 * (UI_NOTE + UI_GAP)); CHECK(out.period == 0);
 }
 
+/* The self-test: 20 seconds that a person can follow. */
+static int all(int v) { return out.light[0] == v && out.light[1] == v && out.light[2] == v && out.light[3] == v; }
+static void test_selftest(void) {
+    static const int supply[3][2] = { { 0, 0 }, { UI_BRIGHT, UI_BRIGHT }, { 0, UI_BRIGHT } };   /* the first and the second quarter of a second */
+    for (int kind = 0; kind < 3; kind++) {
+        start(0u - 9000u, 0);             /* the clock starts again in the middle */
+        CHECK(ui_test_step() == 0);
+        ui_lights(5); pass(0, 1000);
+        ui_test();
+        /* Four lights, one after the other, each alone and each with its own note. */
+        uint32_t before = 0;
+        for (int i = 0; i < 4; i++) {
+            pass(0, 1); CHECK(ui_test_step() == i + 1);
+            CHECK(out.period > 0); CHECK(out.period != before); before = out.period;
+            pass(0, UI_FADE); CHECK(out.period == before);
+            for (int k = 0; k < 4; k++) CHECK(out.light[k] == (k == i ? UI_BRIGHT : 0));
+            pass(0, 1000); CHECK(out.period == 0);        /* the note ends before the light does */
+            pass(0, 1999 - UI_FADE - 1000); CHECK(ui_test_step() == i + 1);
+        }
+        /* Four seconds for the voltage. Dark until main.c's side has measured. */
+        pass(0, 1); CHECK(ui_test_step() == 5); CHECK(all(0)); CHECK(out.period == 0);
+        ui_test_supply(kind);
+        pass(0, 1); CHECK(all(supply[kind][0]));
+        pass(0, UI_BLINK); CHECK(all(supply[kind][1]));
+        pass(0, 3998 - UI_BLINK); CHECK(ui_test_step() == 5);
+        /* Eight seconds for the button: a faint light, and full light while it's down. */
+        pass(0, 1); CHECK(ui_test_step() == 6); CHECK(!all(0)); CHECK(out.light[0] < UI_BRIGHT / 10); CHECK(all(out.light[0]));
+        pass(1, UI_STABLE + 1); CHECK(ui_test_step() == 7); CHECK(all(UI_BRIGHT));
+        pass(1, 1500);          CHECK(all(UI_BRIGHT));
+        pass(0, UI_STABLE + 1); CHECK(ui_test_step() == 6); CHECK(!all(UI_BRIGHT));
+        pass(1, 100); pass(0, 100);
+        pass(0, 8000 - 1 - 2 * (UI_STABLE + 1) - 1700); CHECK(ui_test_step() == 6);
+        /* Over after 20 seconds: the lights show the card again, and no press reached main.c. */
+        pass(0, 1); CHECK(ui_test_step() == 0); CHECK(out.light[0] == UI_BRIGHT); CHECK(out.light[2] == UI_BRIGHT);
+        CHECK(ui_button() == 0);
+    }
+    /* A second test forgets the voltage of the first one. */
+    ui_test(); pass(0, 8001); CHECK(ui_test_step() == 5); CHECK(all(0));
+    /* Real work ends the test at once, also when the lights stay the same. */
+    ui_lights(5); pass(0, 1); CHECK(ui_test_step() == 0); CHECK(out.light[0] == UI_BRIGHT); CHECK(out.period == 0);
+    /* A press that began in the test never counts, even if it's still held when the test is over. */
+    ui_test(); pass(0, 19900); pass(1, 3000); pass(0, 100); CHECK(ui_test_step() == 0); CHECK(ui_button() == 0);
+    pass(1, 100); pass(0, 100); CHECK(ui_button() == 1);
+    /* The start is a new start for the test too. */
+    ui_test(); pass(0, 10); start(now, 0); pass(0, 1); CHECK(ui_test_step() == 0);
+}
+
 int main(void) {
     test_button();
     test_button_at_start();
@@ -208,6 +259,7 @@ int main(void) {
     test_lights();
     test_period();
     test_tone();
+    test_selftest();
     printf("ui: %d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

@@ -178,6 +178,8 @@ class Board:
             raise Wrong(f"no answer to {name}")
         if line != f"~irq {len(command) + 1}":  # one interrupt for each byte, and one for the line end
             raise Wrong(f"the board counted {line[5:]} bytes of {name}, but {len(command) + 1} were sent")
+        if "~fram lost" in self.trace:
+            raise Wrong(f"the board stopped using the F-RAM during {name}: its supply or its answers were wrong")
         if answer.get("r") == "err" or answer.get("r") != name:
             raise Wrong(f"{name} was refused: {answer.get('m', 'it is the answer to another command')}")
         return answer
@@ -226,6 +228,7 @@ class Bench:
     def hello(self):
         self.know(self.b.sync())
         cpu = self.info["cpu"]
+        need(self.info["fw"].startswith("keyway"), f"the board says \"{self.info['fw']}\": write the show on it with flash.sh")
         if self.emulated:
             need(cpu == QEMU_CPU, f"the processor says {cpu}, and QEMU's Cortex-M4 says {QEMU_CPU}")
             return ABSENT, f"{self.info['fw']} answers, but {cpu} is QEMU's processor, not a real one"

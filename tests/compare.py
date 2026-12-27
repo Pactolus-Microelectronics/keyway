@@ -2,8 +2,8 @@
 Needs QEMU and Node.js. Run: python tests/compare.py"""
 import json, pathlib, random, socket, subprocess, sys, tempfile, time
 ROOT=pathlib.Path(__file__).resolve().parent.parent; folder=tempfile.TemporaryDirectory(); TMP=pathlib.Path(folder.name)  # goes away at the end: the answers hold whole cards
-with socket.socket() as s: s.bind(('127.0.0.1',0)); port=s.getsockname()[1]
-q=subprocess.Popen(['qemu-system-arm','-M','netduinoplus2','-kernel',str(ROOT/'firmware'/'keyway-emu.elf'),'-nographic','-monitor','none','-serial','null','-serial',f'tcp:127.0.0.1:{port},server=on,wait=on,nodelay=on'],stderr=subprocess.PIPE)
+with socket.socket() as s, socket.socket() as m: s.bind(('127.0.0.1',0)); m.bind(('127.0.0.1',0)); port,ask=s.getsockname()[1],m.getsockname()[1]
+q=subprocess.Popen(['qemu-system-arm','-M','netduinoplus2','-kernel',str(ROOT/'firmware'/'keyway-emu.elf'),'-nographic','-monitor',f'tcp:127.0.0.1:{ask},server=on,wait=off','-serial','null','-serial',f'tcp:127.0.0.1:{port},server=on,wait=on,nodelay=on'],stderr=subprocess.PIPE)
 
 for _ in range(60):
     try: s=socket.create_connection(('127.0.0.1',port)); break
@@ -19,7 +19,7 @@ for r in range(60):
     cmds+=['file']
     if r%4==0: cmds+=src(BOX)+['write','file','check','dump 8']
     if r%5==0: cmds+=src(BOX.replace('speed = 6000',f'speed = {R.choice([5600,6000,8000,600])}',1).replace('cl = 38',f'cl = {R.choice([36,38,37,40])}',1).replace('1250',str(R.choice([1250,1230,1400])),1).replace('TG-6000',f'HOCAM {r}',1))+['make','dump 7','dump 8','map','file']
-cmds+=['poke 5 00','nonsense','src','make','write','src hello','write']+['src '+'x'*400]*7+['write','src','dump 0','dump 9','dump 13','dump 14']
+cmds+=['test','poke 5 00','nonsense','src','make','write','src hello','write']+['src '+'x'*400]*7+['write','src','dump 0','dump 9','dump 13','dump 14']
 out=[]
 t=time.time()
 for c in cmds:
@@ -28,6 +28,13 @@ for c in cmds:
         l=f.readline().decode().strip(); out.append(l)
         if l.startswith('~irq'): break
 print(len(cmds),'commands',round(time.time()-t,1),'s',out[0])
-(TMP/'cmds.json').write_text(json.dumps(cmds)); q.kill()
+# QEMU doesn't care about the baud rate, but a real cable does. So QEMU's monitor reads the register: 16 MHz / 115,200 = 139.
+said=''
+with socket.create_connection(('127.0.0.1',ask),5) as m:
+    m.sendall(b'xp /1dw 0x40004408\n')
+    while '40004408: ' not in said or not said.endswith('(qemu) '): said+=m.recv(4096).decode() or sys.exit('QEMU has stopped')
+q.kill()
+if '139' not in said.split('40004408: ')[1].split(): sys.exit(f"USART2 doesn't run at 115,200 baud: BRR must be 139. QEMU says: {said}")
+(TMP/'cmds.json').write_text(json.dumps(cmds))
 (TMP/'arm.txt').write_bytes('\n'.join(out).encode())  # bytes, so that Windows keeps the line ends
 sys.exit(subprocess.run(['node',str(ROOT/'tests'/'compare.js'),str(ROOT/'console'),str(TMP)]).returncode)

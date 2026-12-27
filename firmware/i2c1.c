@@ -68,6 +68,10 @@ static uint32_t elapsed(void) {
 static void pins(uint32_t mode) {                                /* 1 = by hand, 2 = I2C1 (p. 283) */
     GPIOB_MODER = (GPIOB_MODER & ~(3u << 12 | 3u << 18)) | mode << 12 | mode << 18;
 }
+static int pins_ours(void) {                                     /* and still open drain, and connected to I2C1? */
+    return (GPIOB_MODER & (3u << 12 | 3u << 18)) == (2u << 12 | 2u << 18) && (GPIOB_OTYPER & (SCL | SDA)) == (SCL | SDA)
+        && (GPIOB_AFRL & 15u << 24) == 4u << 24 && (GPIOB_AFRH & 15u << 4) == 4u << 4;
+}
 static void put(uint32_t change) { GPIOB_BSRR = change; HALF_CLOCK(); }      /* PIN = let go, PIN << 16 = pull down (p. 286) */
 static int lines_free(void) { return (GPIOB_IDR & (SCL | SDA)) == (SCL | SDA); }
 
@@ -133,7 +137,7 @@ static int transfer(uint8_t address, const uint8_t *bytes, uint32_t n) {
 int i2c1_send(uint8_t address, const uint8_t *bytes, uint32_t n) {
     before = STK_VAL;
     cycles = 0;
-    if (!started || I2C1_SR2 & BUSY || !lines_free()) {
+    if (!started || !pins_ours() || I2C1_SR2 & BUSY || !lines_free()) {      /* link.c moves the same pins by hand */
         restart();
         started = 1;
         if (!lines_free()) return -1;                            /* still low: don't wait for it now */
