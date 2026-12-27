@@ -49,9 +49,9 @@ static volatile uint32_t ms;
 
 /* Until the driver of the lights is there, the green light blinks once a second.
    ui_board_ms() runs in the interrupt below, so it never holds up main.c, and it only
-   says that the chip runs and had no fault: a fault stops this interrupt, and the
-   light stands still. When main.c hangs, or Rust panics, the light goes on
-   blinking. Only an answer to "hello" proves that main.c is alive. BSRR changes
+   says that the chip runs and had no fault: after a fault or a panic of the Rust core
+   only the red light blinks, fast (Stop in startup.s). When main.c hangs, the green one goes
+   on. Only an answer to "hello" proves that main.c is alive. BSRR changes
    one pin and leaves the other lights alone. */
 STUB void ui_board_start(void) {
     GPIOD_BSRR = 1u << LD4;                   /* on at once: the chip has started */
