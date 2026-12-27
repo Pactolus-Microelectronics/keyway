@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Does hil.py tell the truth? Each test plants one fault behind a fake serial port, and exactly the
 right row must say FAIL. Needs Node.js, and no board. Run: python tests/test_hil.py"""
+import collections
 import contextlib
 import io
 import pathlib
@@ -18,7 +19,7 @@ import serial  # noqa: E402
 from side_by_side import main  # noqa: E402
 
 assert pathlib.Path(serial.__file__).parent == HERE / "fake" / "serial", "these tests must never open a real port"
-ALL = ["hello", "serial link", "F-RAM ID", "storage", "voltage", "all acts", "320 of 320", "heal"]
+ALL = ["hello", "serial link", "F-RAM ID", "storage", "all acts", "320 of 320", "heal", "voltage"]
 PARTS = {b'"fram":"00000000"': b'"fram":"06805160"', b'"mv":0': b'"mv":1800', b'"real":[]': b'"real":[3,5,6,7,8,11,12]'}
 
 
@@ -64,7 +65,8 @@ class Truth(Bench):
         self.assertRegex(last, r"^Keyway HIL \| \d{4}-\d\d-\d\d \d\d:\d\d \| COM5 \| CPU 410FC241 \| link 300/300 \| acts 11/11 \| bytes 320/320 "
                                r"\| heal 100/100 \| slowest answer \d+ ms \| 5 PASS \| 0 FAIL \| 3 NOT CONNECTED \(F-RAM ID, storage, voltage\) "
                                r"\| not tested: lights, piezo, button and screen need your eyes and ears$")
-        self.assertEqual(serial.world.board.commands[-1], "plug 1")
+        commands = [c for c in serial.world.board.commands if c]
+        self.assertEqual(([c for c in commands if c != "hello"][-1], commands[-1]), ("plug 1", "hello"))  # the public card is back, and the last question is about the voltage
 
     def test_finds_the_port_itself(self):
         self.assertIn("| COM5 |", self.run_hil(args=())[2])
@@ -174,7 +176,9 @@ class Storage(Bench):
                     for empty, real in PARTS.items():
                         out = out.replace(real, empty)
                 return out
-            self.only(row, "gone now", disguise=PARTS, change=change)
+            code, rows, text = self.run_hil(PARTS, change=change)
+            self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, [row, "voltage"]), text)  # the voltage went with it
+            self.assertRegex(text, rf"{row} +FAIL .*gone now")
 
     def test_a_heal_that_only_paints_over(self):
         """The board keeps the damage and writes a new checksum over it, so every key fits. Its answer and its list of
@@ -267,8 +271,9 @@ class Quiet(Bench):
         def change(run, line):
             late.extend([1] * line.startswith(b"src"))
             return run(line).replace(b'"mv":1800', b'"mv":3300') if late else run(line)
-        text = self.planted("all acts", "1800 mV before, 3300 mV now", change)
-        self.assertRegex(text, r"all acts +FAIL +SWITCH THE 1\.8 V STICK OFF NOW")
+        code, rows, text = self.run_hil(PARTS, change=change)
+        self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, ["all acts", "voltage"]), text)
+        self.assertRegex(text, r"all acts +FAIL +SWITCH THE 1\.8 V STICK OFF NOW.*1800 mV before, 3300 mV now")
 
     def test_a_voltage_that_is_low_and_then_too_high(self):
         late = []
@@ -277,11 +282,11 @@ class Quiet(Bench):
             late.extend([1] * line.startswith(b"src"))
             return run(line).replace(b'"mv":1800', b'"mv":2600' if late else b'"mv":300')
         code, rows, text = self.run_hil(PARTS, change=change)
-        self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, ["voltage", "all acts"]), text)
+        self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, ["all acts", "voltage"]), text)
         self.assertRegex(text, r"all acts +FAIL +SWITCH THE 1\.8 V STICK OFF NOW.*300 mV before, 2600 mV now")
 
     def test_a_voltage_that_is_good_only_for_a_moment(self):
-        """The fifth hello is the last one before the voltage is judged."""
+        """It was too high at the start, and good in every later answer."""
         hellos = []
 
         def change(run, line):
@@ -419,8 +424,8 @@ class Broken(Bench):
     def test_a_voltage_that_is_too_low(self):
         for mv in 1709, 300:
             text = self.only("voltage", f"{mv} mV", disguise={**PARTS, b'"mv":0': b'"mv":%d' % mv})
-            self.assertRegex(text, r"voltage +FAIL +.* too low, but not dangerous: the 1\.8 V stick is set too low, or a contact is loose")
-            self.assertNotRegex(text, "(?i)unplug|switch the|now")
+            self.assertRegex(text, r"voltage +FAIL +.* too low.*loose contact can also make a HIGH voltage look low.*[Mm]easure with the multimeter before you turn anything")
+            self.assertNotRegex(text, "(?i)dangerous|set too low|unplug|switch the|\\bnow\\b")
 
     def test_a_voltage_that_was_too_high_and_is_low_now(self):
         """Somebody has switched the stick off meanwhile. The table must still say what was wrong."""
@@ -437,9 +442,11 @@ class Broken(Bench):
 
         def change(run, line):
             late.extend([1] * line.startswith(b"src"))
-            return run(line).replace(b'"mv":1800', b'"mv":0') if late else run(line)
-        text = self.only("all acts", "1800 mV before, 0 mV now", disguise=PARTS, change=change)
-        self.assertRegex(text, r"all acts +FAIL +The board can't measure the 1\.8 V any more: the stick is off, or a contact is loose")
+            return run(line).replace(b'"mv":1800', b'"mv":0').replace(b",7,", b",") if late else run(line)  # board_real() then leaves week 7 out
+        code, rows, text = self.run_hil(PARTS, change=change)
+        self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, ["all acts", "voltage"]), text)
+        self.assertIn("1800 mV before, 0 mV now", text)
+        self.assertRegex(text, r"all acts +FAIL +The board can't measure the 1\.8 V any more: the stick is off, or a contact is loose.*multimeter before you turn anything")
 
     def test_a_write_that_does_nothing(self):
         lie = b'{"r":"write","err":0,"line":0,"from":"' + b"1" * 320 + b'"}\n~irq 6\n'
@@ -509,5 +516,162 @@ class Broken(Bench):
         self.assertIsNone(re.search(r"[0-9A-F]{12}", text))
 
 
+class Firmware:
+    """Does what firmware/fram.c does, with everything connected: as soon as the voltage isn't good, the F-RAM is given up until
+    the next start, and the next access says ~fram lost. volts(n) is the voltage at this moment. n counts each command."""
+
+    def __init__(self, volts):
+        self.volts, self.n, self.fram, self.tell = volts, collections.Counter(), None, False
+
+    def __call__(self, run, line):
+        name = line.split(b" ")[0].decode("latin-1")
+        self.n[name] += 1
+        mv = self.volts(self.n)
+        good = hil.LOW <= mv <= hil.HIGH
+        if self.fram is None or name == "\x01":
+            self.fram, self.tell = good, False
+        if self.fram and not good:
+            self.fram, self.tell = False, True
+        out = run(line)
+        if self.tell and b"~fram" in out:
+            out, self.tell = out.replace(b"~fram", b"~fram lost\n~fram", 1), False
+        real = [3, 5, *[6] * self.fram, *[7] * (mv > 0), 8, 11, 12]
+        for old, new in {'"fram":"00000000"': '"fram":"06805160"' if self.fram else '"fram":"00000000"', '"mv":0': f'"mv":{mv}', '"real":[]': f'"real":{real}'}.items():
+            out = out.replace(old.encode(), new.encode())
+        return out
+
+
+class Voltage(Bench):
+    """The board gives up the F-RAM at a wrong voltage, but the 1.8 V stick still feeds it. Only a person can switch that off, so every
+    sight of a high voltage counts, and nothing may hide it."""
+    ORDER = "SWITCH THE 1.8 V STICK OFF NOW"
+
+    def high(self, failed, change, first=2600, highest=2600, **more):
+        """Exactly these rows fail. From the order on, no line may say anything else first, or send the person to a wire."""
+        code, rows, text = self.run_hil(PARTS if change.__name__ == "change" else None, change=change if change.__name__ == "change" else Firmware(change), **more)
+        self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, failed), text)
+        self.assertRegex(text, rf"\n  {self.ORDER}\. .*{first} mV")  # at once
+        later = text[text.index(self.ORDER):]
+        lines = re.findall(r"^  (\S.{12}) (?:FAIL|NOT CONNECTED) +(.*)$", later, re.M)
+        for row, words in lines:
+            self.assertTrue(words.startswith(self.ORDER), row + words)
+            self.assertNotRegex(words, "(?i)wire|contact|cable|ground|loose|is it on|not dangerous")
+        self.assertRegex(lines[-1][0] + lines[-1][1], rf"^voltage +{self.ORDER}\. .*{highest} mV")
+        self.assertNotIn("stick on again", later)
+        return text
+
+    def test_no_later_answer_takes_it_back(self):
+        """The contact goes bad after the first hello, so the board can't measure any more."""
+        self.high(["hello", "voltage"], lambda n: 2600 if n["hello"] < 2 else 0)
+        self.high(["voltage"], lambda n: 2600 if n["hello"] < 2 else 1400)
+        self.high(["voltage"], lambda n: 2600 if n["hello"] < 2 else 1800)
+        self.high(["serial link", "voltage"], lambda n: 2600 if n["hello"] == 1 else 1800)  # good, too high once, and good again
+
+    def test_it_rises_in_the_middle_of_a_test(self):
+        self.high(["storage", "voltage"], lambda n: 2600 if n["poke"] >= 40 else 1800)
+        self.high(["heal", "voltage"], lambda n: 2600 if n["heal"] >= 4 else 1800)  # the last test
+
+    def test_only_the_question_after_a_fail_sees_it(self):
+        """Each failed test asks hello again. That answer counts too, also inside "all acts"."""
+        for command, row in (b"dump 2", "storage"), (b"map", "all acts"):
+            state = []
+
+            def change(run, line):
+                if line == command and not state:
+                    state.append("damaged")
+                    return b'{"r":"\n~irq %d\n' % (len(line) + 1)
+                if line == b"hello" and state == ["damaged"]:
+                    state.append("said")
+                    return run(line).replace(b'"mv":1800', b'"mv":2600')
+                return run(line)
+            self.high([row, "voltage"], change)
+
+    def test_it_rises_between_two_tests(self):
+        self.high(["F-RAM ID", "storage", "voltage"], lambda n: 2600 if n["hello"] >= 4 else 1800)
+
+    def test_it_rises_after_the_last_test(self):
+        self.high(["the end", "voltage"], lambda n: 2600 if n["plug"] >= 5 else 1800)
+
+    def test_the_highest_one_counts(self):
+        self.high(["voltage"], lambda n: {1: 1900, 2: 3300, 3: 2000}.get(n["hello"], 1950), first=1900, highest=3300)
+
+    def test_a_link_that_breaks_after_it(self):
+        """The person obeys, and the board's power goes too."""
+        for end in "pull", "sleep":
+            text = self.high(["storage", "voltage"], lambda n: 2600, plan=[(b'{"r":"dump"', end)])
+            self.assertIn("The other tests didn't run.", text)
+
+    def test_ctrl_c_after_it(self):
+        fw = Firmware(lambda n: 2600)
+
+        def change(run, line):
+            if line == b"map":
+                raise KeyboardInterrupt
+            return fw(run, line)
+        code, rows, text = self.run_hil(change=change)
+        self.assertEqual((code, list(rows)[-2:], rows["voltage"]), (1, ["stopped", "voltage"], "FAIL"), text)
+        self.assertRegex(text, rf"voltage +FAIL +{self.ORDER}")
+
+    def test_the_stick_comes_back_too_high(self):
+        """--pull: somebody touched the screw of the stick while it was off."""
+        after = []
+
+        def change(run, line):
+            out = fw(run, line)
+            if line == b"dump 8" and fw.n["make"] == 2 and not after:
+                after.append(1)
+                threading.Timer(0.5, lambda: serial.world.open["COM5"].push(fw(run, b"\x01"))).start()
+            return out
+        fw = Firmware(lambda n: 2600 if n["\x01"] else 1800)
+        code, rows, text = self.run_hil(change=change, args=("--port", "COM5", "--pull"))
+        self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, ["survival", "voltage"]), text)
+        self.assertRegex(text, rf"(?s)\n  {self.ORDER}\..*survival +FAIL +{self.ORDER}.*voltage +FAIL +{self.ORDER}")
+
+    def test_only_the_first_answer_after_the_restart_sees_it(self):
+        """--pull: the contact comes and goes. The card is still there, and every later answer says 1,800 mV."""
+        state = []
+
+        def change(run, line):
+            if line == b"make":
+                state.append("make")
+            if line == b"dump 8" and state == ["make"] * 2:
+                state.append("restart")
+                threading.Timer(0.5, lambda: serial.world.open["COM5"].push(b'{"r":"boot"}\n')).start()
+            elif line == b"hello" and state[-1:] == ["restart"]:
+                state.append("said")
+                return run(line).replace(b'"mv":1800', b'"mv":2600')
+            return run(line)
+        self.assertRegex(self.high(["voltage"], change, args=("--port", "COM5", "--pull")), "survival +PASS")
+
+    def test_pull_does_not_ask_for_the_stick_after_it(self):
+        """The voltage was high for a moment. "Switch the stick on again" would be the wrong order now."""
+        hellos, makes = [], []
+
+        def change(run, line):
+            hellos.extend([line] * (line == b"hello"))
+            makes.extend([line] * (line == b"make"))
+            if line == b"dump 8" and len(makes) == 2 and not makes.append(line):  # it did ask, so go on quickly
+                threading.Timer(0.5, lambda: serial.world.open["COM5"].push(b'{"r":"boot"}\n')).start()
+            return run(line).replace(b'"mv":1800', b'"mv":2600') if len(hellos) == 1 else run(line)
+        self.high(["survival", "voltage"], change, args=("--port", "COM5", "--pull"))
+
+    def test_no_reading_after_a_good_one(self):
+        """0 can hide a high voltage behind a bad contact, so the multimeter comes before the search for a wire."""
+        for mv in 0, 1400:
+            code, rows, text = self.run_hil(change=Firmware(lambda n: mv if n["hello"] >= 4 else 1800))
+            self.assertEqual((code, rows["F-RAM ID"]), (1, "FAIL"), text)
+            self.assertRegex(text, r"F-RAM ID +FAIL .*gone now.*HIGH voltage.*multimeter before you turn anything")
+            self.assertRegex(text, r"voltage +FAIL .*HIGH voltage.*multimeter before you turn anything")  # it was there, so it isn't "not connected"
+            self.assertNotIn("look for a loose wire", text)
+
+    def test_a_press_does_not_hide_a_lost_fram(self):
+        """The first try fails because of a press, and the F-RAM goes at the same time. The question after that failure sees it."""
+        fw = Firmware(lambda n: 0 if n["dump"] >= 2 else 1800)
+        press = Button.pressed_at(self, b"dump 1")
+        code, rows, text = self.run_hil(change=lambda run, line: press(lambda x: fw(run, x), line).replace(b"~fram lost\n", b""))
+        self.assertEqual((code, rows["storage"]), (1, "FAIL"), text)
+        self.assertIn("gone now", text)
+
+
 if __name__ == "__main__":
-    main(__file__, Truth, Button, Storage, Quiet, Broken)
+    main(__file__, Truth, Button, Storage, Quiet, Broken, Voltage)

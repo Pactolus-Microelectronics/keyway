@@ -2,6 +2,7 @@
 # Builds the firmware for the emulated board, and the card files (make_cards.py).
 # Needs: rustup target add thumbv7em-none-eabihf, and arm-none-eabi-gcc.
 set -e
+unset CDPATH   # with it, cd can end in another clone
 cd "$(dirname "$0")"
 # On Windows, python3 can be a link to the Microsoft Store, so we try it before we use it.
 PY=python3; $PY -c "" 2>/dev/null || PY=python
