@@ -14,15 +14,18 @@ const and = a => a.length < 2 ? a[0] || '' : a.slice(0, -1).join(', ') + ' and '
 const SPEEDS = { 5600: [40, 40, 40, 84, 1200], 6000: [38, 38, 38, 78, 1250], 8000: [38, 48, 48, 84, 1450] };
 const FIELDS = [['Voltage', 1, 0, 1], ['Voltage 2', 2, 1, 1], ['Pump voltage', 0, 2, 1], ['Clock', 5, 4, 2], ...[...Array(9)].map((_, i) => ['Timing', 13 + 2 * i, 6 + 2 * i, 2])];
 
-let card = new Uint8Array(1024), ref = card.slice(), slots = {}, thumbs = {}, state = [0, 0, 0, 0], act = 'connect', connected = false, stick = 1;
+/* card: what is on the stick. ref: what the red squares are compared with. origin: the last whole card that this page saw there,
+   or null. It stays until another card comes, whatever a heal makes of this one. */
+let card = new Uint8Array(1024), ref = card.slice(), origin = null, slots = {}, thumbs = {}, state = [0, 0, 0, 0], act = 'connect', connected = false, stick = 1;
 
 /* ------------------------------------------------ the board */
+const ME = Math.random().toString(36).slice(2, 12); // two pages can be open, and each one must know its own commands
 let kind = 'practice', bridge = false, sim = new PracticeBoard(KW_CORE, KW_CARDS), real = [];
 const run = line => { let a; for (const l of sim.exec(line)) { heard(l); if (l[0] === '{') a = l; } return a; };
 /* The answer to one command, or to the last of several lines. Nobody else's command gets between them, and an error ends them. */
 async function send(line) {
   if (kind === 'practice') { let a; for (const l of line.split('\n')) { logCmd(l, 'page'); a = JSON.parse(run(l)); if (a.r === 'err') break; } return a; }
-  const r = await fetch('/api/cmd', { method: 'POST', body: line });
+  const r = await fetch('/api/cmd', { method: 'POST', body: line, headers: { 'X-Page': ME } });
   const a = await r.json();
   if ('lost' in a) throw new Error(a.m); // keyway.py says why there is no answer; the board itself never sends "lost"
   return a;
@@ -30,21 +33,25 @@ async function send(line) {
 async function findBridge() {
   if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return;
   try { kind = (await (await fetch('/api/info')).json()).kind; bridge = true; } catch { return; }
-  let remote = null, pressed = null; // whose answer comes next: the script's, or the blue button's
+  let remote = null, pressed = null, other = null; // whose answer comes next: the script's, the blue button's, or another page's
   /* The script's file, as far as we have heard it. null: we missed its beginning. It must stay apart from the page's own file:
      a slow page hears the answer to its own file when the script's next file has already begun. */
-  let theirs = null;
+  let theirs = null, stream = 0; // stream: which one is this? It is another one as soon as something is lost
   const es = new EventSource('/api/events');
-  es.onerror = () => link('lost');
-  es.onopen = () => { const lost = $('link').className === 'lost'; theirs = null; link(); queueUp(() => look(lost)); };
+  es.onerror = () => { stream++; link('lost'); };
+  es.onopen = () => {
+    const lost = $('link').className === 'lost', mine = stream; theirs = null;
+    queueUp(async () => { const same = await sameBoard(); if (mine !== stream) return; link(); if (same) await look(lost); });
+  };
   es.onmessage = e => {
     const m = JSON.parse(e.data);
-    if (m.lost) { remote = pressed = null; say('Connection lost', m.why); return link('lost'); }
-    if (m.cmd) { logCmd(m.cmd, m.from); remote = m.from === 'script' ? m.cmd : null; }
+    if (m.lost) { stream++; remote = pressed = other = null; say('Connection lost', m.why); return link('lost'); }
+    if (m.cmd) { logCmd(m.cmd, m.from); remote = m.from === 'script' ? m.cmd : null; other = !remote && m.from !== 'page ' + ME ? m.cmd.split(' ')[0] : null; }
     let line = m.line;
     if (m.do) { line = run(m.do); fetch('/api/answer', { method: 'POST', body: line }); }
     else if (line) heard(line);
     if (line?.startsWith('~press ')) pressed = line.slice(7);
+    if (line?.[0] === '{' && !pressed && other) { otherPage(other); other = null; }
     if (line?.[0] === '{' && (pressed || remote)) {
       const c = pressed || remote, a = JSON.parse(line); if (pressed) pressed = null; else remote = null;
       if (c === 'src') theirs = ''; else if (c.startsWith('src ')) { if (theirs !== null) theirs += c.slice(4) + '\n'; }
@@ -54,24 +61,48 @@ async function findBridge() {
     }
   };
 }
+/* A person can close keyway.py and start it again without the adapter. Then this page plays the board itself, and it must say so.
+   It also happens the other way round. Nothing that the page knows about the old board is true for the new one. */
+async function sameBoard() {
+  const now = (await (await fetch('/api/info')).json()).kind; if (now === kind) return true;
+  kind = now; connected = false; card = new Uint8Array(1024); ref = card.slice(); origin = made = orig = null; slots = {}; thumbs = {}; state = [0, 0, 0, 0]; stick = 1; sweep = 0; real = [];
+  part.framText.textContent = '2 MB'; useWeeks([]); lampPaint(); go('connect');
+  say({ practice: 'The page plays the board itself now', emulated: 'The emulated board is there now', real: 'The real board is there now' }[kind], (kind === 'practice' ? 'keyway.py has started again without the adapter. Nothing here comes from the real board.' : 'keyway.py has started again.') + ' Press Connect.');
+  return false;
+}
 /* Who is there, and what does it hold? After a restart, the board can hold another card than the page shows. After a pulled
    cable too: the board does its command to the end, and only the answer is lost. This waits in the queue behind the act that
    is still running. A script or the blue button can come between these questions, but then its answer is drawn after them.
    So the health comes from the same bytes as the picture: a check of its own could already see the card after a healing. */
 const fits = (c, { at, len }) => { let k = 0; for (let j = at; j < at + len - 2; j++) { k ^= c[j] << 8; for (let b = 0; b < 8; b++) k = (k & 0x8000 ? k << 1 ^ 0x1021 : k << 1) & 0xffff; } return k === (c[at + len - 2] | c[at + len - 1] << 8); };
+let later, fresh = false; // fresh: the other page has put another card there, and not only healed this one
+function otherPage(c) { // it can send many commands, so we look once, when it has been silent for a moment
+  if (!connected || !['poke', 'plug', 'heal', 'write', 'make'].includes(c)) return;
+  fresh ||= c !== 'poke' && c !== 'heal'; clearTimeout(later);
+  later = setTimeout(() => queueUp(() => lookAgain('The card on the stick has changed', '', 'Another page did that, and this page shows it now.')), 300);
+}
 async function look(lost) {
   if (kind === 'practice') return lost && say('The board is back', 'Do the last step again.'); // the page itself is the board
   await send('hello'); if (!lost) return;
   if (!connected) return say('The board is back', 'Now connect to it.');
+  await lookAgain('The board is back', 'Do the last step again.', 'The card on its stick has changed, and the page shows it now.');
+}
+async function lookAgain(title, same, changed) {
   const now = await fetchCard(), marks = BLOCKS.map(b => fits(now, b) ? 1 : 2), far = c => c.reduce((n, v, i) => n + (v !== now[i]), 0), old = thumbs[7]; // far: how many bytes differ
+  const mended = repairs(); // how many healings do we know of?
   slots = Object.fromEntries((await send('map')).slots); for (const i of [7, 9]) thumbs[i] = await fetchCard(i);
-  if (!far(card)) { state = marks; lampPaint(); library(); drawChip(); return say('The board is back', 'Do the last step again.'); }
+  const put = fresh; fresh = false;
+  if (!far(card)) { library(); drawChip(); if (same) { state = marks; lampPaint(); say(title, same); } return; }
   let at = 8; // where in the library is this card? Its open half tells. 8: nowhere
   for (const i of [stick, 1, 2, 3, 4, 5, 6, 7]) if (at === 8 && slots[i] && i < 8) { thumbs[i] ||= await fetchCard(i); if (thumbs[i].every((v, a) => a >= 640 || v === now[a])) at = i; }
   if (at !== 7) made = null; else if (!made || !old || far(old)) { const { text } = await send('file'); made = text ? label(text) : null; }
   stick = at; ref = (!marks.includes(2) ? now : [ref, thumbs[at]].filter(Boolean).sort((a, b) => far(a) - far(b))[0]).slice(); // the healthy card that is nearest
-  await take(now, true); state = marks; go(act);
-  say('The board is back', 'The card on its stick has changed, and the page shows it now.');
+  // Damaged or healed meanwhile, it is still the old card. We have heard what another page did. But while the connection was lost (same), only
+  // the repair log can tell. It has 256 places: if it is full, nobody can say, and the old card stays the measure.
+  if (!sameCard(now) || put || same && !marks.includes(2) && repairs() <= mended && mended < 256) another(now);
+  await take(now, true); state = marks; lampPaint();
+  if (act === 'decode') { facts = []; opened = 0; } ACTS[act][0](); // only the picture. The buttons stay, with the name that somebody types
+  say(title, changed + (fileText !== loaded ? ' The text that you typed stays.' : ''));
 }
 function link(s) {
   $('link').className = s || kind;
@@ -85,12 +116,12 @@ async function sendFile(text, command) {
   text.split('\n').forEach((l, i) => { const t = ascii(l).trim(); if (t && t[0] !== '#') { lines.push('src ' + t); no.push(i + 1); } });
   const a = await send([...lines, command].join('\n').slice(0, 9e4)); // far more than the board takes, and it says so
   if (a.r === 'err') return say('The board said no', a.m);
-  sent = text; lineNo = no; await play(command, a);
+  sent = text; lineNo = no; await play(command, a, true);
 }
 const fileCmd = (text, line) => queueUp(() => sendFile(text, line));
 let chain = Promise.resolve(), busy = 0;
 const queueUp = f => { busy++; tools(); return chain = chain.then(f).catch(e => { console.error(e); if ($('link').className !== 'lost') say('Something went wrong', String(e.message || e)); }).finally(() => { busy--; tools(); }); };
-const cmd = line => queueUp(async () => { const a = await send(line); if (a.r === 'err') return say('The board said no', a.m); await play(line, a); });
+const cmd = line => queueUp(async () => { const a = await send(line); if (a.r === 'err') return say('The board said no', a.m); await play(line, a, true); });
 const fetchCard = async (slot = 8) => Uint8Array.from((await send('dump ' + slot)).hex.match(/../g), h => parseInt(h, 16));
 
 /* ------------------------------------------------ behind the scenes */
@@ -142,11 +173,11 @@ function alarm(mv = 0) {
   if ($('alarm').textContent !== b + t) $('alarm').replaceChildren(...b ? [el('b', '', b), t] : []);
   clearInterval(again); if (high) again = setInterval(ask, 3000); // and not once: an answer can get lost
 }
-const ask = () => send('hello').catch(() => {}); // heard() reads the answer. Without a link, the next stream asks again
+const ask = () => kind !== 'practice' && send('hello').catch(() => {}); // heard() reads the answer. Without a link, the next stream asks again
 const COMMANDS = { hello: 'Who are you?', map: 'Which cards do you hold?', dump: 'Send me the bytes', plug: 'Put this card on the stick', read: 'Decode the card', check: 'Check all four blocks', heal: 'Heal what you can', poke: 'Break one byte', src: 'Send one line of the file', write: 'Write both formats', file: 'Read the card as a file', make: 'Make a new card', test: 'Show that lights, sound and button work' };
 const logCmd = (c, from) => log((COMMANDS[c.split(' ')[0]] || c) + (from === 'script' ? ' (script)' : ''), '> ' + c, [5, 11], ['laptop', 'usart', 'cpu'], 'cmd');
-function heard(l) {
-  if (l[0] !== '~') { if (l.startsWith('{"r":"hello"')) { try { const h = JSON.parse(l); real = h.real || []; alarm(h.mv); } catch {} part.framText.textContent = realFram() ? '2 MB' : 'stand-in'; log('Pins PA2 and PA3 belong to USART2 now', 'GPIOA_MODER and GPIOA_AFRL, set at start-up', [12], ['cpu']); const mv = real.includes(7) && +l.match(/"mv":(\d+)/)?.[1]; if (mv) log(`Pin PC1 measures ${millivolt(mv)}`, 'ADC1 channel 11 on pin PC1, compared with VREFINT', [7], ['cpu']); } return; }
+function heard(l) { // a page that plays the board itself measures no voltage, so that answer says nothing about the alarm
+  if (l[0] !== '~') { if (l.startsWith('{"r":"hello"')) { try { const h = JSON.parse(l); real = h.real || []; if (kind !== 'practice') alarm(h.mv); } catch {} part.framText.textContent = realFram() ? '2 MB' : 'stand-in'; log('Pins PA2 and PA3 belong to USART2 now', 'GPIOA_MODER and GPIOA_AFRL, set at start-up', [12], ['cpu']); const mv = real.includes(7) && +l.match(/"mv":(\d+)/)?.[1]; if (mv) log(`Pin PC1 measures ${millivolt(mv)}`, 'ADC1 channel 11 on pin PC1, compared with VREFINT', [7], ['cpu']); } return; }
   const w = l.slice(1).split(' ');
   if (l === '~fram lost') { framLost(); ask(); // is it the voltage?
     log('The F-RAM is out of use', 'its supply or its answers are wrong. Ordinary memory stands in for it until the next start', [], ['fram']); }
@@ -210,13 +241,13 @@ const connect = () => queueUp(async () => {
   await tween(900, p => { sweep = p; drawChip(); });
   connected = true; library();
   for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 9]) { thumbs[i] = await fetchCard(i); drawChip(); await wait(90); }
-  await take(await fetchCard()); drawChip();
+  const c = await fetchCard(); await take(c, origin && sameCard(c)); drawChip(); // the same card again: the page still knows how it was
   const real = Object.keys(slots).filter(i => i < 7).length;
   say(`${real + (slots[7] ? 6 : 5)}${realFram() ? ' of 2,048' : ''} places are in use`, `The ${realFram() ? 'F-RAM' : 'board'} holds ${real} real RAM card${real > 1 ? 's' : ''},${slots[7] ? ' a card made here,' : ''} the card that is on the stick now, a repair log, a list with a second copy, and a test pattern.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : '') + (!realFram() ? ' Ordinary memory stands in for the F-RAM here, so nothing stays without power.' : h.new ? ' At this start the board wrote all of it anew. If somebody had made a card before, it is gone, and so is the old repair log.' : '') + locked(h)
     + (!h.mv ? '' : h.mv < 1710 ? ` Pin PC1 measures ${millivolt(h.mv)}, and that is too low, but not dangerous: the 1.8 V stick is set too low, or a contact is loose.`
     : h.mv > 1890 ? ` Pin PC1 measures ${millivolt(h.mv)}, but the F-RAM needs 1,710 to 1,890.` : ` Pin PC1 measures ${millivolt(h.mv)}. The F-RAM needs 1,710 to 1,890.`));
 });
-async function take(c, keep) { card = c; orig = null; if (!keep) ref = c.slice(); state = [0, 0, 0, 0]; if (document.querySelector('.rows')) rowsPaint(); }
+async function take(c, keep) { card = c; orig = null; if (!keep) { ref = c.slice(); another(c); } state = [0, 0, 0, 0]; if (document.querySelector('.rows')) rowsPaint(); }
 
 /* ------------------------------------------------ act 2: decode */
 let decCv, pick = 1, prof = 0, opened = 0, facts = [];
@@ -348,36 +379,78 @@ async function flights(next, healed) {
     f.remove(); for (let j = 0; j < len; j++) { card[to + j] = next[to + j]; paint(to + j, 'new'); } tone(300 + i * 14, .05, 'square');
   }));
 }
-/* The speeds of the profiles in a card: Intel's list, and AMD's. A profile without a clock isn't there. */
-const speeds = c => [[709, 773], [846, 886]].map(l => l.map(q => c[q] | c[q + 1] << 8).filter(Boolean).map(ps => Math.round(2e4 / ps) * 100));
-const speedText = c => speeds(c).map((l, i) => `${i ? 'AMD' : 'Intel'} ${l.length ? and(l.map(big)) + ' MT/s' : 'nothing'}`).join(', ');
-/* Every key fits. Is it the old card, too? Only the bytes can tell: ref is the card before the damage, if this page has seen it. */
-const refKnown = () => BLOCKS.every(b => fits(ref, b)), NOT_SEEN = 'This page did not see the card before the damage, so it can\u2019t compare them.';
-function healthy(next) {
-  const differ = (from, to) => { let n = 0; for (let q = from; q < to; q++) n += next[q] !== ref[q]; return n; }, was = speeds(ref), now = speeds(next), fine = differ(704, 960);
-  if (!refKnown()) return ['Every key fits again', NOT_SEEN];
-  if (was.some((l, i) => l.some((v, k) => now[i][k] !== v)) || '' + was !== '' + now) return [was.flat().length > now.flat().length ? 'A profile is missing now' : 'Every key fits, but the profiles are not the same',
-    `Before the damage: ${speedText(ref)}. Now: ${speedText(next)}. The numbers on the box can bring the old profiles back.`];
+/* The four places for a profile, and the numbers in one of them, as a person reads them. Without a clock there is no profile. */
+const PLACES = [['Intel', 1, 704, 1], ['Intel', 2, 768, 2], ['AMD', 1, 842, 3], ['AMD', 2, 882, 3]].map(([maker, no, at, block]) => ({ maker, at, block: BLOCKS[block], n: `${maker}\u2019s Profile ${no}` }));
+function numbers(c, { maker, at }) {
+  const intel = maker === 'Intel', two = a => c[at + a] | c[at + a + 1] << 8, ck = two(intel ? 5 : 4), t = i => two((intel ? 13 : 6) + 2 * i), ticks = i => Math.round(t(i) / ck), mv = a => `${big((c[at + a] >> 5) * 1000 + (c[at + a] & 31) * 50)} mV`;
+  return ck && { speed: `${big(Math.round(2e4 / ck) * 100)} MT/s`, CL: ticks(0), tRCD: ticks(1), tRP: ticks(2), tRAS: ticks(3), tRC: ticks(4), tWR: ticks(5), tRFC1: `${t(6)} ns`, tRFC2: `${t(7)} ns`, tRFCsb: `${t(8)} ns`,
+    ...intel ? { VDD: mv(1), VDDQ: mv(2), VPP: mv(0), 'controller voltage': mv(4) } : { VDD: mv(0), VDDQ: mv(1), VPP: mv(2) } };
+}
+const speedText = c => ['Intel', 'AMD'].map(m => { const l = PLACES.filter(p => p.maker === m), v = l.filter(p => fits(c, p.block)).map(p => numbers(c, p)).filter(Boolean).map(x => x.speed.slice(0, -5)); return `${m} ${v.length ? and(v) + ' MT/s' : l.every(p => fits(c, p.block)) ? 'nothing' : 'damaged'}`; }).join(', ');
+/* Does this card still have the numbers of the old one? null: yes. A damaged block has no numbers that count.
+   from: after a heal, where the new ones come from. Intel's part is always made from AMD's copy, and AMD's from Intel's. */
+function compare(was, now) {
+  const gone = [], fresh = [], moved = [], keys = { Intel: new Set(), AMD: new Set() };
+  PLACES.forEach((p, i) => {
+    if (!fits(now, p.block)) return;
+    const a = numbers(was, p), b = numbers(now, p), k = a && b ? Object.keys(b).filter(k => a[k] !== b[k]) : [];
+    if (a && !b) gone.push(p); if (b && !a) fresh.push(p);
+    if (k.length) { moved.push(`${p.n}: ${k.slice(0, 8).map(k => `${k} ${a[k]} is ${b[k]} now`).join(', ')}${k.length > 8 ? `, and ${k.length - 8} more` : ''}.`); k.forEach(k => keys[p.maker].add(k)); }
+  });
+  if (!gone.length && !fresh.length && !moved.length) return null;
+  const alone = keys.Intel.delete('controller voltage'), from = [], many = keys.Intel.size + keys.AMD.size > 1;
+  for (const [maker, other] of [['Intel', 'AMD'], ['AMD', 'Intel']]) {
+    const f = fresh.filter(p => p.maker === maker).length, n = keys[maker].size;
+    if (f) from.push(` The board made ${maker}\u2019s new profile${f > 1 ? 's' : ''} from ${other}\u2019s copy.`);
+    if (n) from.push(` The new number${n > 1 ? 's' : ''} in ${maker}\u2019s part ${n > 1 ? 'come' : 'comes'} from ${other}\u2019s copy: the two copies were not the same.`);
+  }
+  if (alone) from.push(' AMD\u2019s copy does not hold the controller voltage, so the board wrote its usual value.');
+  const why = gone.length ? 'a profile is missing' : fresh.length ? fresh.length > 1 ? 'there are new profiles' : 'there is a new profile' : many ? 'some numbers have changed' : 'a number has changed';
+  return { why, title: gone.length ? 'A profile is missing now' : `Every key fits, but ${why}`,
+    text: [...gone.length || fresh.length ? [`Before: ${speedText(was)}. Now: ${speedText(now)}.`] : [], ...moved].join(' '),
+    from: from.join('') };
+}
+const whole = c => BLOCKS.every(b => fits(c, b)), another = c => { origin = whole(c) ? c.slice() : null; }, sameCard = c => c.every((v, a) => a >= 640 || v === card[a]); // the open half tells which card it is
+const repairs = () => (thumbs[9] || []).reduce((n, v, a) => n + (a % 4 === 3 && v), 0); // each entry of the repair log ends with 1
+const NOT_SEEN = 'This page did not see the card before the damage, so it can\u2019t compare them.';
+/* The same for Check: the page remembers what a heal has changed until another card comes. */
+const remember = () => { const d = origin && compare(origin, card); return !origin ? NOT_SEEN : d ? `But ${d.why}. ${d.text}` : 'This card is healthy.'; };
+/* Every key fits. Is it the old card, too? */
+function healthy(next, diff) {
+  const differ = (from, to) => { let n = 0; for (let q = from; q < to; q++) n += next[q] !== origin[q]; return n; };
+  if (!origin) return ['Every key fits again', NOT_SEEN];
+  if (diff) return [diff.title, diff.text + diff.from];
+  const fine = differ(704, 960);
   return ['The card is healthy again', fine ? `${fine} byte${fine > 1 ? 's' : ''} differ${fine > 1 ? '' : 's'} from the original, but every key fits: this maker chose some finer values by itself.` : differ(640, 704) ? 'The profiles have all their old bytes.' : 'Every byte is the same as before the damage.'];
 }
-/* True for every mix of blocks: a twin can be damaged too, or it was never there. And the header and EXPO need all the profiles. */
-const stillBroken = left => `${names(left)} ${left & left - 1 ? 'are' : 'is'} still broken. No complete copy of the numbers is left, so the board doesn\u2019t guess. The numbers on the box can bring them back.`;
+/* What a heal has left, and why (core/src/heal.rs). A key that fits is not enough: an empty block has one too. */
+function stillBroken(left, next) {
+  const has = i => fits(next, PLACES[i].block) && numbers(next, PLACES[i]), amd = has(2) ? 'AMD\u2019s copy is whole, but ' : '';
+  const why = amd && left & 4 ? `${amd}without a second profile. ${left & 1 ? 'So nobody can say if there was one here, and the board doesn\u2019t guess.' : 'So the board can\u2019t rebuild this one.'}`
+    : left === 1 ? `${amd}Intel\u2019s Profile 1 is empty, and the board makes the header from that one.`
+    : (left & 5) === 5 && has(0) ? 'Profile 1 is whole, but nobody can say if there was a second one, so the board doesn\u2019t guess.'
+    : 'No complete copy of the numbers is left, so the board doesn\u2019t guess.';
+  // The box is the one of card 1. It gives the numbers back only if this card had them.
+  return `${names(left)} ${left & left - 1 ? 'are' : 'is'} still broken. ${why}` + (origin && stick === 1 && thumbs[1] && !compare(thumbs[1], origin) ? ' The numbers on the box can bring them back.' : '');
+}
 async function showHeal(a) {
   if (act !== 'heal') go('heal');
   const next = await fetchCard();
-  if (!a.broken) { say('Nothing to repair', 'Every key fits. Break something first.'); return; }
+  if (!a.broken) { const d = origin && compare(origin, next); say('Nothing to repair', d ? `${d.title}. ${d.text}` : 'Every key fits. Break something first.'); return; }
+  if (a.healed && thumbs[9]) thumbs[9].set([a.broken, a.healed, a.left, 1], (a.repairs - 1) % 256 * 4); // the entry that the board has just made in its repair log
   if (a.healed) {
-    say(a.healed & 8 && a.healed !== 15 ? 'Intel\u2019s copy repairs AMD\u2019s' : a.healed & 6 ? 'AMD\u2019s copy repairs Intel\u2019s' : 'The profiles repair the header', 'Every gold number is copied from the healthy twin. Then the board writes a new checksum.');
+    if (a.healed > 1 && !PLACES.some(p => a.healed >> BLOCKS.indexOf(p.block) & 1 && numbers(next, p))) say('An empty part is empty again', 'There was no profile, so no number is copied.');
+    else say(a.healed & 8 && a.healed !== 15 ? 'Intel\u2019s copy repairs AMD\u2019s' : a.healed & 6 ? 'AMD\u2019s copy repairs Intel\u2019s' : 'The profiles repair the header', 'Every gold number is copied from the healthy twin. Then the board writes a new checksum.');
     tell(''); verdict = 0; kd = -600; drawLock();
     await flights(next, a.healed);
     for (let q = 640; q < 960; q++) if (card[q] !== next[q]) { card[q] = next[q]; paint(q, 'new'); if (q % 4 === 0) await wait(10); }
-    const list = BLOCKS.filter((_, i) => a.healed >> i & 1), all = list.reduce((s, b) => s + b.len, 0), same = list.reduce((s, b) => { for (let q = b.at; q < b.at + b.len; q++) s += next[q] === ref[q]; return s; }, 0);
+    const list = BLOCKS.filter((_, i) => a.healed >> i & 1), all = list.reduce((s, b) => s + b.len, 0), same = list.reduce((s, b) => { for (let q = b.at; q < b.at + b.len; q++) s += next[q] === origin?.[q]; return s; }, 0), diff = origin && compare(origin, next);
     await wait(350); const c = await send('check'); await showCheck(c);
-    tell(refKnown() ? `${same} of ${all} bytes are back` : '');
-    const [title, text] = a.left ? [`Repaired: ${names(a.healed)}`, stillBroken(a.left)] : healthy(next);
-    say(title, text + (a.names ? ' The profile names were lost with the header, so they are new.' : ''));
-    if (!a.left && !refKnown()) { ref = next.slice(); rowsPaint(); }
-  } else { card = next; say('The board can\u2019t repair this', stillBroken(a.left)); }
+    tell(origin ? `${same} of ${all} bytes are back` : '');
+    const [title, text] = a.left ? [`Repaired: ${names(a.healed)}`, stillBroken(a.left, next) + (diff ? ` ${diff.text}${diff.from}` : '')] : healthy(next, diff);
+    say(title, text + (a.names && !(origin && !origin.subarray(640, 704).some(Boolean)) ? ' The profile names were lost with the header, so they are new.' : ''));
+    if (!a.left && !origin) { ref = next.slice(); rowsPaint(); }
+  } else { card = next; say('The board can\u2019t repair this', stillBroken(a.left, next)); }
 }
 /* Is this file the one of the box? A script can write another one while the page shows Heal. Then act 5 shows it. */
 const bare = t => t.split('\n').map(l => ascii(l).trim()).filter(l => l && l[0] !== '#').join('\n'), isBox = () => bare(sent) === bare(KW_BOX);
@@ -385,12 +458,12 @@ async function showLabel(a) {
   if (act !== 'heal') go('heal');
   if (a.err) return refused(a);
   const next = await fetchCard(); say('Only the numbers on the box', '6000, CL 38-38-38-78, 1.25 V and 5600, CL 40-40-40-84, 1.20 V. Nothing is copied from the old bytes.');
-  verdict = 0; kd = -600; drawLock(); let ok = 0; const known = refKnown(), before = speedText(ref);
-  await tween(1700, p => { const m = Math.round(p * 320); for (; ok < m; ok++) { const q = 640 + ok; card[q] = next[q]; paint(q, 'new'); } let same = 0; for (let q = 640; q < 640 + ok; q++) same += next[q] === ref[q]; if (known) tell(`${same} of 320 bytes match`); });
-  await wait(300); await showCheck(await send('check')); let same = 0; for (let q = 640; q < 960; q++) same += card[q] === ref[q];
+  verdict = 0; kd = -600; drawLock(); let ok = 0; const known = origin, diff = known && compare(known, next);
+  await tween(1700, p => { const m = Math.round(p * 320); for (; ok < m; ok++) { const q = 640 + ok; card[q] = next[q]; paint(q, 'new'); } let same = 0; for (let q = 640; q < 640 + ok; q++) same += next[q] === known?.[q]; if (known) tell(`${same} of 320 bytes match`); });
+  await wait(300); await showCheck(await send('check')); let same = 0; for (let q = 640; q < 960; q++) same += card[q] === known?.[q];
   tell(known ? `${same} of 320 bytes match` : '');
-  if (known && same === 320) return say('All 320 bytes, from a label', 'The board rebuilt Intel\u2019s and AMD\u2019s blocks exactly as the maker wrote them.');
-  say('The card has the numbers from the box now', 'Every key fits. ' + (known ? `Before: ${before}. Now: ${speedText(card)}.` : NOT_SEEN)); ref = card.slice(); rowsPaint();
+  another(card); if (known && same === 320) return say('All 320 bytes, from a label', 'The board rebuilt Intel\u2019s and AMD\u2019s blocks exactly as the maker wrote them.');
+  say('The card has the numbers from the box now', 'Every key fits. ' + (diff ? diff.text : known ? 'They are the old ones, and only finer values differ.' : NOT_SEEN)); ref = card.slice(); rowsPaint();
 }
 
 /* ------------------------------------------------ act 5: one open file, two formats */
@@ -399,7 +472,15 @@ const refused = a => { const n = lineNo[a.line] || 0; markLine(n); say(n ? `Line
 const SOURCES = [['Your file', 1], ['Open half of card', 2], ['The standard', 3], ['Fixed marks', 4], ['Checksums', 6], ['Empty', 0], ['Unexplained in public', 5]];
 const FINER = ['trrd_l_ps', 'tccd_l_ps', 'tccd_l_wr_ps', 'tccd_l_wr2_ps', 'tfaw_ps', 'tccd_l_wtr_ps', 'tccd_s_wtr_ps', 'trtp_ps'], FINER_X = [31, 46, 34, 37, 52, 40, 43, 49];
 const TIMES = ['taa_ps', 'trcd_ps', 'trp_ps', 'tras_ps', 'trc_ps', 'twr_ps', 'trfc1_ns', 'trfc2_ns', 'trfcsb_ns'], TICKS = { cl: 0, trcd: 1, trp: 2, tras: 3 };
-let fileText = KW_BOX;
+/* fileText is always what the box shows, and what "Write both formats" sends. loaded: the last text that the page itself put there.
+   If they differ, a person has typed, and then only that person's own buttons (mine) replace the text. Returns false if it stays. */
+let fileText = KW_BOX, loaded = KW_BOX;
+const STAYS = ' The card on the board is another one now. The text that you typed stays.';
+function setFile(text, mine) {
+  if (!mine && fileText !== loaded) return false;
+  fileText = loaded = text; const t = $('ofp'); if (t && t.value !== text) t.value = text;
+  return true;
+}
 /* Which bytes does a line of the file decide? Intel's and AMD's places. */
 function bytesOf(key, n) {
   const X = 704 + 64 * n, E = 842 + 40 * n, two = a => [a, a + 1], time = i => [two(X + 13 + 2 * i), two(E + 6 + 2 * i)];
@@ -410,9 +491,9 @@ function bytesOf(key, n) {
   if (f >= 0) return [two(X + FINER_X[f]), two(E + 24 + 2 * f)];
   return { speed: [two(X + 5), two(E + 4)], tck_ps: [two(X + 5), two(E + 4)], vdd_mv: [[X + 1, X + 2], [E, E + 1]], vddq_mv: [[X + 2], [E + 1]], vpp_mv: [[X], [E + 2]], vmc_mv: [[X + 4], []], name: [[...Array(16)].map((_, j) => 654 + 16 * n + j), []], boost: [[X + 59], []], command_rate: [[X + 60], []], cl_list: [[7, 8, 9, 10, 11].map(j => X + j), []], pmic: [[645, 646], []], revision: [[], [836]] }[key] || [[], []];
 }
-const fileLines = () => { let n = -1; return fileText.split('\n').map((t, i) => { if (/^\s*\[\[profile/.test(t)) n++; const m = /^\s*(\w+)\s*=\s*("[^"]*"|[^#]*)/.exec(t); return { i, n: Math.max(0, n), key: m?.[1], v: m?.[2].trim() }; }); };
+const fileLines = (text = fileText) => { let n = -1; return text.split('\n').map((t, i) => { if (/^\s*\[\[profile/.test(t)) n++; const m = /^\s*(\w+)\s*=\s*("[^"]*"|[^#]*)/.exec(t); return { i, n: Math.max(0, n), key: m?.[1], v: m?.[2].trim() }; }); };
 function markLine(no) {
-  const t = $('ofp'); if (!t || !no) return;
+  const t = $('ofp'); if (!t || !no || fileText !== sent) return; // the numbers of the lines are those of the file that was sent
   const l = fileText.split('\n'), at = l.slice(0, no - 1).join('\n').length + (no > 1 ? 1 : 0);
   if (matchMedia('(pointer:fine)').matches) t.focus({ preventScroll: true });
   t.setSelectionRange(at, at + l[no - 1].length); t.scrollTop = Math.max(0, (no - 4) * parseFloat(getComputedStyle(t).lineHeight));
@@ -431,15 +512,16 @@ function explain() {
 const tally = done => document.querySelectorAll('.from b').forEach(b => { b.textContent = orig ? done.reduce((s, a) => s + (orig[a - 640] === +b.dataset.o), 0) : '\u2013'; });
 const ALL = [...Array(320)].map((_, i) => 640 + i);
 function viewFile() {
-  const w = el('div', 'onefile'), top = el('div', 'pair'), t = el('textarea'), r = el('div', 'from'), ol = el('ul');
-  t.id = 'ofp'; t.value = fileText; t.spellcheck = false; t.wrap = 'off'; t.setAttribute('aria-label', 'The Open Fast Profile file'); t.autocapitalize = 'off'; t.autocomplete = 'off';
+  const w = el('div', 'onefile'), top = el('div', 'pair'), old = $('ofp'), t = old || el('textarea'), r = el('div', 'from'), ol = el('ul');
+  const at = old && [document.activeElement === t, t.scrollTop]; // the same box again keeps the cursor of the person who types in it
+  t.id = 'ofp'; if (!old) t.value = fileText; t.spellcheck = false; t.wrap = 'off'; t.setAttribute('aria-label', 'The Open Fast Profile file'); t.autocapitalize = 'off'; t.autocomplete = 'off';
   t.oninput = () => { fileText = t.value; explain(); }; t.onclick = t.onkeyup = explain;
   ol.append(...SOURCES.map(([n, o]) => { const li = el('li'), b = el('b', '', '\u2013'); b.dataset.o = o; const i = el('i'); i.dataset.o = o; li.append(i, b, el('span', '', n)); return li; }));
   const how = el('p', 'math'); how.id = 'how'; how.style.whiteSpace = 'pre-line'; const tl = el('p', 'match'); tl.id = 'match'; tl.setAttribute('aria-live', 'polite');
-  r.append(tl, ol, how); top.append(t, r); w.append(top, rowsBuild()); L = null; $('view').replaceChildren(w); rowsPaint(); tally(ALL); explain();
+  r.append(tl, ol, how); top.append(t, r); w.append(top, rowsBuild()); L = null; $('view').replaceChildren(w); if (at) { if (at[0]) t.focus({ preventScroll: true }); t.scrollTop = at[1]; } rowsPaint(); tally(ALL); explain();
 }
-async function showWrite(a) {
-  if (sent) fileText = sent;
+async function showWrite(a, mine) {
+  const lines = fileLines(sent || fileText), stays = sent && !setFile(sent) && !mine ? STAYS : '';
   go('file');
   if (a.err) return refused(a);
   if (stick < 7 && !thumbs[stick]) thumbs[stick] = await fetchCard(stick);
@@ -450,7 +532,7 @@ async function showWrite(a) {
   const calm = () => cells.forEach(c => c.classList.remove('hit'));
   say('One line of the file, two places on the card', 'Each number goes into Intel\u2019s format and into AMD\u2019s format at the same time.');
   let note = 0;
-  for (const l of fileLines()) {
+  for (const l of lines) {
     if (!l.key) continue;
     const put = bytesOf(l.key, l.n).flat().filter(x => orig[x - 640] === 1); if (l.key === 'cl') for (let j = 0; j < 5; j++) { const x = 711 + 64 * l.n + j; if (orig[x - 640] === 1) put.push(x); }
     if (!put.length) continue;
@@ -462,18 +544,18 @@ async function showWrite(a) {
     if (text) say(text, o === 2 ? 'The open half of the same card, and rules that everybody can read, fill the gaps.' : `${some.length} byte${some.length > 1 ? 's' : ''}: no public source explains them, so the file format says so openly.`);
     let k = 0; await tween(o === 5 ? 500 : o ? 420 : 200, p => { for (const m = Math.round(p * some.length); k < m; k++) land(some[k]); tally(done); }); await wait(o === 5 ? 1500 : 160); calm();
   }
-  card = next; ref = next.slice(); const c = await send('check');
+  card = next; ref = next.slice(); another(next); const c = await send('check');
   for (let k = 0; k < 4; k++) { state[k] = c.ok >> k & 1 ? 1 : 2; lampPaint(); tone(BLOCKS[k].hz); await wait(200); }
   const same = factory ? ALL.reduce((s, x) => s + (next[x] === factory[x]), 0) : 0, used = orig.filter(o => o === 5).length;
   $('match').textContent = factory ? `${same} of 320 bytes match the factory` : 'All four keys fit';
-  say(factory && same === 320 ? 'One open file, both formats' : 'Both formats are written, and all four keys fit', factory && same === 320 ? `Byte for byte as the factory wrote them. ${used ? `Only ${used} of them ${used > 1 ? 'have' : 'has'} no public explanation.` : ''}` : factory ? `${320 - same} bytes differ from the factory card, because the file says something else.` : 'This card didn\u2019t exist before.');
+  say(factory && same === 320 ? 'One open file, both formats' : 'Both formats are written, and all four keys fit', (factory && same === 320 ? `Byte for byte as the factory wrote them. ${used ? `Only ${used} of them ${used > 1 ? 'have' : 'has'} no public explanation.` : ''}` : factory ? `${320 - same} bytes differ from the factory card, because the file says something else.` : 'This card didn\u2019t exist before.') + stays);
   busy--; explain(); busy++;
 }
-async function showFile(a) {
+async function showFile(a, mine) {
   if (!a.text) { go('file'); return say('No file from this card', 'It has no fast profile, or a block is damaged. Heal it first.'); }
-  fileText = a.text; orig = null; go('file');
+  const stays = !setFile(a.text, mine); orig = null; go('file');
   const n = a.text.split('\n').filter(Boolean).length, u = (a.text.split('[[unknown]]').slice(1).join('').match(/0x/g) || []).length;
-  say(`This card in ${n} lines`, u ? `${u} byte${u > 1 ? 's' : ''} of 320 had no key that describes them, so the file lists them openly as unknown.` : 'Plain numbers that anyone can read, change and share.');
+  say(`This card in ${n} lines`, (u ? `${u} byte${u > 1 ? 's' : ''} of 320 had no key that describes them, so the file lists them openly as unknown.` : 'Plain numbers that anyone can read, change and share.') + (stays ? ' The box still shows the text that you typed.' : ''));
 }
 
 /* ------------------------------------------------ act 6: make */
@@ -500,29 +582,29 @@ const label = text => { const of = k => (new RegExp(`^\\s*${k}\\s*=\\s*"?([^"\\n
 async function showMake(a) {
   if (act !== 'make') go('make');
   if (a.err) return refused(a);
-  const written = label(sent); made = null; fileText = sent;
+  const written = label(sent), stays = !setFile(sent); made = null;
   const next = await fetchCard(); say('Writing a card that never existed', 'Your numbers become bytes, in Intel\u2019s and in AMD\u2019s order.');
   let i = 640; await tween(1500, p => { const m = 640 + Math.round(p * 320); for (; i < m; i++) { card[i] = next[i]; ref[i] = next[i]; paint(i, 'new'); if (i % 32 === 0) tone(280 + (i - 640), .04, 'square'); } });
-  ref = next.slice(); card = next; made = written; drawStick(); stick = 7; slots[7] = 'KEYWAY-DEMO'; thumbs[7] = next;
+  ref = next.slice(); card = next; another(next); made = written; drawStick(); stick = 7; slots[7] = 'KEYWAY-DEMO'; thumbs[7] = next;
   const c = await send('check');
   if (!a.stays && real.length) await send('hello'); // the answer to make says where the new card is; if not in the F-RAM, what is left?
   for (let k = 0; k < 4; k++) { state[k] = c.ok >> k & 1 ? 1 : 2; lampPaint(); tone(BLOCKS[k].hz); await wait(230); }
-  say(`${made.name} exists`, (a.stays ? 'It is in the F-RAM now, and it stays there without power.' : 'It is only in ordinary memory, so it is gone without power. With the real F-RAM it would stay.') + ' The first half is copied from a real stick; this fast part is new.');
+  say(`${made.name} exists`, (a.stays ? 'It is in the F-RAM now, and it stays there without power.' : 'It is only in ordinary memory, so it is gone without power. With the real F-RAM it would stay.') + ' The first half is copied from a real stick; this fast part is new.' + (stays ? ' The text that you typed in act 5 stays.' : ''));
 }
 
 /* ------------------------------------------------ playing the answers */
-async function play(line, a) {
+async function play(line, a, mine) { // mine: a person pressed a button of this page
   const c = line.split(' ')[0];
   if (a.r === 'err') return;
-  if (!connected && c !== 'hello' && c !== 'map') { const m = await send('map'); slots = Object.fromEntries(m.slots); connected = true; sweep = 1; await take(await fetchCard()); if (c === 'poke') { ref[a.a] = parseInt(a.was, 16); } }
+  if (!connected && c !== 'hello' && c !== 'map') { const m = await send('map'); slots = Object.fromEntries(m.slots); connected = true; sweep = 1; await take(await fetchCard()); if (c === 'poke') { ref[a.a] = parseInt(a.was, 16); another(ref); } if (c === 'heal' && a.broken) origin = null; }
   if (c === 'poke') { if (!document.querySelector('.bench')) go('break'); card[a.a] = parseInt(a.now, 16); const k = BLOCKS.findIndex(b => a.a < b.at + b.len); state[k] = 0; lampPaint(); paint(a.a); tone(170, .12, 'square'); tell(''); verdict = 0; kd = -600; cur = k; lockV = card[BLOCKS[k].at + BLOCKS[k].len - 2] | card[BLOCKS[k].at + BLOCKS[k].len - 1] << 8; teeth.fill(0); drawLock(); say(`Byte ${a.a} is broken: ${a.was} became ${a.now}`, 'Is it noticed? Check the card.'); await wait(130); }
   else if (c === 'check' && (act === 'file' || act === 'make')) { state = BLOCKS.map((_, k) => a.ok >> k & 1 ? 1 : 2); lampPaint(); }
-  else if (c === 'check') { const bad = await showCheck(a); say(bad ? `${names(bad)} ${bad & bad - 1 ? 'are' : 'is'} damaged` : 'All four keys fit', bad ? 'The key is calculated from the bytes. One wrong byte is enough to spoil it.' : 'This card is healthy.'); }
+  else if (c === 'check') { const bad = await showCheck(a); say(bad ? `${names(bad)} ${bad & bad - 1 ? 'are' : 'is'} damaged` : 'All four keys fit', bad ? 'The key is calculated from the bytes. One wrong byte is enough to spoil it.' : remember()); }
   else if (c === 'heal') await showHeal(a);
-  else if (c === 'write') await (act === 'heal' && (a.err || isBox()) ? showLabel(a) : showWrite(a));
-  else if (c === 'file') await showFile(a);
+  else if (c === 'write') await (act === 'heal' && (a.err || isBox()) ? showLabel(a) : showWrite(a, mine));
+  else if (c === 'file') await showFile(a, mine);
   else if (c === 'make') await showMake(a);
-  else if (c === 'plug') { stick = +line.split(' ')[1]; made = null; fileText = KW_BOX; await take(await fetchCard()); if (act === 'connect') { library(); drawChip(); } else if (act === 'decode') { opened = 0; facts = []; factList(); drawDecode(); } say(`${slots[stick] || 'The card'} is on the stick`, 'Decode it to see what it says.'); }
+  else if (c === 'plug') { stick = +line.split(' ')[1]; made = null; const stays = !setFile(KW_BOX); await take(await fetchCard()); if (act === 'connect') { library(); drawChip(); } else if (act === 'decode') { opened = 0; facts = []; factList(); drawDecode(); } say(`${slots[stick] || 'The card'} is on the stick`, 'Decode it to see what it says.' + (stays ? STAYS : '')); }
 }
 
 /* ------------------------------------------------ acts and buttons */
@@ -548,7 +630,7 @@ function tools() {
       T.replaceChildren(b('Break 5 bytes', () => breakSome(+s.value, 5), 'go'), s, b('Check the card', () => cmd('check')), b('Next: heal it', () => go('heal')), code('python keyway.py break'));
     }
     if (act === 'heal') T.replaceChildren(b('Heal', () => cmd('heal'), 'go'), b('Wreck both copies', () => { breakSome(1, 6); breakSome(2, 6); breakSome(3, 10); }), b('Rebuild from the box', () => fileCmd(KW_BOX, 'write')), b('Check', () => cmd('check')), code('python keyway.py heal'));
-    if (act === 'file') T.replaceChildren(b('Write both formats', () => fileCmd(fileText, 'write'), 'go'), b('Read card as a file', () => cmd('file')), b('Start over', () => { fileText = KW_BOX; orig = null; viewFile(); }), b('Next: make', () => go('make')));
+    if (act === 'file') T.replaceChildren(b('Write both formats', () => fileCmd($('ofp').value, 'write'), 'go'), b('Read card as a file', () => cmd('file')), b('Start over', () => { setFile(KW_BOX, true); orig = null; viewFile(); }), b('Next: make', () => go('make')));
     if (act === 'make') {
       const l = el('label', '', 'Name'), n = el('input'), m = el('label', '', 'Speed'), s = el('select'); n.id = 'nm'; n.maxLength = 16; n.size = 13; n.value = 'HOCAM-6000'; n.autocomplete = 'off'; s.id = 'sp'; Object.keys(SPEEDS).forEach(k => { const o = el('option', '', 'DDR5-' + k); o.value = k; s.append(o); }); s.value = 6000;
       n.oninput = s.onchange = () => { made = null; drawStick(); }; l.append(n); m.append(s);

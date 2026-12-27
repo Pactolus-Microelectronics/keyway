@@ -15,13 +15,17 @@ const speeds = c => [[709, 773], [846, 886]].map(places => places.map(at => c.re
 /* One Keyway with a fake board, and a page in the browser. */
 class Show {
   static async start(browser, { real = BARE, still = true, mv = '0 0' } = {}) {
-    const s = new Show(); Show.all.push(s); s.browser = browser; s.port = await freePort(); s.said = '';
-    s.kw = spawn(python, ['-u', __dirname + '/fake/bench.py', 'start', '--quiet', '--http', s.port], { stdio: ['pipe', 'pipe', 'pipe'] });
-    s.kw.stdout.on('data', d => s.said += d); s.kw.stderr.on('data', d => s.said += d);
-    await s.hand('real ' + real); await s.hand('mv ' + mv);
-    await until(() => s.said.includes('Now try this'), 'start');
-    await s.open(still);
+    const s = new Show(); Show.all.push(s); s.browser = browser; s.port = await freePort();
+    await s.keyway(real, mv); await s.open(still);
     return s;
+  }
+  /* Starts keyway.py, also a second time while the page is open. ports: 'none' is a computer without the adapter. */
+  async keyway(real, mv, ports = 'COM5=cp2102') {
+    if (this.kw) { const gone = new Promise(r => this.kw.on('close', r)); this.kw.kill(); await gone; }
+    this.said = ''; this.kw = spawn(python, ['-u', __dirname + '/fake/bench.py', 'start', '--quiet', '--http', this.port], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, KW_PORTS: ports } });
+    this.kw.stdout.on('data', d => this.said += d); this.kw.stderr.on('data', d => this.said += d);
+    await this.hand('real ' + real); await this.hand('mv ' + mv);
+    await until(() => this.said.includes('Now try this'), 'start');
   }
   async open(still = true) {
     this.page = await this.browser.open(`http://localhost:${this.port}/`, still);
@@ -37,6 +41,15 @@ class Show {
   async act(n) { await this.page.eval(`document.querySelectorAll('#acts button')[${n - 1}].click()`); }
   async press(text) {
     assert(await this.page.eval(`(() => { const b = [...document.querySelectorAll('#tools button')].find(b => b.textContent.startsWith(${JSON.stringify(text)}) && !b.disabled); b?.click(); return !!b; })()`), `no button "${text}"`);
+  }
+  /* Waits until the page has heard everything up to now, and has played it. The board doesn't know the word "mark", so it does nothing, but
+     the page writes it into its log, after all that came before. If the page has no stream just now, the mark is lost, and we send another one. */
+  async heard() {
+    await until(async () => {
+      const mark = `mark ${this.marks = (this.marks || 0) + 1}`; await this.post(mark);
+      for (const t = Date.now(); Date.now() - t < 5000; await sleep(30)) if (await this.page.eval(`[...document.querySelectorAll('#log code')].some(c => c.textContent === '> ${mark}')`)) return true;
+    }, 'the page has heard everything', 40000);
+    await this.idle();
   }
   async click(text) { await this.press(text); await sleep(50); await this.idle(); }
   async back() { await until(async () => (await this.words()).startsWith('The board is back'), 'the page says that the board is back'); await this.idle(); }
@@ -61,7 +74,8 @@ class Show {
     assert(other[1] > 1.2 * other[2], `the test looks at the wrong pixels: ${other}`); // here, place 1 has a card and place 2 hasn't
     assert(mine.every((v, i) => Math.abs(v - other[i]) < .1 * v), `an old picture of the chip: ${mine.map(Math.round)} is not ${other.map(Math.round)}`);
   }
-  /* After Heal, the words must fit what is on the stick, whatever the core can heal. was: the card before the damage. */
+  /* After Heal, the words must fit what is on the stick, whatever the core can heal. was: the card before the damage.
+     tests/test_words.js does the same for more kinds of cards and for every number. */
   async truth(was, damaged, what) {
     const now = await this.stick(), bad = broken(now), words = await this.words(), and = l => l.length < 2 ? l[0] : l.slice(0, -1).join(', ') + ' and ' + l.at(-1);
     const say = (true_, why) => assert(true_, `${what}: ${why}: ${words}`), same = JSON.stringify(speeds(now)) === JSON.stringify(speeds(was)), but = (from, to) => now.subarray(from, to).equals(was.subarray(from, to));
@@ -72,7 +86,7 @@ class Show {
     say(!/both copies are broken/.test(words) && !/ has no | have no /.test(words), 'a healthy or a missing copy is not a broken one');
     if (bad.length) say(words.includes(`${and(bad)} ${bad.length > 1 ? 'are' : 'is'} still broken`), 'it names what is still broken');
     else if (speeds(now).flat().length < speeds(was).flat().length) say(/^A profile is missing now/.test(words) && speeds(was).flat().every(v => words.includes(v.toLocaleString('en-US'))), 'a profile is gone');
-    else if (!same) say(/^Every key fits, but the profiles are not the same/.test(words), 'a profile is new, or another one');
+    else if (!same) say(new RegExp(`^Every key fits, but there ${speeds(now).flat().length - speeds(was).flat().length > 1 ? 'are new profiles' : 'is a new profile'} \\| Before: `).test(words), 'a profile is new');
   }
   /* The big lines of the log that speak of memory, without the small line below them. */
   memory() { return this.page.eval(`[...document.querySelectorAll('#log li')].map(l => l.firstChild.textContent).filter(t => /^(Read|Wrote) /.test(t))`); }
@@ -168,6 +182,39 @@ const tests = {
     assert.strictEqual(await s.text('#link'), 'Real board'); await s.click('Connect'); assert.match(await s.words(), /places are in use/);
     return s;
   },
+  async 'keyway.py starts again without the adapter, and later with it'(b) {
+    const s = await Show.start(b, { real: ALL }), link = t => until(async () => (await s.text('#link')).includes(t), 'the page says: ' + t);
+    await link('Real board'); await s.click('Connect'); await s.act(3); await s.post('poke 900 11'); await until(async () => await s.red() === 1, 'the red square'); assert((await s.dark()).includes(6));
+    await s.keyway(BARE, '0 0', 'none'); await link('Practice board, script ready'); await s.idle();
+    assert.match(await s.words(), /^The page plays the board itself now \| keyway\.py has started again without the adapter\. .*Press Connect\.$/); assert.deepStrictEqual(await s.dark(), []); assert.doesNotMatch(await s.text('#wk'), /Dark means real/);
+    await s.act(3); await assert.rejects(s.press('Break 5')); await s.act(1); // nothing of the old board can be broken or healed any more
+    await s.click('Connect'); assert.match(await s.words(), /^\d+ places are in use/); assert.strictEqual(await s.honest(), 0); // how many: the page can have more cards than the public one
+    await s.keyway(BARE, '0 0'); await link('Real board'); await s.idle(); assert.match(await s.words(), /^The real board is there now \| .*Press Connect\.$/);
+    await s.click('Connect'); assert.strictEqual(await s.honest(), 0); assert.deepStrictEqual(await s.dark(), [5, 8, 11, 12]);
+    return s;
+  },
+  async 'two pages: each one shows what the other has done to the card'(b) {
+    const s = await Show.start(b), one = s.page, use = p => { s.page = p; }; await s.click('Connect'); await s.act(4);
+    await s.open(); const two = s.page; await s.click('Connect'); await s.act(4);
+    const other = /^The card on the stick has changed \| Another page did that, and this page shows it now\.$/, seen = async (p, n) => { use(p); await until(async () => other.test(await s.words()) && await s.red() === n, `the other page shows ${n} red squares`); await s.idle(); };
+    // 22 bytes in one message: they reach the page together, on a slow computer too. The page looks once for all of them, and not once for each.
+    await one.eval(`window.looks = 0; { const real = window.fetch; window.fetch = (...a) => { looks += a[1]?.body === 'map'; return real(...a); }; } 0`);
+    await two.eval(`fetch('/api/cmd', { method: 'POST', body: ${JSON.stringify([...Array(22)].map((_, i) => `poke ${704 + 11 * i} 55`).join('\n'))} }).then(r => r.json())`);
+    await seen(one, 22); assert.strictEqual(await one.eval('looks'), 1); await seen(two, 22); await s.press('Rebuild'); await seen(one, 0); await s.click('Check'); assert.match(await s.words(), /This card is healthy/);
+    await s.act(3); await s.click('Break 5'); await seen(two, 5); await s.click('Heal'); assert.match(await s.words(), /healthy again/); await seen(one, 0);
+    // The other page's Check changes nothing, so these words stay. A page that shows no card yet says nothing either.
+    await s.click('Check'); const words = await s.words(); use(two); await s.click('Check'); await sleep(600); use(one); assert.strictEqual(await s.words(), words);
+    await s.act(6); await one.eval(`{ const n = document.getElementById('nm'); n.focus(); n.value = 'MERT'; } 0`); await s.open(); const three = s.page, hello = await s.words();
+    use(two); await s.act(3); await s.click('Break 5'); await seen(one, 5); assert.strictEqual(await one.eval(`document.getElementById('nm').value`), 'MERT', 'the name that somebody types stays');
+    use(three); assert.strictEqual(await s.words(), hello);
+    await one.close(); await two.close(); return s;
+  },
+  async 'two pages: what happened before Connect doesn’t count'(b) {
+    const s = await Show.start(b), one = s.page, use = p => { s.page = p; }; await s.open(); const two = s.page; await s.click('Connect'); await s.act(3);
+    await two.eval(`fetch('/api/cmd', { method: 'POST', body: 'plug 1' }).then(r => r.json())`); use(one); await s.heard();
+    await s.click('Connect'); await s.act(4); use(two); await s.click('Break 5'); use(one); await until(async () => await s.red() === 5, 'the damage'); await s.idle();
+    await s.click('Heal'); assert.match(await s.words(), /^The card is healthy again/); await two.close(); return s;
+  },
   async 'a restart while an act is still drawing'(b) {
     const s = await Show.start(b, { still: false }); await s.click('Connect'); await s.act(6); await s.press('Make it');
     await until(async () => (await s.words()).startsWith('Writing a card'), 'the act begins'); await s.hand('restart'); await s.back();
@@ -178,7 +225,7 @@ const tests = {
     const s = await Show.start(b, { still: false }); await s.click('Connect'); await s.act(3); await s.click('Break 5');
     for (let i = 0; i < 3; i++) {
       s.hand('restart'); s.hand('press plug 1'); s.hand('press check');
-      await until(async () => (await s.script('break', '--seed', 7 + i))[0] === 0, 'the script'); await sleep(300); await s.idle();
+      await until(async () => (await s.script('break', '--seed', 7 + i))[0] === 0, 'the script'); await s.heard();
       assert.strictEqual(await s.honest(), 5);
     }
     return s;
@@ -222,6 +269,27 @@ const tests = {
     assert.match(await s.page.eval(`document.getElementById('ofp').value`), /^ofp = "0.1"[^]*speed = 6000[^]*speed = 5600/); await s.click('Write both'); assert.doesNotMatch(await s.words(), /refused/); assert.strictEqual(await s.honest(), 0);
     return s;
   },
+  /* The box in act 5 shows what "Write both formats" sends. What a person has typed there goes only when that person wants it. */
+  async 'nobody takes away what a person has typed'(b) {
+    const s = await Show.start(b), box = () => s.page.eval(`document.getElementById('ofp').value`), other = 'The card on the board is another one now. The text that you typed stays.';
+    const type = (from, to) => s.page.eval(`{ const t = document.getElementById('ofp'); t.focus(); t.value = t.value.replace(${JSON.stringify(from)}, ${JSON.stringify(to)}); t.setSelectionRange(5, 5); t.oninput(); } 0`);
+    const cl = async () => { const c = await s.stick(); return Math.round(c.readUInt16LE(717) / c.readUInt16LE(709)); }, heard = async t => { await until(async () => (await s.words()).includes(t), t); await s.idle(); };
+    const file = path.join(os.tmpdir(), `keyway-other-${process.pid}.toml`); fs.writeFileSync(file, fs.readFileSync(ROOT + '/cards/teamgroup-6000.ofp.toml', 'utf8').replace('cl = 38', 'cl = 44'));
+    const write = async () => { const [code, said] = await s.script('write', file); assert.strictEqual(code, 0, said); };
+    await s.click('Connect'); await s.act(5); await write(); await heard('all four keys fit'); assert.match(await box(), /^cl = 44/m); // nobody has typed, so the box follows the board
+    await s.hand('press plug 1'); await heard('is on the stick'); assert.match(await box(), /^cl = 38/m); assert(!(await s.words()).includes('stays'));
+    await type('cl = 38', 'cl = 40'); const mine = await box(); assert.match(mine, /^cl = 40/m);
+    await s.hand('press plug 1'); await heard(other); assert.strictEqual(await box(), mine);
+    await s.click('Write both'); assert.strictEqual(await box(), mine); assert.strictEqual(await cl(), 40); assert(!(await s.words()).includes('stays'));
+    await s.page.eval(`document.getElementById('ofp').setSelectionRange(5, 5)`); await write(); await heard(other); assert.strictEqual(await box(), mine); assert.strictEqual(await cl(), 44);
+    assert.deepStrictEqual(await s.page.eval(`(t => [document.activeElement === t, t.selectionStart, t.selectionEnd])(document.getElementById('ofp'))`), [true, 5, 5], 'the cursor stays, too');
+    await s.post('file'); await sleep(300); await s.idle(); assert.strictEqual(await box(), mine);
+    await s.act(6); await s.click('Make it'); assert((await s.words()).includes('The text that you typed in act 5 stays.')); await s.act(5); assert.strictEqual(await box(), mine);
+    await s.press('Write both'); await sleep(200); await type('cl = 40', 'cl = 42'); await s.idle(); assert.match(await box(), /^cl = 42/m); assert.strictEqual(await cl(), 40); // typed while the page still shows the writing
+    await s.click('Write both'); assert.strictEqual(await cl(), 42);
+    await s.click('Read card'); assert.match(await box(), /^cl = 42/m); assert.notStrictEqual(await box(), mine); await s.click('Start over'); assert.match(await box(), /^cl = 38/m); // the person's own buttons
+    fs.rmSync(file); return s;
+  },
   async 'a file that the board refuses'(b) {
     const s = await Show.start(b); await s.click('Connect'); await s.act(5);
     const type = t => s.page.eval(`(t => { t.value = ${JSON.stringify(t)}; t.oninput(); })(document.getElementById('ofp'))`);
@@ -241,10 +309,10 @@ const tests = {
   },
   async 'with the F-RAM, and then it is gone'(b) {
     const s = await Show.start(b, { real: ALL }); await s.click('Connect'); assert.match(await s.words(), /^6 of 2,048 places are in use \| The F-RAM holds 1 real RAM card, /);
-    await sleep(300); assert.match(await s.text('#wk'), /10 of 11 weeks run on the real chip/); assert((await s.dark()).includes(6));
-    await s.post('poke 900 11'); await sleep(300); const said = await s.memory(); assert(said.includes('Wrote 1 byte to the F-RAM')); assert.deepStrictEqual(said.filter(t => !/F-RAM$/.test(t)), []); assert.doesNotMatch(await s.text('#log'), /stands in/);
+    await s.heard(); assert.match(await s.text('#wk'), /10 of 11 weeks run on the real chip/); assert((await s.dark()).includes(6));
+    await s.post('poke 900 11'); await s.heard(); const said = await s.memory(); assert(said.includes('Wrote 1 byte to the F-RAM')); assert.deepStrictEqual(said.filter(t => !/F-RAM$/.test(t)), []); assert.doesNotMatch(await s.text('#log'), /stands in/);
     await s.hand('gone make'); await s.act(6); await s.click('Make it'); assert.match(await s.words(), /exists.*With the real F-RAM it would stay/);
-    await sleep(300); await s.post('poke 901 11'); await sleep(300); assert.match((await s.memory())[0], /ordinary memory$/); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/); assert.deepStrictEqual((await s.dark()).filter(w => ![5, 8, 11, 12].includes(w)), []);
+    await s.post('poke 901 11'); await s.heard(); assert.match((await s.memory())[0], /ordinary memory$/); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/); assert.deepStrictEqual((await s.dark()).filter(w => ![5, 8, 11, 12].includes(w)), []);
     return s;
   },
   async 'a voltage that is too high stands above everything, and the first order is the 1.8 V stick'(b) {
@@ -294,11 +362,11 @@ const tests = {
       if (kind !== 'two and two') { const now = await s.stick(); await s.hand('pull'); put(now); await s.hand('plug'); await s.back(); } // the page finds this card on the stick, and takes it for the original
       for (let mask = 1; mask < 16; mask++) {
         put(await s.stick()); await until(async () => (await s.stick()).equals(was), 'the old card is back'); for (const [i, at] of [655, 719, 783, 852].entries()) if (mask >> i & 1) await s.post(`poke ${at} ${(was[at] ^ 0x55).toString(16)}`);
-        await sleep(20); await s.idle(); await s.act(4);
+        await until(async () => (await s.words()).startsWith(`Byte ${[655, 719, 783, 852][31 - Math.clz32(mask)]} is broken`), 'the page hears the last damage'); await s.idle(); await s.act(4);
         for (const press of ['first', 'second']) { const damaged = broken(await s.stick()); await s.page.eval(`document.querySelector('#tools .go').disabled = false`); await s.click('Heal'); await s.truth(was, damaged, `${kind}, damage ${mask}, ${press} press`); met.add((await s.words()).split(' | ')[0].replace(/:.*/, '')); }
       }
     }
-    assert.deepStrictEqual([...met].sort(), ['A profile is missing now', 'Every key fits, but the profiles are not the same', 'Nothing to repair', 'Repaired', 'The board can’t repair this', 'The card is healthy again']);
+    assert.deepStrictEqual([...met].sort(), ['A profile is missing now', 'Every key fits, but there is a new profile', 'Nothing to repair', 'Repaired', 'The board can’t repair this', 'The card is healthy again']);
     return s;
   },
   async 'Heal, when the page never saw the healthy card'(b) {
@@ -308,6 +376,20 @@ const tests = {
     const t = await Show.start(b); await t.post('plug 1'); await t.hand('alone poke 900 11'); await t.click('Connect'); await t.act(4); await t.click('Check'); await t.click('Rebuild');
     assert.match(await t.words(), /^The card has the numbers from the box now \| Every key fits\. This page did not see the card before the damage/); assert.strictEqual(await t.red(), 0); assert.doesNotMatch(await t.text('#view'), /bytes (are back|match)/);
     return t;
+  },
+  async 'somebody heals the card before this page has connected'(b) {
+    const s = await Show.start(b); await s.hand('alone poke 900 11'); await s.post('heal'); await until(async () => /^Every key fits/.test(await s.words()), 'the page shows the healing');
+    assert.match(await s.words(), /^Every key fits again \| This page did not see the card before the damage/); return s;
+  },
+  async 'somebody heals the card while the adapter is out, and a number has changed'(b) {
+    const s = await Show.start(b), was = Buffer.from(CARD); was.writeUInt16LE(36 * 333, 848); was.writeUInt16LE(crc(was, 832, 126), 958); // AMD's copy says CL 36, and Intel's CL 38
+    for (const heals of [0, 260]) { // the repair log has 256 places. Then the oldest ones are written over
+      s.kw.stdin.write('alone poke 900 11\nalone heal\n'.repeat(heals) + 'alone plug 1\n'); for (let i = 832; i < 960; i++) if (was[i] !== CARD[i]) await s.hand(`alone poke ${i} ${was[i].toString(16)}`);
+      await until(async () => (await s.stick()).equals(was), 'the card is ready'); await s.page.close(); await s.open();
+      await s.click('Connect'); await s.post('poke 719 55'); await sleep(100); await s.idle(); await s.hand('pull'); await s.hand('alone heal'); await s.hand('plug'); await s.back();
+      await s.act(4); await s.page.eval(`document.querySelector('#tools .go').disabled = false`); await s.click('Heal'); assert.match(await s.words(), /^Nothing to repair \| Every key fits, but a number has changed\. Intel\u2019s Profile 1: CL 38 is 36 now\./, `after ${heals} healings`);
+    }
+    return s;
   },
   async 'after a rebuild from the box, the words are about the box and not about the maker'(b) {
     const s = await Show.start(b); await s.click('Connect'); await s.act(4); await s.post('poke 900 11'); await sleep(100); await s.idle(); await s.click('Rebuild'); assert.match(await s.words(), /^All 320 bytes, from a label/); assert.match(await s.text('#view'), /320 of 320 bytes match/);
