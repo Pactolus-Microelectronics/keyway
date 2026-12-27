@@ -18,8 +18,9 @@
    point the same way: 26 mV around 1,800 mV. That is for 5 to 55 C and a VDDA of 2.9 to
    3.1 V (the board's supply is called "3 V" in UM1472 Rev 9, section 7.4, without
    a tolerance). tests/rail_test.c tries all the corners. We count with 30 mV:
-   - It's good enough to keep the F-RAM away from its absolute maximum of 2.4 V.
-     That is 510 mV above our limit, 17 times the error.
+   - It's good enough to keep the F-RAM away from its absolute maximum of 2.4 V
+     (CY15V116QSN, Infineon 002-36628 Rev. **, page 95). That is 510 mV above our
+     limit, 17 times the error.
    - It can't decide the last 30 mV at each end of the window. A result from 1,740
      to 1,860 mV is surely inside. Closer to the ends only a multimeter knows.
    - It can't protect by itself. The F-RAM has the voltage before we measure it, we
@@ -35,7 +36,9 @@ enum {
     RAIL_SAMPLES = 16                   /* readings that are added up, against noise */
 };
 
-/* pin, vrefint: the sum of RAIL_SAMPLES readings of 12 bits each. calibration:
+/* One measurement is 2 x 16 readings of about 12 us, so less than 1 ms: main.c
+   may ask at any time.
+   pin, vrefint: the sum of RAIL_SAMPLES readings of 12 bits each. calibration:
    the 16 bits at 0x1FFF7A2A. Returns mV, or 0 if it can't be true: no calibration,
    no answer from the ADC, or a VDDA that this board can't have. When the rail is
    above VDDA the result is VDDA, which is always more than RAIL_MAX. */
