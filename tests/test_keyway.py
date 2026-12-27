@@ -29,6 +29,7 @@ from side_by_side import main  # noqa: E402
 
 assert pathlib.Path(serial.__file__).parent == FAKE / "serial", "these tests must never open a real port"
 CARD = (ROOT / "cards" / "teamgroup-6000.spd").read_bytes()
+LONG = 30  # seconds. Only a hang takes so long: a fresh computer on GitHub is slow at first
 LAPTOP = "COM3=bluetooth COM4=bluetooth COM5=cp2102 COM6=bluetooth"
 
 
@@ -52,7 +53,7 @@ class Page:
     """A page that listens. Like a browser, it opens the stream again when it ends."""
 
     def __init__(self, port):
-        self.port, self.heard, self.streams = port, [], 0
+        self.port, self.heard, self.streams, self.supply = port, [], 0, []
         threading.Thread(target=self.listen, daemon=True).start()
         soon(lambda: self.streams)
 
@@ -65,7 +66,8 @@ class Page:
                 self.streams += 1
                 for line in r:
                     if line.startswith(b"data: "):
-                        self.heard.append(json.loads(line[6:]))
+                        message = json.loads(line[6:])
+                        (self.supply if "supply" in message else self.heard).append(message)  # what is known about the voltage has its own tests
             except OSError:
                 return
             time.sleep(0.1)
@@ -89,6 +91,12 @@ class Bench(unittest.TestCase):
 
     def ask(self, line):
         return keyway.post(self.a, line)
+
+    def request(self, method, path, body=None, **headers):
+        c = http.client.HTTPConnection("127.0.0.1", self.a.http, timeout=5)
+        c.request(method, path, body, {k.replace("_", "-"): v for k, v in headers.items()})
+        r = c.getresponse()
+        return r.status, r.headers, r.read()
 
     def trouble(self, ports, **options):
         """The one sentence that ends the program."""
@@ -599,6 +607,12 @@ class Together(Bench):
 
 
 class Sentences(unittest.TestCase):
+    def test_the_whole_command_runs_every_class(self):
+        """The classes stand by hand in the last line, the slowest ones first. One that is missing there would never run, and nobody would see it."""
+        listed = re.findall(r"\w+", pathlib.Path(__file__).read_text("utf-8").rstrip().rsplit("main(__file__", 1)[1])
+        tests = {name for name, c in globals().items() if isinstance(c, type) and issubclass(c, unittest.TestCase) and any(x.startswith("test_") for x in dir(c))}
+        self.assertEqual(sorted(listed), sorted(tests))
+
     """Commands of the second window that can't work: one sentence, and no traceback."""
 
     def run_keyway(self, *args):
@@ -835,23 +849,324 @@ class Minutes(Rehearsing):
         self.counted(text)
 
 
-class Web(Bench):
-    def request(self, method, path, body=None, **headers):
-        c = http.client.HTTPConnection("127.0.0.1", self.a.http, timeout=5)
-        c.request(method, path, body, {k.replace("_", "-"): v for k, v in headers.items()})
-        r = c.getresponse()
-        return r.status, r.headers, r.read()
+class Supplied(Bench):
+    """The F-RAM needs 1,710 to 1,890 mV. A loose contact can make a real 2,600 mV look like 1,409, so a low number proves nothing."""
 
+    def start(self, mv, every=0.2, quiet=0.05):
+        for name, seconds in ("EVERY", every), ("QUIET", quiet):
+            p = mock.patch.object(keyway.Hub, name, seconds)
+            p.start()
+            self.addCleanup(p.stop)
+        begin, self.mv = serial.Board.__init__, mv
+
+        def measuring(board):
+            begin(board)
+            run = board.run
+            board.run = lambda line: run(line).replace(b'"mv":0,"typed":0', b'"mv":%d,"typed":1800' % self.mv)
+        with mock.patch.object(serial.Board, "__init__", measuring):
+            board = self.begin()
+        self.me, self.page = {"Origin": f"http://localhost:{self.a.http}"}, Page(self.a.http)
+        return board
+
+    def shows(self, state, mv, page=None):
+        page = page or self.page
+        soon(lambda: page.supply and (page.supply[-1]["supply"], page.supply[-1]["mv"]) == (state, mv), LONG)
+
+    def press(self):
+        """A person presses "I measured there". Did it work?"""
+        return json.loads(self.request("POST", "/api/measured", "", **self.me)[2])["r"] == "measured"
+
+
+class Voltage(Supplied):
+    """What the pages hear about the voltage, and who can end the alarm."""
+
+    def test_no_reading_ends_the_alarm_and_a_person_does(self):
+        self.start(2600)
+        self.shows("high", 2600)  # nobody has asked for anything
+        self.assertFalse(self.press())
+        for self.mv in 1409, 0, 1800:
+            self.shows("high", self.mv)
+        self.shows("high", 1800, Page(self.a.http))  # a page that comes later
+        self.assertEqual(self.page.supply[-1]["high"], 2600)
+        self.assertTrue(self.press())
+        self.shows("in range", 1800)
+        self.mv = 2500  # and it is high again
+        self.shows("high", 2500)
+        self.assertEqual(self.page.supply[-1]["high"], 2500)
+        self.assertFalse(self.press())
+        self.shows("high", 2500, Page(self.a.http))
+
+    def test_the_limits(self):
+        self.start(1890)
+        self.shows("in range", 1890)
+        for self.mv, state in (1710, "in range"), (1709, "unknown"), (1409, "unknown"), (0, "unknown"), (1800, "in range"), (1891, "high"):
+            self.shows(state, self.mv)
+
+    def test_what_is_unknown_is_never_good(self):
+        board = self.start(1800)
+        self.shows("in range", 1800)
+        before = len(self.page.supply)
+        board.plan = [(b'"mv":', b"\xff")]  # noise in the answer to our own question
+        soon(lambda: len(self.page.supply) >= before + 2, LONG)
+        self.assertEqual([(m["supply"], m["mv"]) for m in self.page.supply[before:]], [("unknown", None), ("in range", 1800)])
+        before = len(self.page.supply)
+        self.world.open["COM5"].push(b"~fram lost\n")
+        soon(lambda: len(self.page.supply) >= before + 2, LONG)
+        self.assertEqual([(m["supply"], m["mv"]) for m in self.page.supply[before:]], [("unknown", None), ("in range", 1800)])
+        self.assertEqual([m for m in self.page.heard if "line" in m], [{"line": "~fram lost"}])
+
+    def test_the_answer_to_anybodys_hello_counts(self):
+        board = self.start(1800, every=99)
+        self.shows("in range", 1800)  # keyway.py itself has asked at its start
+        self.mv = 2600
+        self.assertEqual(self.ask("hello")["mv"], 2600)
+        self.shows("high", 2600)
+        board.plan = [(b'"mv":', b"\xff")]
+        self.assertIn("broken line", self.ask("hello")["m"])
+        self.shows("high", None)
+        self.assertFalse(self.press())  # no number isn't a good number
+
+    def test_the_alarm_stays_while_the_cable_is_out(self):
+        self.start(2600)
+        self.shows("high", 2600)
+        self.world.pull("COM5")
+        self.shows("high", None)
+        self.shows("high", None, Page(self.a.http))  # a page that opens while the cable is out
+        self.assertFalse(self.press())
+        self.mv = 1800
+        self.world.ports["COM5"] = "cp2102"
+        self.shows("high", 1800)
+        self.assertTrue(self.press())
+
+    def test_a_new_keyway_hears_of_the_alarm_from_an_open_page(self):
+        self.start(1800)
+        self.shows("in range", 1800)
+        for bad in b"", b"1890", b"-1", b"12345", b"2600x", b"high":
+            self.assertEqual(self.request("POST", "/api/high", bad, **self.me)[0], 400)
+        self.shows("in range", 1800)
+        self.assertEqual(self.request("POST", "/api/high", b"2600", **self.me)[0], 200)
+        self.shows("high", 1800)
+        self.assertEqual(self.page.supply[-1]["high"], 2600)
+
+    def test_only_the_page_can_say_that_a_person_measured(self):
+        self.start(2600)
+        self.mv = 1800
+        self.shows("high", 1800)
+        for headers in {}, {"Origin": "https://example.com"}, {**self.me, "Host": "example.com"}:
+            for path, body in ("/api/measured", ""), ("/api/high", "2600"), ("/api/rest", ""):
+                self.assertEqual(self.request("POST", path, body, **headers)[0], 403)
+        self.shows("high", 1800)
+
+    def test_the_bare_board(self):
+        board = self.start(0)
+        soon(lambda: board.commands.count("hello") > 4, LONG)
+        self.assertEqual([(m["supply"], m["mv"]) for m in self.page.supply], [("unknown", 0)])
+        self.assertEqual(self.page.heard, [])  # nothing for the log, and nothing for the picture of the wires
+
+    def test_the_alarm_begins_just_when_a_page_opens(self):
+        self.start(1800, every=99)
+        self.shows("in range", 1800)
+        message, threads = self.hub.supply.message, []
+
+        def slow():
+            now = message()
+            if not threads:
+                threads.append(threading.Thread(target=self.hub.supply.reading, args=({"r": "hello", "mv": 2600},)))
+                threads[0].start()
+                threads[0].join(0.5)
+            return now
+        self.hub.supply.message = slow
+        page = Page(self.a.http)
+        soon(lambda: len(page.supply) == 2, LONG)
+        self.assertEqual([m["supply"] for m in page.supply], ["in range", "high"])
+
+
+class Question(Supplied):
+    """keyway.py asks the board by itself. Nobody may notice it, whatever happens to the question."""
+
+    def test_the_question_never_mixes_with_anybody(self):
+        """Questions without a pause, two scripts, and the blue button: every answer finds the one who waits for it."""
+        board, wrong = self.start(1800, every=0, quiet=0), []
+
+        def talk(command, right):
+            for _ in range(60):
+                answer = self.ask(command)
+                if answer["r"] != right:
+                    wrong.append((command, answer))
+        both = [threading.Thread(target=talk, args=x) for x in (("check", "check"), ("src", "src"), ("hello", "hello"))]
+        [t.start() for t in both]
+        for _ in range(10):
+            time.sleep(0.05)
+            board.plan.append((b"", serial.PRESS))  # just before the next answer, also before that to our question
+        [t.join() for t in both]
+        self.assertEqual(wrong, [])
+        soon(lambda: not board.plan, LONG)
+        time.sleep(0.2)
+        self.assertGreater(board.commands.count("hello"), 65)
+        lines = [m.get("line", "") for m in self.page.heard]
+        self.assertEqual(sum("cmd" in m for m in self.page.heard), 180)
+        self.assertEqual(sum(x.startswith("~irq") for x in lines), 180)
+        self.assertEqual(sum(x.startswith('{"r":"hello"') for x in lines), 60)
+        self.assertEqual("\n".join(lines).count(serial.PRESS.decode().strip()), 10)
+
+    def test_no_question_in_the_middle_of_an_act(self):
+        """An act of the page has silent pauses. The page says when it is over, and a page that has vanished counts for a while."""
+        board = self.start(1800)
+        soon(lambda: board.commands.count("hello") > 3, LONG)
+        for end in "rest", "vanished":
+            with mock.patch.object(keyway.Hub, "ACT", 1.5 if end == "vanished" else 60):
+                self.request("POST", "/api/cmd", "check", **self.me, **{"X-Page": "one"})
+                before = len(board.commands)
+                time.sleep(0.8)
+                self.assertEqual(len(board.commands), before)
+                if end == "rest":
+                    self.request("POST", "/api/rest", "", **self.me, **{"X-Page": "one"})
+                soon(lambda: len(board.commands) > before, LONG)
+        self.request("POST", "/api/rest", "", **self.me, **{"X-Page": "one"})
+        self.world.open["COM5"].push(b"~press heal\n")  # the board is busy with the button
+        soon(lambda: self.hub.pressed, LONG)
+        before = len(board.commands)
+        time.sleep(0.6)
+        self.assertEqual(len(board.commands), before)
+        self.world.open["COM5"].push(b'{"r":"heal"}\n')
+        soon(lambda: len(board.commands) > before, LONG)
+
+    def test_a_question_that_gets_lost(self):
+        """Noise eats the end of the line, or all of it. The next command must not find half a line in the board."""
+        board = self.start(1800)
+        self.shows("in range", 1800)
+        hear = board.heard
+        for left in b"hello", b"":
+            soon(lambda: not self.hub.mine, LONG)
+            eaten = []
+
+            def deaf(data, left=left, eaten=eaten):
+                if data == b"hello\n" and not eaten:
+                    eaten.append(data)
+                    data = left
+                return hear(data)
+            board.heard = deaf
+            soon(lambda: eaten, LONG)
+            self.assertEqual(self.ask("check")["ok"], 15)
+        self.shows("in range", 1800)
+        self.assertEqual([m for m in self.page.heard if "lost" in m], [])
+
+    def test_a_board_that_answers_the_question_late(self):
+        """Our own empty line is answered too, so two answers are on their way. Nobody else may take one of them for his own."""
+        board = self.start(1800)
+        self.shows("in range", 1800)
+        hear = board.heard
+        for delay in 0.45, 0.55, 0.7, 1.5:
+            soon(lambda: not self.hub.mine, LONG)
+            late = []  # all answers from our question on, until they come, one after the other
+
+            def slow(data, delay=delay, late=late):
+                if data != b"hello\n" and not late:
+                    return hear(data)
+                late.append(hear(data)[0])
+                if len(late) == 1:
+                    def come():
+                        board.heard = hear
+                        for answer in late:
+                            self.world.open["COM5"].push(answer)
+                            time.sleep(0.05)
+                    threading.Timer(delay, come).start()
+                return b"", None
+            board.heard = slow
+            soon(lambda: late, LONG)
+            self.assertEqual(self.ask("check").get("ok"), 15, delay)
+            self.assertEqual(self.ask("src")["r"], "src", delay)
+        self.shows("in range", 1800)
+        self.assertEqual([m for m in self.page.heard if "lost" in m or m.get("line", "").startswith(('{"r":"hello"', '{"r":"err"'))], [])
+
+    def test_the_question_ends_just_when_a_line_comes(self):
+        """The listener has seen that we wait, and then we don't any more. It must live on."""
+        self.start(1800, every=99)
+        self.shows("in range", 1800)
+
+        class Gone(keyway.Hub):
+            looks = 0
+
+            @property
+            def mine(self):
+                self.looks += 1
+                return queue.Queue() if self.looks % 2 else None
+
+            @mine.setter
+            def mine(self, value):
+                pass
+        self.hub.__class__ = Gone
+        for line in "~irq 6", '{"r":"hello"}', "~irq 6":
+            self.hub.heard(line)
+        self.hub.looks = 0
+        self.hub.lost("a test", None)
+
+    def restarts(self):
+        return [m["why"] for m in self.page.heard if "lost" in m].count(keyway.RESTART)
+
+    def test_a_restart_during_the_question_reaches_the_pages(self):
+        """Somebody presses the black button while we ask. The card on the stick can be another one now, so every page must hear of it."""
+        board = self.start(1800)
+        self.shows("in range", 1800)
+        board.plan = [(b'"mv":', "restart")]  # in the middle of the answer to us
+        soon(lambda: self.restarts() == 1, LONG)
+        self.shows("in range", 1800)  # keyway.py has connected again
+        self.assertEqual(self.ask("check")["ok"], 15)
+        soon(lambda: not self.hub.mine, LONG)
+        hear, eaten = board.heard, []
+
+        def held(data):  # the person holds the button, and the board hears nothing
+            if data == b"hello\n" and not eaten:
+                eaten.append(data)
+                threading.Timer(0.2, lambda: self.world.open["COM5"].push(board.run(b"\x01"))).start()
+                return b"", None
+            return hear(data)
+        board.heard = held
+        soon(lambda: self.restarts() == 2, LONG)
+        self.shows("in range", 1800)
+        self.assertEqual(self.ask("check")["ok"], 15)
+        self.assertEqual(sum("lost" in m for m in self.page.heard), 2)  # and no other trouble
+
+    def test_the_questions_go_on_when_one_of_them_fails(self):
+        """The cable goes just when we write. After that, nobody else talks."""
+        self.start(1800)
+        self.shows("in range", 1800)
+        send, failed = self.hub.board.send, []
+
+        def broken(line):
+            if not failed:
+                failed.append(line)
+                self.world.pull("COM5")
+            return send(line)
+        self.hub.board.send = broken
+        self.shows("unknown", None)
+        self.assertEqual(failed, ["hello"])
+        self.world.ports["COM5"] = "cp2102"
+        self.shows("in range", 1800)
+        self.mv = 2600
+        self.shows("high", 2600)
+
+    def test_a_silent_board_is_silent_for_the_question_too(self):
+        board = self.start(1800)
+        self.shows("in range", 1800)
+        board.asleep = True
+        soon(lambda: [m["why"] for m in self.page.heard if "lost" in m] == [keyway.SILENT], LONG)
+        self.shows("unknown", None)
+        board.asleep = False
+        self.shows("in range", 1800)
+
+
+class Web(Bench):
     def test_other_websites_cannot_send_commands(self):
         board = self.begin()
-        before, me = len(board.commands), f"localhost:{self.a.http}"
+        before, me = board.others(), f"localhost:{self.a.http}"
         for headers in ({"Origin": "https://example.com"}, {"Origin": "null"}, {"Origin": f"https://{me}"}, {"Origin": f"http://{me}.example.com"},
                         {"Origin": "http://localhost:1"}, {"Host": "example.com"}, {"Host": f"example.com:{self.a.http}"}, {"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"}):
             with self.subTest(headers):
                 self.assertEqual(self.request("POST", "/api/cmd", "heal", **headers)[0], 403)
                 self.assertEqual(self.request("GET", "/api/info", **headers)[0], 403)
         self.assertEqual(self.request("GET", "/api/cmd?heal")[0], 404)
-        self.assertEqual(len(board.commands), before)
+        self.assertEqual(board.others(), before)
         self.assertEqual(self.request("POST", "/api/cmd", "heal", Origin=f"http://{me}", Host=me)[0], 200)
 
     def test_each_page_knows_its_own_commands(self):
@@ -866,7 +1181,7 @@ class Web(Bench):
     def test_a_long_body_cannot_hide_a_second_request(self):
         """The server reads 100,000 bytes at most. What follows must not count as a new request."""
         board = self.begin()
-        before = len(board.commands)
+        before = board.others()
         hidden = f"POST /api/cmd HTTP/1.1\r\nHost: localhost:{self.a.http}\r\nContent-Length: 4\r\n\r\nheal"
         for origin in "Origin: https://example.com\r\n", "":
             body = "x" * 100_000 + hidden
@@ -875,7 +1190,7 @@ class Web(Bench):
                 while s.recv(4096):
                     pass
         time.sleep(0.3)
-        self.assertEqual(len(board.commands), before)
+        self.assertEqual(board.others(), before)
 
     def test_a_link_on_another_website_can_open_the_page(self):
         self.begin()
@@ -919,4 +1234,4 @@ class Web(Bench):
 
 
 if __name__ == "__main__":
-    main(__file__, Noise, Rehearsal, Minutes, Faults, Driver, Finding, Web, Together, Button, Emulated, Sentences, Practice)
+    main(__file__, Noise, Question, Rehearsal, Voltage, Minutes, Faults, Driver, Finding, Web, Together, Button, Emulated, Sentences, Practice)
