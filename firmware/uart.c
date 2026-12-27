@@ -27,7 +27,9 @@ void uart_init(void) {
 }
 void USART2_IRQHandler(void) {
     uart_interrupts++;
-    if (USART2_SR & 1u << 5) ring[head++] = (uint8_t)USART2_DR;
+    uint32_t sr = USART2_SR;
+    uint8_t c = (uint8_t)USART2_DR;                       /* always read it: that also clears an overrun, which would call us forever */
+    if (sr & 1u << 5) ring[head++] = c;
 }
 void uart_put(char c) {
     while (!(USART2_SR & 1u << 7)) { }
