@@ -63,7 +63,10 @@ function board({ fram = true, anew = 0, lostAt = '' }) {
   return (line, answers) => {
     const lost = there && lostAt && line.startsWith(lostAt) && answers.some(l => l.startsWith('~fram'));
     if (lost) { there = false; answers = ['~fram lost', ...answers]; }
-    return answers.map(l => l.replace('"real":[]', `"real":${there ? '[3,4,5,6,7]' : '[3,4,5,7]'}`).replace('"mv":0,"typed":0', '"mv":1800,"typed":1800').replace(/"new":\d/, `"new":${anew}`).replace('"stays":0', `"stays":${+there}`));
+    return answers.map(l => {
+      if (l.startsWith('{"r":"hello"')) { const h = JSON.parse(l); for (const k of ['real', 'mv', 'typed', 'new']) assert(k in h, `hello has no ${k}`); return JSON.stringify({ ...h, real: there ? [3, 4, 5, 6, 7] : [3, 4, 5, 7], mv: 1800, ...'max' in h && { max: 1800 }, typed: 1800, new: anew }); }
+      return l.replace('"stays":0', `"stays":${+there}`);
+    });
   };
 }
 /* Real cards differ in the number of their profiles, and the two makers' numbers needn't be the same. */

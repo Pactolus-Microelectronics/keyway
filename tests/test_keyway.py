@@ -968,7 +968,19 @@ class Tabs(Bench):
 class Supplied(Bench):
     """The F-RAM needs 1,710 to 1,890 mV. A loose contact can make a real 2,600 mV look like 1,409, so a low number proves nothing."""
 
-    def start(self, mv, every=0.2, quiet=0.05):
+    old = False  # a board with an older firmware, which doesn't say the highest voltage since its start
+    top = 0
+
+    @property
+    def mv(self):
+        return self.now
+
+    @mv.setter
+    def mv(self, mv):
+        """The board measures all the time, and it remembers the highest voltage, also if nobody asks."""
+        self.now, self.top = mv, max(self.top, mv)
+
+    def start(self, mv, every=0.2, quiet=0.05, typed=1800):
         for name, seconds in ("EVERY", every), ("QUIET", quiet):
             p = mock.patch.object(keyway.Hub, name, seconds)
             p.start()
@@ -978,7 +990,12 @@ class Supplied(Bench):
         def measuring(board):
             begin(board)
             run = board.run
-            board.run = lambda line: run(line).replace(b'"mv":0,"typed":0', b'"mv":%d,"typed":1800' % self.mv)
+
+            def answer(line):
+                if line == b"\x01":
+                    self.top = self.mv
+                return serial.hello(run(line), mv=self.mv, typed=typed, max=None if self.old else self.top) if line == b"hello" else run(line)
+            board.run = answer
         with mock.patch.object(serial.Board, "__init__", measuring):
             board = self.begin()
         self.me, self.page = {"Origin": f"http://localhost:{self.a.http}"}, Page(self.a.http)
