@@ -11,6 +11,7 @@
 # --h6: not the show, but the test of the wires at the F-RAM's place, step H6:
 # firmware/h6.elf. Only for a board WITHOUT the F-RAM. See firmware/h6.c.
 set -e
+unset CDPATH   # with it, cd can end in another clone
 cd "$(dirname "${BASH_SOURCE[0]}")"   # not $0: flash.sh reads this file too
 # The firmware goes into the folder OUT. flash.sh has one of its own, so that no other window can change its file.
 [ "${BASH_SOURCE[0]}" != "$0" ] || OUT=firmware
@@ -20,6 +21,15 @@ MV=0                                  # what a person has measured, in millivolt
 SUPPLY=
 ELF=$OUT/keyway-hw.elf
 H6=
+# Somebody has measured too much? Then the danger comes first, and not how to type: 2.60 and 2,60 V, and 2600 for millivolts.
+for typed in "$@"; do
+  typed=${typed#*=}
+  if LC_ALL=C awk -v v="${typed/,/.}" 'BEGIN { v += 0; if (v >= 1000) v /= 1000; exit !(v > 1.89) }'; then
+    echo "SWITCH THE 1.8 V STICK OFF NOW. You typed $typed, and more than 1.89 V can destroy the F-RAM. Pulling USB doesn't help, because the stick feeds the F-RAM."
+    echo "Then unplug USB, set the stick to 1.8 V, and measure it before you use it again. Nothing was built."
+    exit 1
+  fi
+done
 if [ "$*" = --h6 ]; then
   ELF=$OUT/h6.elf
   H6=yes
@@ -55,10 +65,20 @@ need cargo "Install Rust from https://rustup.rs, then run: rustup target add thu
 # On Windows, python3 can be a link to the Microsoft Store, so we try it before we use it.
 PY=python3; $PY -c "" 2>/dev/null || PY=python
 $PY make_cards.py
+MAIN=firmware/main.c
+if [ $OUT != firmware ]; then
+  # Another window can write other cards into firmware/cards.h (KEYWAY_CARDS). main.c takes the cards.h beside it, so
+  # flash.sh gets a copy of both.
+  mkdir $OUT/firmware $OUT/console
+  cp -r make_cards.py cards $OUT
+  cp $MAIN $OUT/firmware
+  MAIN=$OUT/$MAIN
+  KEYWAY_CARDS=${KEYWAY_CARDS-../private-cards} $PY $OUT/make_cards.py >/dev/null
+fi
 # --target-dir, because CARGO_TARGET_DIR or cargo's settings can name another folder. Then we would link an old core below.
 (cd ffi && cargo rustc --release --target-dir target --target thumbv7em-none-eabihf --crate-type staticlib $KW_STD)
-arm-none-eabi-gcc $F $SUPPLY \
-  firmware/startup.s firmware/main.c firmware/uart.c firmware/board_hw.c firmware/fram.c \
+arm-none-eabi-gcc $F $SUPPLY -Ifirmware \
+  firmware/startup.s $MAIN firmware/uart.c firmware/board_hw.c firmware/fram.c \
   firmware/ui.c firmware/ui_hw.c firmware/rail.c firmware/oled.c firmware/i2c1.c ffi/target/thumbv7em-none-eabihf/release/libkw.a -lgcc -o $ELF
 arm-none-eabi-size $ELF
 if [ -n "$SUPPLY" ]; then

@@ -3,6 +3,7 @@
 # USB cable in the ST-LINK socket. On Windows you can double-click flash.bat.
 # It takes the same options as build-hw.sh.
 set -e
+unset CDPATH   # with it, cd can end in another clone
 cd "$(dirname "$0")"
 
 # Whatever goes wrong, a program that somebody wrote earlier can still be in the chip.
@@ -11,6 +12,10 @@ trap 'code=$?
 rm -rf "$OUT"
 [ $code = 0 ] || echo "The chip may still hold the program from before, perhaps one that may use the F-RAM. So leave the F-RAM unconnected."
 exit $code' EXIT
+# After Ctrl+C, a closed window or kill, $? alone doesn't say that anything went wrong.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # This run builds into a folder of its own, and writes only that file into the chip. So another window can build at
 # the same time, perhaps with another voltage. A path from here, because not every tool takes the ş of a user's name.
