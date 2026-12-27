@@ -19,8 +19,9 @@ let card = new Uint8Array(1024), ref = card.slice(), slots = {}, thumbs = {}, st
 /* ------------------------------------------------ the board */
 let kind = 'practice', bridge = false, sim = new PracticeBoard(KW_CORE, KW_CARDS), real = [];
 const run = line => { let a; for (const l of sim.exec(line)) { heard(l); if (l[0] === '{') a = l; } return a; };
+/* The answer to one command, or to the last of several lines. Nobody else's command gets between them, and an error ends them. */
 async function send(line) {
-  if (kind === 'practice') { logCmd(line, 'page'); return JSON.parse(run(line)); }
+  if (kind === 'practice') { let a; for (const l of line.split('\n')) { logCmd(l, 'page'); a = JSON.parse(run(l)); if (a.r === 'err') break; } return a; }
   const r = await fetch('/api/cmd', { method: 'POST', body: line });
   const a = await r.json();
   if ('lost' in a) throw new Error(a.m); // keyway.py says why there is no answer; the board itself never sends "lost"
@@ -32,7 +33,7 @@ async function findBridge() {
   let remote = null, pressed = null; // whose answer comes next: the script's, or the blue button's
   const es = new EventSource('/api/events');
   es.onerror = () => link('lost');
-  es.onopen = () => { if ($('link').className === 'lost') say('The board is back', 'Do the last step again.'); link(); };
+  es.onopen = () => { const lost = $('link').className === 'lost'; link(); queueUp(() => look(lost)); };
   es.onmessage = e => {
     const m = JSON.parse(e.data);
     if (m.lost) { remote = pressed = null; say('Connection lost', m.why); return link('lost'); }
@@ -44,9 +45,28 @@ async function findBridge() {
     if (line?.[0] === '{' && (pressed || remote)) {
       const c = pressed || remote; if (pressed) pressed = null; else remote = null;
       if (c === 'src') { sent = ''; lineNo = [0]; } else if (c.startsWith('src ')) { sent += c.slice(4) + '\n'; lineNo.push(lineNo.length); }
-      else { const text = sent; queueUp(() => { if (c === 'write' || c === 'make') sent = text; return play(c, JSON.parse(line)); }); }
+      else { const text = sent, no = lineNo; queueUp(() => { if (c === 'write' || c === 'make') { sent = text; lineNo = no; } return play(c, JSON.parse(line)); }); }
     }
   };
+}
+/* Who is there, and what does it hold? After a restart, the board can hold another card than the page shows. After a pulled
+   cable too: the board does its command to the end, and only the answer is lost. This waits in the queue behind the act that
+   is still running. A script or the blue button can come between these questions, but then its answer is drawn after them.
+   So the health comes from the same bytes as the picture: a check of its own could already see the card after a healing. */
+const fits = (c, { at, len }) => { let k = 0; for (let j = at; j < at + len - 2; j++) { k ^= c[j] << 8; for (let b = 0; b < 8; b++) k = (k & 0x8000 ? k << 1 ^ 0x1021 : k << 1) & 0xffff; } return k === (c[at + len - 2] | c[at + len - 1] << 8); };
+async function look(lost) {
+  if (kind === 'practice') return lost && say('The board is back', 'Do the last step again.'); // the page itself is the board
+  await send('hello'); if (!lost) return;
+  if (!connected) return say('The board is back', 'Now connect to it.');
+  const now = await fetchCard(), marks = BLOCKS.map(b => fits(now, b) ? 1 : 2), far = c => c.reduce((n, v, i) => n + (v !== now[i]), 0), old = thumbs[7]; // far: how many bytes differ
+  slots = Object.fromEntries((await send('map')).slots); for (const i of [7, 9]) thumbs[i] = await fetchCard(i);
+  if (!far(card)) { state = marks; lampPaint(); library(); drawChip(); return say('The board is back', 'Do the last step again.'); }
+  let at = 8; // where in the library is this card? Its open half tells. 8: nowhere
+  for (const i of [stick, 1, 2, 3, 4, 5, 6, 7]) if (at === 8 && slots[i] && i < 8) { thumbs[i] ||= await fetchCard(i); if (thumbs[i].every((v, a) => a >= 640 || v === now[a])) at = i; }
+  if (at !== 7) made = null; else if (!made || !old || far(old)) { const { text } = await send('file'); made = text ? label(text) : null; }
+  stick = at; ref = (!marks.includes(2) ? now : [ref, thumbs[at]].filter(Boolean).sort((a, b) => far(a) - far(b))[0]).slice(); // the healthy card that is nearest
+  await take(now, true); state = marks; go(act);
+  say('The board is back', 'The card on its stick has changed, and the page shows it now.');
 }
 function link(s) {
   $('link').className = s || kind;
@@ -55,14 +75,16 @@ function link(s) {
 /* An Open Fast Profile file goes to the board line by line. lineNo finds the line in the text again. */
 let sent = '', lineNo = [];
 const ascii = t => [...t.normalize('NFC')].map(c => ({ ş: 's', Ş: 'S', ğ: 'g', Ğ: 'G', ı: 'i', İ: 'I', ç: 'c', Ç: 'C', ö: 'o', Ö: 'O', ü: 'u', Ü: 'U', '\t': ' ' })[c] || c).filter(c => c >= ' ' && c <= '~').join('');
-async function sendFile(text) {
-  sent = text; lineNo = [0]; await send('src');
-  for (const [i, l] of text.split('\n').entries()) { const t = ascii(l).trim(); if (!t || t[0] === '#') continue; lineNo.push(i + 1); const a = await send('src ' + t); if (a.r === 'err') { say('The board said no', a.m); return false; } }
-  return true;
+async function sendFile(text, command) {
+  const lines = ['src'], no = [0];
+  text.split('\n').forEach((l, i) => { const t = ascii(l).trim(); if (t && t[0] !== '#') { lines.push('src ' + t); no.push(i + 1); } });
+  const a = await send([...lines, command].join('\n').slice(0, 9e4)); // far more than the board takes, and it says so
+  if (a.r === 'err') return say('The board said no', a.m);
+  sent = text; lineNo = no; await play(command, a);
 }
-const fileCmd = (text, line) => queueUp(async () => { if (await sendFile(text)) await play(line, await send(line)); });
+const fileCmd = (text, line) => queueUp(() => sendFile(text, line));
 let chain = Promise.resolve(), busy = 0;
-const queueUp = f => { busy++; tools(); return chain = chain.then(f).catch(e => { console.error(e); say('Something went wrong', String(e.message || e)); }).finally(() => { busy--; tools(); }); };
+const queueUp = f => { busy++; tools(); return chain = chain.then(f).catch(e => { console.error(e); if ($('link').className !== 'lost') say('Something went wrong', String(e.message || e)); }).finally(() => { busy--; tools(); }); };
 const cmd = line => queueUp(async () => { const a = await send(line); if (a.r === 'err') return say('The board said no', a.m); await play(line, a); });
 const fetchCard = async (slot = 8) => Uint8Array.from((await send('dump ' + slot)).hex.match(/../g), h => parseInt(h, 16));
 
@@ -71,7 +93,8 @@ const WEEKS = [[3, 'I/O'], [4, 'Button'], [5, 'USART'], [6, 'SPI, I2C'], [7, 'AD
 $('weeks').append(...WEEKS.map(([w, t]) => { const li = el('li'); li.append(el('b', '', 'Week ' + w), t); li.dataset.w = w; return li; }));
 function useWeeks(list) {
   for (const w of list) { seen.add(w); const li = $('weeks').querySelector(`[data-w="${w}"]`); if (!li) continue; li.className = real.includes(w) ? 'real' : 'run'; void li.offsetWidth; li.classList.add('flash'); }
-  $('wk').lastElementChild.textContent = `${seen.size} of 11 weeks used. ${real.length ? 'Dark means real hardware.' : '4 and 7 wait for the real board.'}`;
+  for (const li of $('weeks').children) if (li.classList.contains('real') && !real.includes(+li.dataset.w)) li.className = 'run'; // the F-RAM can drop out
+  $('wk').lastElementChild.textContent = kind === 'real' ? `${WEEKS.filter(([w]) => real.includes(w)).length} of 11 weeks run on the real chip. Dark means real hardware.` : `${seen.size} of 11 weeks used. 4 and 7 wait for the real board.`;
 }
 useWeeks([]);
 const bus = $('bus'), part = {};
@@ -100,9 +123,9 @@ const realFram = () => real.includes(6);
 const framLost = () => { real = real.filter(w => w !== 6); part.framText.textContent = 'stand-in'; };
 // The F-RAM opens only when a person has typed its voltage and the board measures a good one (firmware/fram.c).
 const locked = h => realFram() || !real.length ? ''
-  : !h.typed ? ' It stays locked: nobody has typed its voltage of today (flash.sh --i-measured).'
-  : h.mv < 1710 || h.mv > 1890 ? ` It stays locked: a person typed ${big(h.typed)} mV, but the board measures ${h.mv ? 'another voltage' : 'none'}.`
-  : ' Both locks are open, but it is not in use. Press the black button; if that does not help, look at its wires.';
+  : !h.typed ? ' The F-RAM stays locked: nobody has typed its voltage of today (flash.sh --i-measured).'
+  : h.mv < 1710 || h.mv > 1890 ? ` The F-RAM stays locked: a person typed ${big(h.typed)} mV, but the board measures ${h.mv ? 'another voltage' : 'none'}.`
+  : ' Both locks are open, but the F-RAM is not in use. Press the black button; if that does not help, look at its wires.';
 const millivolt = mv => `${big(mv)} mV${mv > 2800 ? ' or more' : ''}`;    // the board's own supply is the end of its scale
 const COMMANDS = { hello: 'Who are you?', map: 'Which cards do you hold?', dump: 'Send me the bytes', plug: 'Put this card on the stick', read: 'Decode the card', check: 'Check all four blocks', heal: 'Heal what you can', poke: 'Break one byte', src: 'Send one line of the file', write: 'Write both formats', file: 'Read the card as a file', make: 'Make a new card', test: 'Show that lights, sound and button work' };
 const logCmd = (c, from) => log((COMMANDS[c.split(' ')[0]] || c) + (from === 'script' ? ' (script)' : ''), '> ' + c, [5, 11], ['laptop', 'usart', 'cpu'], 'cmd');
@@ -172,7 +195,7 @@ const connect = () => queueUp(async () => {
   for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 9]) { thumbs[i] = await fetchCard(i); drawChip(); await wait(90); }
   await take(await fetchCard()); drawChip();
   const real = Object.keys(slots).filter(i => i < 7).length;
-  say(`${real + (slots[7] ? 6 : 5)} ${realFram() ? 'of 2,048 ' : ''}places are in use`, `${realFram() ? 'The F-RAM' : 'Ordinary memory'} holds ${real} real RAM card${real > 1 ? 's' : ''},${slots[7] ? ' a card made here,' : ''} the card that is on the stick now, a repair log, a list with a second copy, and a test pattern.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : '') + (!realFram() ? ' The real F-RAM is not in use here, so nothing stays without power.' : h.new ? ' At this start the board wrote all of it anew. If somebody had made a card before, it is gone, and so is the old repair log.' : '') + locked(h)
+  say(`${real + (slots[7] ? 6 : 5)}${realFram() ? ' of 2,048' : ''} places are in use`, `The ${realFram() ? 'F-RAM' : 'board'} holds ${real} real RAM card${real > 1 ? 's' : ''},${slots[7] ? ' a card made here,' : ''} the card that is on the stick now, a repair log, a list with a second copy, and a test pattern.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : '') + (!realFram() ? ' Ordinary memory stands in for the F-RAM here, so nothing stays without power.' : h.new ? ' At this start the board wrote all of it anew. If somebody had made a card before, it is gone, and so is the old repair log.' : '') + locked(h)
     + (!h.mv ? '' : h.mv < 1710 || h.mv > 1890 ? ` Pin PC1 measures ${millivolt(h.mv)}, but the F-RAM needs 1,710 to 1,890.` : ` Pin PC1 measures ${millivolt(h.mv)}. The F-RAM needs 1,710 to 1,890.`));
 });
 async function take(c, keep) { card = c; orig = null; if (!keep) ref = c.slice(); state = [0, 0, 0, 0]; if (document.querySelector('.rows')) rowsPaint(); }
@@ -181,7 +204,7 @@ async function take(c, keep) { card = c; orig = null; if (!keep) ref = c.slice()
 let decCv, pick = 1, prof = 0, opened = 0, facts = [];
 const u16 = a => card[a] | card[a + 1] << 8;
 function buildFacts(text) {
-  const rows = text.split('\n').map(l => l.split('|')), x = rows.find(r => r[0] === 'prof' && r[1] === 'X' + (prof + 1)), e = rows.find(r => r[0] === 'prof' && r[1] === 'E' + (prof + 1)), p = x || e;
+  const rows = text.split('\n').map(l => l.split('|')).map(r => r[0] === 'prof' ? [r[0], r[1], r.slice(2, -8).join('|'), ...r.slice(-8)] : r), x = rows.find(r => r[0] === 'prof' && r[1] === 'X' + (prof + 1)), e = rows.find(r => r[0] === 'prof' && r[1] === 'E' + (prof + 1)), p = x || e;
   if (!p) return [];
   const B = x ? 704 + 64 * prof : 842 + 40 * prof, V = x ? B + 1 : B, C = x ? B + 5 : B + 4, T = x ? B + 13 : B + 6, ck = u16(C);
   const by = a => `${hx(card[a])} ${hx(card[a + 1])}`, t = (n, i, d) => ({ k: n, v: `${p[5 + i]} ticks`, at: [T + 2 * i, 2], m: `${by(T + 2 * i)}  is  ${big(u16(T + 2 * i))} ps\n${big(u16(T + 2 * i))} / ${ck} ps per tick = ${p[5 + i]} ticks`, d });
@@ -436,16 +459,18 @@ function drawStick(s = document.querySelector('.mk svg')) {
 }
 const clean = t => ascii(t).replace(/["\\]/g, '').trim().slice(0, 16).trim();
 const newFile = (name, speed) => `ofp = "0.1"\n\n[[profile]]\nname = "${name}"\nspeed = ${speed}\n` + ['cl', 'trcd', 'trp', 'tras', 'vdd_mv'].map((k, i) => `${k} = ${SPEEDS[speed][i]}\n`).join('');
+const label = text => { const of = k => (new RegExp(`^\\s*${k}\\s*=\\s*"?([^"\\n#]*)`, 'm').exec(text)?.[1] || '').trim(); return { name: of('name') || 'no name', speed: +of('speed'), t: ['cl', 'trcd', 'trp', 'tras', 'vdd_mv'].map(k => +of(k)) }; };
 async function showMake(a) {
   if (act !== 'make') go('make');
   if (a.err) return refused(a);
-  const of = k => (new RegExp(`^\\s*${k}\\s*=\\s*"?([^"\\n#]*)`, 'm').exec(sent)?.[1] || '').trim(); made = null; fileText = sent;
+  const written = label(sent); made = null; fileText = sent;
   const next = await fetchCard(); say('Writing a card that never existed', 'Your numbers become bytes, in Intel\u2019s and in AMD\u2019s order.');
   let i = 640; await tween(1500, p => { const m = 640 + Math.round(p * 320); for (; i < m; i++) { card[i] = next[i]; ref[i] = next[i]; paint(i, 'new'); if (i % 32 === 0) tone(280 + (i - 640), .04, 'square'); } });
-  ref = next.slice(); card = next; made = { name: of('name') || 'no name', speed: +of('speed'), t: ['cl', 'trcd', 'trp', 'tras', 'vdd_mv'].map(k => +of(k)) }; drawStick(); stick = 7; slots[7] = 'KEYWAY-DEMO'; thumbs[7] = next;
-  const c = await send('check'); for (let k = 0; k < 4; k++) { state[k] = c.ok >> k & 1 ? 1 : 2; lampPaint(); tone(BLOCKS[k].hz); await wait(230); }
+  ref = next.slice(); card = next; made = written; drawStick(); stick = 7; slots[7] = 'KEYWAY-DEMO'; thumbs[7] = next;
+  const c = await send('check');
   if (!a.stays) framLost(); // only the board knows where the new card is, and its answer to make says it
-  say(`${made.name} exists`, (a.stays ? 'It is in the F-RAM now, and it stays there without power.' : 'It is only in ordinary memory, so it is gone without power. The real F-RAM would keep it.') + ' The first half is copied from a real stick; this fast part is new.');
+  for (let k = 0; k < 4; k++) { state[k] = c.ok >> k & 1 ? 1 : 2; lampPaint(); tone(BLOCKS[k].hz); await wait(230); }
+  say(`${made.name} exists`, (a.stays ? 'It is in the F-RAM now, and it stays there without power.' : 'It is only in ordinary memory, so it is gone without power. With the real F-RAM it would stay.') + ' The first half is copied from a real stick; this fast part is new.');
 }
 
 /* ------------------------------------------------ playing the answers */
@@ -465,7 +490,7 @@ async function play(line, a) {
 
 /* ------------------------------------------------ acts and buttons */
 const ACTS = {
-  connect: [viewConnect, 'Connect to the F-RAM', 'One chip, 2 MB. Every small square can hold a whole RAM card.'],
+  connect: [viewConnect, 'Connect to the board', 'The F-RAM is one chip with 2 MB. Every small square can hold a whole RAM card.'],
   decode: [viewDecode, 'What does this card say?', '1,024 bytes. The dark ones are the fast profile, in two formats.'],
   break: [viewBench, 'Break it', 'Four blocks, and each one has its own lock. Click any square, use the buttons, or run the script.'],
   heal: [viewBench, 'Heal it', 'RAM stores its fast settings twice, once for Intel and once for AMD. A healthy copy can repair the other.'],

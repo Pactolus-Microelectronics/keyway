@@ -70,7 +70,7 @@ PRESS = (b'~press heal\n~fram r 002000 1024\n{"r":"heal","broken":4,"healed":0,"
 
 
 class World:
-    """The ports of the computer: a name, and cp2102, bluetooth, busy, silent, rubbish or stranger."""
+    """The ports of the computer: a name, and cp2102, bluetooth, busy, silent, rubbish, stranger or the number of a Windows error."""
 
     def __init__(self, text=""):
         if getattr(self, "board", None):
@@ -78,6 +78,9 @@ class World:
             self.board.node.wait()
         self.ports = dict(x.split("=") for x in text.split())
         self.board, self.open, self.opened = None, {}, []
+        if getattr(self, "free", None):
+            self.free.set()
+        self.stuck, self.free = set(), threading.Event()  # "read", "write" and "close" in stuck never come back, until free is set
         self.held_back = 0  # how often a read kept bytes that were there already until its time was over
 
     def pull(self, name):
@@ -95,6 +98,8 @@ class Serial:
         kind = world.ports.get(name)
         if not kind:
             raise SerialException(f"could not open port '{name}': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)")
+        if kind.isdecimal():  # Python makes a PermissionError of 5, "in use", and also of 19 to 36, "not ready"
+            raise SerialException(f"could not open port '{name}': PermissionError(13, 'Windows says so.', None, {kind})")
         if kind == "busy" or name in world.open:
             raise SerialException(f"could not open port '{name}': PermissionError(13, 'Access is denied.', None, 5)")
         self.name, self.kind, self.timeout, self.gone, self.waiting = name, kind, timeout, False, b""
@@ -102,6 +107,11 @@ class Serial:
         world.open[name] = self
         if kind == "cp2102" and not world.board:
             world.board = Board()
+
+    def hang(self, call):
+        """What a driver can do that has lost its device."""
+        if call in world.stuck:
+            world.free.wait(60)
 
     def check(self):
         if self.gone:
@@ -115,6 +125,7 @@ class Serial:
         return min(len(self.waiting), 4096)  # the size of the buffer in Windows
 
     def read(self, size=1):
+        self.hang("read")
         end = time.monotonic() + (self.timeout or 0)
         with self.news:
             while len(self.waiting) < size and time.monotonic() < end:
@@ -126,6 +137,7 @@ class Serial:
         return data
 
     def write(self, data):
+        self.hang("write")
         self.check()
         out, fault = b"", None
         if self.kind == "cp2102":
@@ -147,5 +159,6 @@ class Serial:
             self.news.notify()
 
     def close(self):
+        self.hang("close")
         if world.open.get(self.name) is self:
             del world.open[self.name]

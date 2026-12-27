@@ -74,7 +74,7 @@ const tests = {
       const p = open(change);
       await p.press('Connect');
       assert.match(p.title, /^\d+ places are in use$/);                      // 2,048 is the size of the F-RAM
-      assert.match(p.text, /^Ordinary memory holds 1 real RAM card, /);
+      assert.match(p.text, /^The board holds 1 real RAM card, .* Ordinary memory stands in for the F-RAM here/);
       assert.doesNotMatch(p.text, /The F-RAM holds|anew/);
       await p.press('Make it', 'make');
       assert(!p.text.includes(STAYS) && /ordinary memory/.test(p.text), p.text);

@@ -22,6 +22,7 @@ static int hang;                /* at this byte the unit stops working until it 
 static int hang_low;            /* and when it stops, a part holds the data line for 9 clocks */
 static int busy_locked;         /* "busy" stays on until the unit is reset */
 static int false_bus_error;     /* ES0182, 2.10.1 */
+static int falls;               /* a part pulls the data line low for so many clocks, right after we looked at BUSY */
 static int fight;               /* at this byte somebody else pulls the data line, and the unit notices it */
 static int sda_low, scl_low;    /* something pulls the line: for so many clocks by hand. -1 for ever */
 /* A part that lost us in the middle of a byte. It goes on where it was as soon as clocks come. */
@@ -133,6 +134,7 @@ static volatile uint32_t *reg(uint32_t a) {
     else if (a == 0x40005418) {
         if (!sda() || !scl()) sr2 |= BUSY;
         slot = sr2 | (busy_locked ? BUSY : 0u);
+        if (falls && state == OFF) { sda_low = falls; falls = 0; }
         if (state == WAIT_SR2 && saw_sr1) { sr1 = (sr1 & ~ADDR) | TXE; state = IDLE_TX; }
     } else if (a == 0x40005400) slot = cr1 | 1u << 31;                    /* so that every write counts */
     else if (a == 0x40005410 || a == 0x40020418) slot = 0xFFFFFFFF;         /* only written, and never this value */
@@ -189,10 +191,21 @@ static void all(void) {
     for (int k = 0; k <= 18; k++) { sda_low = 9; hang = k; hang_low = 1; CHECK(send(0x3C, 17)); healthy(); good(); }   /* the longest way */
     printf("the unit hangs: %.2f ms at most\n", worst);
     busy_locked = 1; good();                                                    /* a wrong "busy" is repaired at once */
+    /* somebody else used the pins by hand and left one or both of them so, for example link.c */
+    for (int k = 1; k < 4; k++) {
+        if (k & 1) mem[1][0] = (mem[1][0] & ~(3u << 12)) | 1u << 12;
+        if (k & 2) mem[1][0] = (mem[1][0] & ~(3u << 18)) | 1u << 18;
+        good(); settings();
+    }
+    mem[1][1] &= ~(uint32_t)SCL; good(); settings();                            /* or not open drain any more */
+    mem[1][1] &= ~(uint32_t)SDA; good(); settings();
+    mem[1][8] ^= 1u << 24; good(); settings();                                  /* or for another unit */
+    mem[1][9] ^= 1u << 4; good(); settings();
     false_bus_error = 1; good(); healthy();
     /* a line is low before we start: a part waits for 1 to 9 clocks, or it is a short */
     worst = 0;
     for (int k = 1; k <= 9; k++) { sda_low = k; good(); }
+    for (int k = 1; k <= 9; k++) { falls = k; good(); }
     /* our board was reset in the middle of a byte, and the part wasn't. It may listen or send, at any bit */
     for (int bit = 0; bit < 9; bit++) for (int byte = 0; byte < 256; byte++) {
         started = 0; part = LISTENS; part_bit = bit; part_pulls(); good(); CHECK(part == QUIET);

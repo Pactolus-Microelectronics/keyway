@@ -9,6 +9,7 @@
 PASS            it was done, and the result is right.
 FAIL            it was done, and the result is wrong, or the board didn't answer.
 NOT CONNECTED   the board itself says that this part isn't there. It is not a pass.
+The lights, the piezo, the button and the screen have no line in the table: no program can see or hear them.
 
 The exit code is 0 only if nothing failed. The test writes over the stick (place 8 of the F-RAM) and
 the last card that you made (place 7), and it fills the list of repairs (place 9). At the end, the
@@ -24,15 +25,35 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(1, str(ROOT))
-from keyway import PYSERIAL, Emulator, Port, Trouble, cp2102, greet, which  # noqa: E402
+from keyway import PYSERIAL, Emulator, NoPort, Port, Trouble, Wire, cp2102, greet, which  # noqa: E402
 CARD = (ROOT / "cards" / "teamgroup-6000.spd").read_bytes()  # the public card, place 1 of the library
 BOX = (ROOT / "cards" / "teamgroup-6000.ofp.toml").read_text("utf-8")
 REAL_CPU, QEMU_CPU = "410FC241", "410FC240"  # the ID register of a Cortex-M4: revision r0p1, and QEMU's r0p0
 BLOCKS = [(640, 64), (704, 64), (768, 64), (832, 128)]  # where each block starts, and its length
 SPI, ADC = 6, 7  # the weeks that board_real() lists when the F-RAM and the voltage are real
+CHIP = 0x06805160  # the ID of a CY15V116QSN. Its last 3 bits are the revision. firmware/fram.c asks for the same
+LOW, HIGH = 1710, 1890  # mV, the supply that the F-RAM needs
+PATIENCE = Wire.PATIENCE  # an answer that comes later than this is lost for the page too
+# What the firmware must say about the public card. The practice board says the same (tests/test_hil.py).
+READ = """part|UD5-6000
+seal|XH|252C|252C|1
+seal|X1|0A5F|0A5F|1
+prof|X1|TG-6000-38-38-78|6000|333|38|38|38|78|1250|1800
+seal|X2|0AC4|0AC4|1
+prof|X2|TG-5600-40-40-84|5600|357|40|40|40|84|1200|1800
+seal|E|9FE2|9FE2|1
+prof|E1||6000|333|38|38|38|78|1250|1800
+prof|E2||5600|357|40|40|40|84|1200|1800
+"""
+# Where each byte comes from: 0 empty, 1 the file, 2 the open half of the card, 3 the standard, 4 fixed marks, 5 unexplained, 6 checksum
+ORIGINS = ("4441022555000011111111111111111111111111111111333333333333333366"
+           "3110311010000111111111122222222000000000000000000000000000003066"
+           "3110311010000111111111122222222000000000000000000000000000003066"
+           "4444413000113011111111111122222222222222223322222211301111111111"
+           "1122222222222222223322222200000000000000000000000000000000000066")
+NAMES = b"6000-38-38-38-785600-40-40-40-84"  # Heal can't find the names of the profiles, so it makes new ones: speed, CL, tRCD, tRP, tRAS
 PASS, FAIL, ABSENT = "PASS", "FAIL", "NOT CONNECTED"
 FULL, QUICK = (2000, 320, 500), (300, 64, 100)  # lines, stored bytes, healed blocks
-GONE = "The link broke: is the cable still in?"
 
 
 class Wrong(Exception):
@@ -42,24 +63,35 @@ class Wrong(Exception):
 ODD = (Wrong, LookupError, TypeError, ValueError, AttributeError)  # Wrong, or an answer without the right fields
 
 
-def crcs(card):
-    """The mask of healthy blocks, calculated here and not by the board: CRC-16, polynomial 1021, start 0."""
-    mask = 0
-    for i, (at, n) in enumerate(BLOCKS):
+def sums(card):
+    """Two numbers for each block: the checksum calculated here and not by the board (CRC-16, polynomial 1021, start 0),
+    and the one that is stored in the block."""
+    out = []
+    for at, n in BLOCKS:
         c = 0
         for b in card[at:at + n - 2]:
             c ^= b << 8
             for _ in range(8):
                 c = (c << 1 ^ 0x1021 if c & 0x8000 else c << 1) & 0xFFFF
-        mask |= (c == int.from_bytes(card[at + n - 2:at + n], "little")) << i
-    return mask
+        out.append((c, int.from_bytes(card[at + n - 2:at + n], "little")))
+    return out
 
 
-def healed(card):
-    """Are the old bytes back, and not only checksums that fit? Healing the header writes new names for the two profiles,
-    because the old names are nowhere else. So the names, and the header's checksum over them, are left out."""
-    new = {*range(654, 686), 702, 703}
-    return all(card[i] == CARD[i] for i in range(640, 960) if i not in new)
+def crcs(card):
+    """The mask of healthy blocks."""
+    return sum((right == kept) << i for i, (right, kept) in enumerate(sums(card)))
+
+
+def renamed():
+    """The public card after its header was lost and healed: new names, and a new checksum over them. All else is as before."""
+    new = bytearray(CARD)
+    new[654:686] = NAMES
+    new[702:704] = sums(new)[0][0].to_bytes(2, "little")
+    return new
+
+
+def differ(a, b):
+    return sum(x != y for x, y in zip(a, b))
 
 
 class Board:
@@ -67,8 +99,9 @@ class Board:
 
     def __init__(self, link):
         self.link, self.rest = link, b""
+        self.gone = "The emulator stopped" if isinstance(link, Emulator) else "The link broke: is the cable still in?"
         self.trace = []  # the lines with ~ of the last answer
-        self.pressed = self.damaged = False  # the blue button, or an answer that wasn't a good one, since somebody last set these back
+        self.pressed = self.damaged = self.restarted = False  # the blue button, a bad answer, a restart, since somebody last set these back
         self.commands = self.bytes = 0
         self.slowest = 0.0
 
@@ -79,7 +112,7 @@ class Board:
             try:
                 self.rest += self.link.read()
             except OSError as e:
-                raise Trouble(GONE) from e
+                raise Trouble(self.gone) from e
         line, self.rest = self.rest.split(b"\n", 1)
         return line.decode("latin-1").strip()
 
@@ -87,15 +120,20 @@ class Board:
         try:
             self.link.write(data)
         except OSError as e:
-            raise Trouble(GONE) from e
+            raise Trouble(self.gone) from e
         self.bytes += len(data)
 
     def sync(self):
         """Who is there? It also throws away what is still on its way."""
         self.rest = b""
-        return greet(self.link)
+        try:
+            info = greet(self.link)
+        except NoPort:  # its sentence says that Keyway goes on by itself, but this test doesn't
+            raise Trouble(self.gone) from None
+        self.restarted |= self.link.booted
+        return info
 
-    def ask(self, command, wait=4):
+    def ask(self, command, wait=PATIENCE):
         try:
             return self.exchange(command, wait)
         except Wrong:
@@ -146,9 +184,11 @@ class Board:
 
     def dump(self, place):
         try:
-            card = bytes.fromhex(self.ask(f"dump {place}")["hex"])
+            r = self.ask(f"dump {place}")
+            card, came = bytes.fromhex(r["hex"]), r["s"]
         except (ValueError, KeyError):
             raise Wrong("a damaged dump") from None
+        need(came == place, f"asked for place {place}, and place {came} came")
         need(len(card) == 1024, f"a dump of {len(card)} bytes")
         return card
 
@@ -162,6 +202,7 @@ def need(true, otherwise):
 class Bench:
     def __init__(self, board, emulated, quick, pull=False):
         self.b, self.emulated, self.info, self.counts = board, emulated, {}, {}
+        self.volts = []  # every voltage that the board said, because one good value between bad ones is no good supply
         self.links, self.bytes, self.heals = QUICK if quick else FULL
         self.dice = random.Random()
         self.progress, self.tell, self.button = lambda done, of: None, print, False
@@ -178,14 +219,19 @@ class Bench:
         need(r["a"] == at and int(r["now"], 16) == value, f"poke {at} {value:02X} came back as {r['a']} {r['now']}")
         return int(r["was"], 16)
 
+    def know(self, info):
+        self.info = info
+        self.volts += filter(None, [info.get("mv")])
+
     def hello(self):
-        self.info = self.b.sync()
+        self.know(self.b.sync())
         cpu = self.info["cpu"]
         need(self.info["fw"].startswith("keyway"), f"the board says \"{self.info['fw']}\": write the show on it with flash.sh")
         if self.emulated:
             need(cpu == QEMU_CPU, f"the processor says {cpu}, and QEMU's Cortex-M4 says {QEMU_CPU}")
             return ABSENT, f"{self.info['fw']} answers, but {cpu} is QEMU's processor, not a real one"
         need(cpu == REAL_CPU, f"the processor says {cpu}" + (", and that is QEMU" if cpu == QEMU_CPU else f", and the STM32F407 says {REAL_CPU}"))
+        need(not self.b.restarted, "the board has just restarted. If you switched it on a moment ago, run this again. If not, look at its supply")
         return PASS, f"{self.info['fw']} on a real Cortex-M4, {cpu}"
 
     def link(self):
@@ -203,7 +249,7 @@ class Bench:
     def fram_id(self):
         chip = self.info["fram"]
         if self.real(SPI):
-            need(chip.strip("0") and chip.strip("F"), f"the board calls it real, but the ID is {chip}")
+            need(int(chip, 16) & ~7 == CHIP, f"the board calls it real, but the ID is {chip}, and the CY15V116QSN says {CHIP:08X}")
             return PASS, f"ID {chip}, accepted by the firmware"
         if not chip.strip("0") or not chip.strip("F"):
             return ABSENT, f"ID {chip}: nothing answered, or the board didn't ask"
@@ -213,15 +259,19 @@ class Bench:
         self.b.ask("plug 1")
         shadow = bytearray(self.b.dump(8))
         need(shadow == CARD, "card 1 came out of the storage damaged")
-        need(self.b.dump(1) == CARD, "card 1 is damaged in its own place")
+        others = [i for i in range(16) if i != 8]  # all that dump can reach
+        before = [self.b.dump(i) for i in others]
+        need(before[1] == CARD, "card 1 is damaged in its own place")
         for i in range(self.bytes):
             at, value = 640 + i * 320 // self.bytes, self.dice.randrange(256)
             was = self.poke(at, value)
             need(was == shadow[at], f"byte {at} was {was:02X}, but {shadow[at]:02X} was written")
             shadow[at] = value
             self.progress(i + 1, self.bytes)
-        bad = sum(a != b for a, b in zip(self.b.dump(8), shadow))
+        bad = differ(self.b.dump(8), shadow)
         need(not bad, f"{bad} of 1024 bytes came back wrong")
+        for i, old in zip(others, before):
+            need(self.b.dump(i) == old, f"writing to the stick also changed place {i}")
         if self.real(SPI):
             return PASS, f"{self.bytes} random bytes and a whole card came back right"
         return ABSENT, "normal memory stands in for the F-RAM, and it works"
@@ -232,13 +282,20 @@ class Bench:
             need(not self.real(ADC), "the board calls it real, but sends no value")
             return ABSENT, "this firmware doesn't report a voltage"
         if not mv:
+            need(not self.real(ADC), "the board says that it measures, but the value is 0")
             return ABSENT, "the board doesn't measure it" + (", so only a multimeter can say if the F-RAM is safe" if self.real(SPI) else "")
-        need(1710 <= mv <= 1890, f"{mv} mV. The F-RAM needs 1710 to 1890: unplug USB now")
-        return PASS, f"{mv} mV, allowed are 1710 to 1890"
+        for x in self.volts:
+            need(LOW <= x <= HIGH, f"{x} mV. The F-RAM needs {LOW} to {HIGH}: unplug USB now")
+        return PASS, f"{mv} mV, allowed are {LOW} to {HIGH}"
+
+    def origins(self, answer, right=ORIGINS):
+        need(len(answer["from"]) == 320, f"{len(answer['from'])} origins, right are 320")
+        need(not differ(answer["from"], right), f"{differ(answer['from'], right)} of 320 origins are wrong")
 
     def acts(self):
         """Every act once, on the public card, so that each answer is known before."""
         b, name = self.b, CARD[521:551].split(b"\0")[0].decode().strip()
+        new = f"HIL-{self.dice.randrange(10 ** 6):06}"  # another one each time, because place 7 can still hold the card of the last run
 
         def plug():
             need(b.ask("plug 1")["s"] == 1, "another card was plugged")
@@ -251,13 +308,17 @@ class Bench:
             need(b.dump(8) == CARD, "the bytes aren't those of the public card")
 
         def read():
-            text = b.ask("read")["text"]
-            need(all(p in text for p in ("TG-6000-38-38-78", "TG-5600-40-40-84")), "the names of the two profiles are missing")
+            need(b.ask("read")["text"] == READ, "the decoded text isn't the one of the public card")
 
         def check(good=15):
-            r = b.ask("check")
+            r, said = b.ask("check"), b.trace
             need(r["ok"] == good, f"the board says {r['ok']}, right is {good}")
-            need([r["calc"][i] == r["kept"][i] for i in range(4)] == [bool(good >> i & 1) for i in range(4)], "the checksums don't fit the verdict")
+            right = [(f"{a:04X}", f"{b:04X}") for a, b in sums(b.dump(8))]
+            need((r["calc"], r["kept"]) == ([a for a, _ in right], [b for _, b in right]), "the checksums aren't those of the stick")
+            lines = ["~fram r 002000 1024"]
+            for i, (a, k) in enumerate(right):
+                lines += [f"~crc {i} {a} {k}", f"~light {i} {int(a == k)}", f"~tone {(523, 659, 784, 1047)[i] if a == k else 110}"]
+            need(said == lines, "the lines ~crc, ~light and ~tone are wrong")
 
         def poke():
             need(self.poke(854, CARD[854] ^ 0x5A) == CARD[854], "the old byte is wrong")
@@ -267,7 +328,7 @@ class Bench:
             r = b.ask("heal")
             need((r["broken"], r["healed"], r["left"]) == (8, 8, 0), f"broken {r['broken']}, healed {r['healed']}, left {r['left']}")
             check()
-            need(healed(b.dump(8)), "the keys fit, but the bytes aren't the old ones")
+            need(b.dump(8) == CARD, "the keys fit, but the bytes aren't the old ones")
 
         def src(text=BOX):
             n = b.ask("src")["n"]
@@ -275,21 +336,21 @@ class Bench:
                 n += len(line) + 1
                 need(b.ask("src " + line)["n"] == n, "the board counts the letters of the file wrong")
 
-        def built(command):
+        def built(command, origins=ORIGINS):
             r = b.ask(command)
             need(not r["err"], f"error {r['err']} in line {r['line']}")
-            need(len(r["from"]) == 320, f"{len(r['from'])} origins, right are 320")
+            self.origins(r, origins)
             check()
 
         def make():
-            src(BOX.replace("TG-6000-38-38-78", "HIL-TEST"))
-            built("make")
+            src(BOX.replace("TG-6000-38-38-78", new))
+            built("make", ORIGINS[:14 + len(new)] + "3" * (16 - len(new)) + ORIGINS[30:])  # a name has 16 places, and the rest is blank
             need(dict(b.ask("map")["slots"]).get(7) == "KEYWAY-DEMO", "place 7 doesn't hold the new card")
             need(b.dump(7) == b.dump(8), "the stick and place 7 differ")
 
         def file():
             text = b.ask("file")["text"]
-            need(text.startswith('ofp = "0.1"') and '"HIL-TEST"' in text, "the file isn't the one of the new card")
+            need(text.startswith('ofp = "0.1"') and f'"{new}"' in text, "the file isn't the one of the new card")
 
         plan = {"plug": plug, "map": map_, "dump": dump, "read": read, "check": check, "poke": poke, "heal": heal,
                 "src": src, "write": lambda: built("write"), "make": make, "file": file}
@@ -321,12 +382,16 @@ class Bench:
         same = sum(a == b for a, b in zip(self.b.dump(8)[640:960], CARD[640:960]))
         self.counts["bytes"] = f"{same}/320"
         need(same == 320, f"{same} of 320 bytes are right")
+        try:
+            self.origins(r)
+        except Wrong as e:
+            raise Wrong(f"the bytes are right, but {e}") from None
         return PASS, "320 of 320 bytes are the factory's, after all four blocks were damaged"
 
     def heal(self):
         b = self.b
         b.ask("plug 1")
-        first = b.ask("heal")["repairs"]
+        first, log = b.ask("heal")["repairs"], bytearray(b.dump(9))  # nothing is broken, so this only asks for the number
         for i in range(self.heals):
             self.counts["heal"] = f"{i}/{self.heals}"
             k = i % 4
@@ -337,13 +402,17 @@ class Bench:
             r = b.ask("heal")
             need((r["broken"], r["healed"], r["left"]) == (1 << k, 1 << k, 0),
                  f"round {i + 1}, byte {at}: broken {r['broken']}, healed {r['healed']}, left {r['left']}")
+            line = (first + i) % 256 * 4  # the list holds 256 repairs, then it starts again at its top
+            log[line:line + 4] = 1 << k, 1 << k, 0, 1
             need(r["repairs"] == first + i + 1, f"round {i + 1}: the board counts {r['repairs'] - first} repairs")
             need(b.ask("check")["ok"] == 15, f"round {i + 1}, byte {at}: a key doesn't fit after healing")
             if i % 50 == 49 or i + 1 == self.heals:
                 card = b.dump(8)
                 need(crcs(card) == 15, f"round {i + 1}: the board says healthy, this computer says damaged")
-                need(healed(card), f"round {i + 1}: the keys fit, but the bytes aren't the old ones")
+                bad = differ(card, renamed())  # the first round broke the header, so the names are new from then on
+                need(not bad, f"round {i + 1}: the keys fit, but {bad} bytes are wrong")
             self.progress(i + 1, self.heals)
+        need(b.dump(9) == log, "the list of repairs in place 9 is wrong")
         self.counts["heal"] = f"{self.heals}/{self.heals}"
         return PASS, f"{self.heals} of {self.heals} damaged blocks healed"
 
@@ -375,16 +444,19 @@ class Bench:
     def still_there(self):
         """The board changes to normal memory by itself when the F-RAM stops answering, and the show goes on.
         So a test is only worth something if the same parts are real after it."""
-        old, self.info = self.info, self.b.ask("hello")
+        old = self.info
+        self.know(self.b.ask("hello"))
         need(SPI not in old["real"] or self.real(SPI), "the F-RAM was there before, and it is gone now: look for a loose wire")
         need((self.info["real"], self.info["fram"]) == (old["real"], old["fram"]), "the board's list of real parts changed during the test")
+        was, now = old.get("mv") or 0, self.info.get("mv") or 0
+        need(not LOW <= was <= HIGH or LOW <= now <= HIGH, f"{was} mV before, {now} mV now. The F-RAM needs {LOW} to {HIGH}: unplug USB now")
 
     def attempt(self, test):
         """Returns (status, words). If somebody pressed the blue button during a test that failed, the test runs again,
         because the press changed the card. It can't damage an answer, restart the board or remove a part.
-        After a failure, sync finds out if the board is still there."""
+        After a failure, sync finds out if the board is still there, and if it has restarted meanwhile."""
         for last in False, False, True:
-            self.b.pressed = self.b.damaged = finished = False
+            self.b.pressed = self.b.damaged = self.b.restarted = finished = False
             try:
                 result = test()
                 finished = True  # from here on, a press is no excuse
@@ -398,6 +470,8 @@ class Bench:
                 self.b.sync()
             except Trouble as e:
                 raise Trouble(f"{why}. {e}") from None
+            if self.b.restarted and "restarted" not in why:
+                return FAIL, f"{why}. The board also restarted"
             if not again:
                 return FAIL, why
 
@@ -469,7 +543,8 @@ def main():
     if bench:
         parts += [f"{k} {v}" for k, v in bench.counts.items()] + [f"slowest answer {board.slowest * 1000:.0f} ms"]
     parts += [f"{len(count[PASS])} PASS", f"{len(count[FAIL])} FAIL" + (f" ({', '.join(count[FAIL])})" if count[FAIL] else ""),
-              f"{len(count[ABSENT])} NOT CONNECTED" + (f" ({', '.join(count[ABSENT])})" if count[ABSENT] else "")]
+              f"{len(count[ABSENT])} NOT CONNECTED" + (f" ({', '.join(count[ABSENT])})" if count[ABSENT] else ""),
+              "not tested: lights, piezo, button and screen need your eyes and ears"]
     if bench and bench.button:
         print("\n  The blue button was pressed. That changes the card on the stick, so a test that failed then ran again.")
         parts.append("button pressed")
