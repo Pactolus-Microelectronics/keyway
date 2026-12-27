@@ -32,7 +32,8 @@ void ui_start(uint32_t now, int pressed);
 void ui_tick(uint32_t now, int pressed, struct ui_out *out);
 
 /* One bit per healthy block, bit 0 is the first light. A healthy block fades in,
-   a broken one blinks. Before the first call all lights are dark. The check act
+   a broken one blinks. Before the first call only the first light blinks, once a
+   second: the chip runs, and no card was checked yet. The check act
    calls this once per block, so with every check the lights 2 to 4 go dark and
    come back. We keep that: everybody sees that the check has run. */
 void ui_lights(uint32_t mask);
@@ -57,4 +58,19 @@ int ui_button(void);
 
 /* Is the button down right now? True from the very start if it was held then. */
 int ui_held(void);
+
+/* The self-test, 20 seconds for a person who looks at the board:
+       0 to  8 s   light 1, 2, 3, 4, each alone for 2 s and with a note of its own
+       8 to 12 s   the voltage: all on = good, all blink = wrong, all dark = not measured
+      12 to 20 s   the button: all lights are faint, and bright while it is down
+   Presses during the test don't reach ui_button(). ui_lights() ends the test, because
+   real work comes first. */
+void ui_test(void);
+
+/* Where is the test? 0 no test, 1 to 4 that light, 5 the voltage, 6 waits for the
+   button, 7 the button is down. */
+int ui_test_step(void);
+
+/* The voltage for step 5: 0 not measured, 1 good, 2 wrong. */
+void ui_test_supply(int found);
 #endif
