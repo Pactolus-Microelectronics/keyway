@@ -197,15 +197,16 @@ class Storage(Bench):
             code, rows, text = self.run_hil(change=change)
             self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, bad), text)
 
-    def test_place_0_stays_as_it_is(self):
-        """It holds the mark that tells the board that its cards are there."""
+    def test_the_marks_stay_as_they_are(self):
+        """The places 0 and 13 hold the marks that tell the board that its cards are there."""
         seen = []
 
         def change(run, line):
-            seen.append(run(b"dump 0"))
+            seen.append(run(b"dump 0") + run(b"dump 13"))
             return run(line)
         self.run_hil(change=change)
         self.assertEqual(len(set(seen)), 1)
+        self.assertEqual(seen[0].count(b"KEYWAY1".hex().upper().encode()), 2)
 
     def test_an_old_list_of_repairs(self):
         """The list of repairs survives a restart, so it doesn't start at 0."""
