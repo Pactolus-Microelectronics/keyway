@@ -90,7 +90,7 @@ to write them again.
 
 - `core/`: 8 tests on x86-64 Linux with rustc 1.97.1. Every possible change of a single byte in
   the 320 bytes is noticed in the right block, and 20,000 randomly damaged cards never cause a crash.
-- Firmware: 1,360 commands on QEMU's Cortex-M4 gave the same 6,061 lines as the browser version,
+- Firmware: 1,362 commands on QEMU's Cortex-M4 gave the same 6,067 lines as the browser version,
   apart from the processor's own ID. Repeated on Windows 11.
 - **Not tested:** the real STM32F407, the F-RAM, the level shifter, any wire, the `.bat`
   files, and a real serial port. No PC has started with a card made here.
@@ -100,7 +100,7 @@ to write them again.
 
 Code: Apache-2.0. `cards/teamgroup-6000.spd` comes from
 [ddr5-spd-recovery](https://github.com/ubihazard/ddr5-spd-recovery) (MIT, copyright Ubihazard), with
-the serial number and maker notes cleared.
+the serial number cleared. The maker's own notes, bytes 992 to 1022, are still in it.
 
 You can add cards of your own: put them in a folder outside the repository, name it in `KEYWAY_CARDS`,
 and run `python make_cards.py`. They never enter git.
