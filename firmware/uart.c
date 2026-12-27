@@ -39,7 +39,7 @@ int uart_line(char *to, int cap) {
     static int n;
     while (tail != head) {
         char c = (char)ring[tail++];
-        if (c == '\r') continue;
+        if (c == '\r' || c == 0) continue;                   /* 0: the wire was low for a moment, for example at power-up */
         if (c == '\n') { to[n < cap ? n : cap - 1] = 0; n = 0; return 1; }
         if (n < cap - 1) to[n++] = c;
     }
