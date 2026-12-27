@@ -120,6 +120,11 @@ static void test_sum(void) {
         for (int i = 0; i < RAIL_SAMPLES; i++) v[i] = i == touch ? 500 : mv;
         CHECK(sum16(v) == 0);
     }
+    /* A supply that swings: the mean is 1.8 V, but the peaks are far too high. Also a single peak. */
+    for (int i = 0; i < RAIL_SAMPLES; i++) v[i] = i % 2 ? 1500 : 2100;
+    CHECK(sum16(v) == 0);
+    for (int i = 0; i < RAIL_SAMPLES; i++) v[i] = i == 9 ? 2100 : 1800;
+    CHECK(sum16(v) == 0);
     /* VREFINT goes through the same function. It must pass from the lowest to the highest supply of the chip. */
     uint16_t r[RAIL_SAMPLES];
     for (int i = 0; i < RAIL_SAMPLES; i++) r[i] = (uint16_t)adc(1.18, 3.6, -5);

@@ -246,7 +246,7 @@ static void test_selftest(void) {
     ui_test(); pass(0, 19900); pass(1, 3000); pass(0, 100); CHECK(ui_test_step() == 0); CHECK(ui_button() == 0);
     pass(1, 100); pass(0, 100); CHECK(ui_button() == 1);
     /* The start is a new start for the test too. */
-    ui_test(); pass(0, 10); start(0, 0); pass(0, 1); CHECK(ui_test_step() == 0);
+    ui_test(); pass(0, 10); start(now, 0); pass(0, 1); CHECK(ui_test_step() == 0);
 }
 
 int main(void) {

@@ -44,12 +44,12 @@ enum {
     RAIL_MIN = 1710, RAIL_MAX = 1890,   /* mV. The F-RAM works between these */
     RAIL_SAMPLES = 16,                  /* readings that are added up, against noise */
     RAIL_OPEN = 1200,                   /* steps of the ADC, 0.88 V at 3 V. An open pin stays below */
-    RAIL_SPREAD = 150                   /* steps, 0.11 V at 3 V. A supply is steadier, a loose wire isn't */
+    RAIL_SPREAD = 150                   /* steps, 0.11 V at 3 V. A good supply is steadier */
 };
 
-/* The sum of the readings of one pin. 0 if it can't be a supply: one of them is as low
-   as an open pin, or they are too far apart. So 0 means "no wire, or no voltage", and
-   nobody can tell these two apart from here. */
+/* The sum of the readings of one pin, or 0. It is 0 if one of them is as low as an open
+   pin: no wire, a loose wire or no voltage, and nobody can tell these apart from here. It is
+   also 0 if they are too far apart: the mean of a supply that swings says nothing. */
 uint32_t rail_sum(const uint16_t reading[RAIL_SAMPLES]);
 
 /* pin, vrefint: the sum of RAIL_SAMPLES readings of 12 bits each. calibration:

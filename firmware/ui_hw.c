@@ -15,7 +15,8 @@
      ES0182     errata, rev 19
 
    Everything runs at 16 MHz, the clock after a reset. The buses aren't divided, so the
-   timers and the ADC get 16 MHz too (RM0090, 6.2: TIMxCLK = PCLKx when the bus isn't divided). */
+   timers and the ADC get 16 MHz too (RM0090, 7.2, page 218). Chapter 7 is the one for the
+   STM32F407; chapter 6 looks the same, but belongs to the STM32F42x. */
 #include "board.h"
 #include "oled.h"
 #include "rail.h"
@@ -147,9 +148,9 @@ static void show_test(void) {
 
 /* From board_init(), before the first interrupt. Ports A and D have their clock already. */
 void ui_board_start(void) {
-    change(RCC(AHB1ENR), 0, 1u << 2);         /* port C (RM0090, 6.3.10) */
-    change(RCC(APB1ENR), 0, 1u << 1 | 1u << 2);   /* TIM3 and TIM4 (6.3.13) */
-    change(RCC(APB2ENR), 0, 1u << 8);         /* ADC1 (6.3.14) */
+    change(RCC(AHB1ENR), 0, 1u << 2);         /* port C (RM0090, 7.3.10) */
+    change(RCC(APB1ENR), 0, 1u << 1 | 1u << 2);   /* TIM3 and TIM4 (7.3.13) */
+    change(RCC(APB2ENR), 0, 1u << 8);         /* ADC1 (7.3.14) */
     (void)REG_GET(RCC(APB2ENR));              /* they need two cycles to wake up; reading back waits (ES0182, 2.2.13) */
 
     timers();
