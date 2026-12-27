@@ -225,6 +225,7 @@ class Storage(Bench):
             change.done, change.boot = False, boot
             code, rows, text = self.run_hil(PARTS, change=change, args=("--port", "COM5", "--pull"))
             self.assertEqual((code, rows["survival"]), (int(status == "FAIL"), status), text)
+            self.assertIn("switch off the 1.8 V stick", text)  # it feeds the F-RAM, so the cable alone proves nothing
         code, rows, text = self.run_hil(args=("--port", "COM5", "--pull"))
         self.assertEqual((code, rows["survival"]), (0, "NOT CONNECTED"), text)
 

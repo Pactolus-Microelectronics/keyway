@@ -3,7 +3,7 @@
 
   python tests/hil.py --port COM5            everything, about a minute. Without --port, it looks for the CP2102
   python tests/hil.py --port COM5 --quick    the same tests with fewer rounds, about 20 seconds
-  python tests/hil.py --port COM5 --pull     also asks you to pull the board's cable: does a new card survive that?
+  python tests/hil.py --port COM5 --pull     also asks you to take the power away: does a new card survive that?
   python tests/hil.py --emu                  the emulated chip in place of the board (needs QEMU and build.sh)
 
 PASS            it was done, and the result is right.
@@ -356,7 +356,9 @@ class Bench:
             b.ask("src " + line)
         need(b.ask("make")["err"] == 0, "the board refused the new card")
         before = b.dump(7), b.dump(8)
-        self.tell("Pull the board's own USB cable now, count to five, and plug it in again. The CP2102 stays in. You have 2 minutes.")
+        # The stick feeds the F-RAM. The cable goes out first and in last, so that no signal is higher than the F-RAM's supply.
+        self.tell("Pull the board's own USB cable now. Then switch off the 1.8 V stick and count to five.\n"
+                  "Switch the stick on again first, and plug the cable in after it. The CP2102 stays in. You have 2 minutes.")
         until = time.monotonic() + 120
         while True:
             line = b.line(until)
@@ -367,7 +369,7 @@ class Bench:
                 break
         b.sync()
         need((b.dump(7), b.dump(8)) == before, "the board restarted, and the new card is gone or damaged")
-        return PASS, "the new card is still there after the restart"
+        return PASS, "the new card is still there. This counts only if the 1.8 V stick was off too"
 
     def still_there(self):
         """The board changes to normal memory by itself when the F-RAM stops answering, and the show goes on.
@@ -419,7 +421,7 @@ def main():
     where.add_argument("--port", help="the serial port of the real board, such as COM5; without it, the CP2102")
     where.add_argument("--emu", action="store_true", help="use the emulated chip")
     p.add_argument("--quick", action="store_true", help="fewer rounds, about 20 seconds")
-    p.add_argument("--pull", action="store_true", help="also ask for a pulled cable, and look if a new card survives it")
+    p.add_argument("--pull", action="store_true", help="also ask you to take the power away, and look if a new card survives it")
     a = p.parse_args()
 
     if not a.emu and not a.port:
