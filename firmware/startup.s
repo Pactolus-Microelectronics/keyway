@@ -52,12 +52,17 @@
    fram_pins(0) of board_hw.c.
    The timers would go on without us: a note for ever, and four steady lights that look healthy. So we
    take their pins away. Then only the red light, PD14, blinks fast, and no other state looks like that.
-   No stack and no variable here, because they can be what broke. Port B only gets its clock when the
-   shifter is about to go on. So if this write should fail without a clock, the shifter was never on. */
+   No stack and no variable here, because they can be what broke. A fault can also come before the ports
+   have their clocks, so they get them first. If PB11 isn't an output yet, the shifter was never on. */
 .thumb_func
 .global Stop
 Stop:
  cpsid i
+ ldr r0,=0x40023830     /* RCC_AHB1ENR */
+ ldr r1,[r0]
+ orr r1,r1,#0xE         /* the clocks of port B, C and D */
+ str r1,[r0]
+ ldr r1,[r0]            /* they need two cycles to wake up; reading back waits (ES0182, 2.2.13) */
  ldr r0,=0x40020418     /* GPIOB_BSRR */
  mov r1,#(1<<27)        /* PB11 low */
  str r1,[r0]

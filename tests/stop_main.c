@@ -7,6 +7,9 @@ void rust_panic(void);                       /* where every panic of the Rust co
 
 static void pause(uint32_t ms) { for (uint32_t t = millis(); millis() - t < ms; ) { } }
 int main(void) {
+#if BREAK == 8
+    __asm volatile ("udf #0");               /* before any port has its clock */
+#endif
     board_init();
     uart_init();
     lights(15);                              /* a healthy card, */

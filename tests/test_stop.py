@@ -41,13 +41,14 @@ class Stop(unittest.TestCase):
         """Runs it for 1.5 seconds. Returns every access to a port: (port, read or write, offset, value)."""
         elf, log = self.build(way), pathlib.Path(self.folder.name) / f"{way}.log"
         q = subprocess.Popen(["qemu-system-arm", "-M", "netduinoplus2", "-kernel", str(elf), "-display", "none", "-monitor", "none",
-                              "-serial", "null", "-serial", "null", "-d", "unimp", "-D", str(log)])
+                              "-serial", "null", "-serial", "null", "-d", "unimp,trace:stm32_rcc_write", "-D", str(log)])
         try:
             q.wait(1.5)
         except subprocess.TimeoutExpired:
             q.kill()
             q.wait()
-        found = re.findall(r"GPIO(\w): unimplemented device (read|write) +\(size 4, offset 0x(\w+)(?:, value 0x(\w+))?\)", log.read_text())
+        self.log = log.read_text()
+        found = re.findall(r"GPIO(\w): unimplemented device (read|write) +\(size 4, offset 0x(\w+)(?:, value 0x(\w+))?\)", self.log)
         return [(port, what, int(at, 16), int(value or "0", 16)) for port, what, at, value in found]
 
     def test_nothing_breaks(self):
@@ -75,6 +76,14 @@ class Stop(unittest.TestCase):
                 self.assertEqual(lights[0], 1 << 14 | 0xB000 << 16)
                 self.assertGreater(len(lights), 5)
                 self.assertEqual(set(lights[1:]), {1 << 14, 1 << 30})
+
+    def test_a_fault_before_any_port_has_its_clock(self):
+        """Without its clock a port may not listen. So Stop gives port B, C and D their clocks first."""
+        did = self.writes(8)
+        self.assertEqual(did[0], ("B", "write", 0x18, OFF))
+        self.assertIn(("D", "write", 0x18, 1 << 14), did)
+        clocks = re.search(r"stm32_rcc_write .*addr: 0x30 val: 0x(\w+)", self.log[:self.log.index("GPIOB")])  # AHB1ENR
+        self.assertTrue(clocks and int(clocks[1], 16) & 0b1110 == 0b1110, "port B, C or D has no clock")
 
     def test_the_table(self):
         """Every entry of the vector table that isn't one of our handlers leads to Stop."""
