@@ -133,14 +133,14 @@ const locked = h => realFram() || !real.length ? ''
   : ' Both locks are open, but the F-RAM is not in use. Press the black button; if that does not help, look at its wires.';
 const millivolt = mv => `${big(mv)} mV${mv > 2800 ? ' or more' : ''}`;    // the board's own supply is the end of its scale
 /* Above 1,890 mV the F-RAM can break. Its supply is the 1.8 V stick and not USB, so that goes off first. This stands above everything,
-   in every act, and the page asks again by itself until the voltage is gone. Then it says what comes next. */
+   in every act, and the page asks again by itself until the voltage is good. 0 or too little isn't good: a loose contact gives that too. */
 let high = false, again;
 function alarm(mv = 0) {
   const now = mv > 1890; high = now || (high && mv < 1710);
-  const b = !high ? '' : now ? 'Switch the 1.8 V stick off now.' : 'The board measures no high voltage any more.';
-  const t = !high ? '' : (now ? ` The board measures ${millivolt(mv)}, and above 2,400 mV the F-RAM can break. Pulling USB does not help, because the stick feeds the F-RAM. Switch the stick off first. Then unplug USB,` : ' Now unplug USB,') + ' set the stick to 1.8 V, and measure it before you use it again.';
+  const b = !high ? '' : now ? 'Switch the 1.8 V stick off now.' : 'The board measures no high voltage now.';
+  const t = !high ? '' : (now ? ` The board measures ${millivolt(mv)}, and above 2,400 mV the F-RAM can break. Pulling USB does not help, because the stick feeds the F-RAM. Switch the stick off first. Then unplug USB,` : ' Either the stick is off, or a contact is loose. Make sure that the stick is off. Then unplug USB,') + ' set the stick to 1.8 V, and measure it before you use it again.';
   if ($('alarm').textContent !== b + t) $('alarm').replaceChildren(...b ? [el('b', '', b), t] : []);
-  clearInterval(again); if (now) again = setInterval(ask, 3000); // and not once: an answer can get lost
+  clearInterval(again); if (high) again = setInterval(ask, 3000); // and not once: an answer can get lost
 }
 const ask = () => send('hello').catch(() => {}); // heard() reads the answer. Without a link, the next stream asks again
 const COMMANDS = { hello: 'Who are you?', map: 'Which cards do you hold?', dump: 'Send me the bytes', plug: 'Put this card on the stick', read: 'Decode the card', check: 'Check all four blocks', heal: 'Heal what you can', poke: 'Break one byte', src: 'Send one line of the file', write: 'Write both formats', file: 'Read the card as a file', make: 'Make a new card', test: 'Show that lights, sound and button work' };
@@ -352,10 +352,10 @@ async function flights(next, healed) {
 const speeds = c => [[709, 773], [846, 886]].map(l => l.map(q => c[q] | c[q + 1] << 8).filter(Boolean).map(ps => Math.round(2e4 / ps) * 100));
 const speedText = c => speeds(c).map((l, i) => `${i ? 'AMD' : 'Intel'} ${l.length ? and(l.map(big)) + ' MT/s' : 'nothing'}`).join(', ');
 /* Every key fits. Is it the old card, too? Only the bytes can tell: ref is the card before the damage, if this page has seen it. */
-const refKnown = () => BLOCKS.every(b => fits(ref, b));
+const refKnown = () => BLOCKS.every(b => fits(ref, b)), NOT_SEEN = 'This page did not see the card before the damage, so it can\u2019t compare them.';
 function healthy(next) {
   const differ = (from, to) => { let n = 0; for (let q = from; q < to; q++) n += next[q] !== ref[q]; return n; }, was = speeds(ref), now = speeds(next), fine = differ(704, 960);
-  if (!refKnown()) return ['Every key fits again', 'This page did not see the card before the damage, so it can\u2019t compare them.'];
+  if (!refKnown()) return ['Every key fits again', NOT_SEEN];
   if (was.some((l, i) => l.some((v, k) => now[i][k] !== v)) || '' + was !== '' + now) return [was.flat().length > now.flat().length ? 'A profile is missing now' : 'Every key fits, but the profiles are not the same',
     `Before the damage: ${speedText(ref)}. Now: ${speedText(next)}. The numbers on the box can bring the old profiles back.`];
   return ['The card is healthy again', fine ? `${fine} byte${fine > 1 ? 's' : ''} differ${fine > 1 ? '' : 's'} from the original, but every key fits: this maker chose some finer values by itself.` : differ(640, 704) ? 'The profiles have all their old bytes.' : 'Every byte is the same as before the damage.'];
@@ -373,20 +373,24 @@ async function showHeal(a) {
     for (let q = 640; q < 960; q++) if (card[q] !== next[q]) { card[q] = next[q]; paint(q, 'new'); if (q % 4 === 0) await wait(10); }
     const list = BLOCKS.filter((_, i) => a.healed >> i & 1), all = list.reduce((s, b) => s + b.len, 0), same = list.reduce((s, b) => { for (let q = b.at; q < b.at + b.len; q++) s += next[q] === ref[q]; return s; }, 0);
     await wait(350); const c = await send('check'); await showCheck(c);
-    tell(`${same} of ${all} bytes are back`);
+    tell(refKnown() ? `${same} of ${all} bytes are back` : '');
     const [title, text] = a.left ? [`Repaired: ${names(a.healed)}`, stillBroken(a.left)] : healthy(next);
     say(title, text + (a.names ? ' The profile names were lost with the header, so they are new.' : ''));
     if (!a.left && !refKnown()) { ref = next.slice(); rowsPaint(); }
   } else { card = next; say('The board can\u2019t repair this', stillBroken(a.left)); }
 }
+/* Is this file the one of the box? A script can write another one while the page shows Heal. Then act 5 shows it. */
+const bare = t => t.split('\n').map(l => ascii(l).trim()).filter(l => l && l[0] !== '#').join('\n'), isBox = () => bare(sent) === bare(KW_BOX);
 async function showLabel(a) {
   if (act !== 'heal') go('heal');
   if (a.err) return refused(a);
   const next = await fetchCard(); say('Only the numbers on the box', '6000, CL 38-38-38-78, 1.25 V and 5600, CL 40-40-40-84, 1.20 V. Nothing is copied from the old bytes.');
-  verdict = 0; kd = -600; drawLock(); let ok = 0;
-  await tween(1700, p => { const m = Math.round(p * 320); for (; ok < m; ok++) { const q = 640 + ok; card[q] = next[q]; paint(q, 'new'); } let same = 0; for (let q = 640; q < 640 + ok; q++) same += next[q] === ref[q]; tell(`${same} of 320 bytes match`); });
+  verdict = 0; kd = -600; drawLock(); let ok = 0; const known = refKnown(), before = speedText(ref);
+  await tween(1700, p => { const m = Math.round(p * 320); for (; ok < m; ok++) { const q = 640 + ok; card[q] = next[q]; paint(q, 'new'); } let same = 0; for (let q = 640; q < 640 + ok; q++) same += next[q] === ref[q]; if (known) tell(`${same} of 320 bytes match`); });
   await wait(300); await showCheck(await send('check')); let same = 0; for (let q = 640; q < 960; q++) same += card[q] === ref[q];
-  tell(`${same} of 320 bytes match`); say(...same === 320 ? ['All 320 bytes, from a label', 'The board rebuilt Intel\u2019s and AMD\u2019s blocks exactly as the maker wrote them.'] : healthy(card)); if (same < 320) { ref = card.slice(); rowsPaint(); }
+  tell(known ? `${same} of 320 bytes match` : '');
+  if (known && same === 320) return say('All 320 bytes, from a label', 'The board rebuilt Intel\u2019s and AMD\u2019s blocks exactly as the maker wrote them.');
+  say('The card has the numbers from the box now', 'Every key fits. ' + (known ? `Before: ${before}. Now: ${speedText(card)}.` : NOT_SEEN)); ref = card.slice(); rowsPaint();
 }
 
 /* ------------------------------------------------ act 5: one open file, two formats */
@@ -515,7 +519,7 @@ async function play(line, a) {
   else if (c === 'check' && (act === 'file' || act === 'make')) { state = BLOCKS.map((_, k) => a.ok >> k & 1 ? 1 : 2); lampPaint(); }
   else if (c === 'check') { const bad = await showCheck(a); say(bad ? `${names(bad)} ${bad & bad - 1 ? 'are' : 'is'} damaged` : 'All four keys fit', bad ? 'The key is calculated from the bytes. One wrong byte is enough to spoil it.' : 'This card is healthy.'); }
   else if (c === 'heal') await showHeal(a);
-  else if (c === 'write') await (act === 'heal' ? showLabel(a) : showWrite(a));
+  else if (c === 'write') await (act === 'heal' && (a.err || isBox()) ? showLabel(a) : showWrite(a));
   else if (c === 'file') await showFile(a);
   else if (c === 'make') await showMake(a);
   else if (c === 'plug') { stick = +line.split(' ')[1]; made = null; fileText = KW_BOX; await take(await fetchCard()); if (act === 'connect') { library(); drawChip(); } else if (act === 'decode') { opened = 0; facts = []; factList(); drawDecode(); } say(`${slots[stick] || 'The card'} is on the stick`, 'Decode it to see what it says.'); }

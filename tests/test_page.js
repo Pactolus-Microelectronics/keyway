@@ -253,8 +253,11 @@ const tests = {
     await until(async () => OFF.test(await s.text('#alarm')), 'the order, before anybody has pressed a button', 3000); assert(await seen());
     await s.click('Connect'); for (const n of [1, 2, 3, 4, 5, 6]) { await s.act(n); assert.match(await s.text('#alarm'), OFF); assert(await seen(), 'act ' + n); }
     assert.doesNotMatch(await s.words(), /not dangerous/);
-    await s.hand('mv 0 1800'); await until(async () => /^The board measures no high voltage any more\. Now unplug USB/.test(await s.text('#alarm')), 'the page asks again by itself, and says what comes next', 8000);
-    await s.hand('mv 1800 1800'); await s.act(1); await s.click('Connect'); assert.strictEqual(await s.page.eval(`document.getElementById('alarm').getBoundingClientRect().height`), 0);
+    // 0 is also what a loose contact gives, so it is no proof that the stick is off. The page goes on asking, and nobody clicks here.
+    await s.hand('mv 0 1800'); await until(async () => /^The board measures no high voltage now\. Either the stick is off, or a contact is loose\. Make sure that the stick is off\. Then unplug USB/.test(await s.text('#alarm')), 'what 0 means, and what comes next', 8000);
+    await s.hand('mv 2600 1800'); await until(async () => OFF.test(await s.text('#alarm')), 'the contact is back, and so is the order', 8000);
+    await s.hand('mv 0 1800'); await until(async () => /Make sure that the stick is off/.test(await s.text('#alarm')), 'and again', 8000);
+    await s.hand('mv 1800 1800'); await until(async () => await s.text('#alarm') === '', 'a good voltage ends it', 8000); assert.strictEqual(await s.page.eval(`document.getElementById('alarm').getBoundingClientRect().height`), 0);
     return s;
   },
   async 'a voltage that is too low is not dangerous'(b) {
@@ -300,11 +303,24 @@ const tests = {
   },
   async 'Heal, when the page never saw the healthy card'(b) {
     const s = await Show.start(b); await s.post('plug 1'); await s.hand('alone poke 900 11'); await s.click('Connect'); await s.act(4); await s.click('Check'); await s.click('Heal');
-    assert.match(await s.words(), /^Every key fits again \| This page did not see the card before the damage/); assert.strictEqual(await s.red(), 0);
+    assert.match(await s.words(), /^Every key fits again \| This page did not see the card before the damage/); assert.strictEqual(await s.red(), 0); assert.doesNotMatch(await s.text('#view'), /bytes (are back|match)/);
     await s.end();
     const t = await Show.start(b); await t.post('plug 1'); await t.hand('alone poke 900 11'); await t.click('Connect'); await t.act(4); await t.click('Check'); await t.click('Rebuild');
-    assert.match(await t.words(), /^Every key fits again \| This page did not see the card before the damage/); assert.strictEqual(await t.red(), 0);
+    assert.match(await t.words(), /^The card has the numbers from the box now \| Every key fits\. This page did not see the card before the damage/); assert.strictEqual(await t.red(), 0); assert.doesNotMatch(await t.text('#view'), /bytes (are back|match)/);
     return t;
+  },
+  async 'after a rebuild from the box, the words are about the box and not about the maker'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(4); await s.post('poke 900 11'); await sleep(100); await s.idle(); await s.click('Rebuild'); assert.match(await s.words(), /^All 320 bytes, from a label/); assert.match(await s.text('#view'), /320 of 320 bytes match/);
+    // A script puts other numbers on the stick while the page shows Heal: these are not the box's numbers.
+    const file = path.join(os.tmpdir(), 'keyway-other-' + process.pid + '.toml'), other = async speed => { fs.writeFileSync(file, `ofp = "0.1"\n[[profile]]\nname = "OTHER"\nspeed = ${speed}\ncl = 40\ntrcd = 40\ntrp = 40\ntras = 84\nvdd_mv = 1300\n`); assert.strictEqual((await s.script('write', file))[0], 0); await sleep(300); await s.idle(); };
+    try {
+      for (const speed of [5600, 6000]) {
+        await s.act(4); await other(speed); assert.doesNotMatch(await s.words(), /the box|healthy|finer/);
+        await s.act(4); await s.post('poke 900 11'); await sleep(100); await s.idle(); await s.click('Rebuild');
+        assert.match(await s.words(), /^The card has the numbers from the box now \| Every key fits\. Before: /); assert.doesNotMatch(await s.words(), /can bring|finer|healthy/);
+      }
+    } finally { fs.rmSync(file); }
+    return s;
   },
   async 'a name with a line in it'(b) {
     const s = await Show.start(b); await s.click('Connect'); await s.act(6); await s.page.eval(`document.getElementById('nm').value = 'A|B|6000'`); await s.click('Make it');
