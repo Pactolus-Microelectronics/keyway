@@ -9,7 +9,8 @@
 PASS            it was done, and the result is right.
 FAIL            it was done, and the result is wrong, or the board didn't answer.
 NOT CONNECTED   the board itself says that this part isn't there. It is not a pass.
-The voltage comes last, because the highest one of the whole run counts.
+The voltage comes last, because the highest one of the whole run counts, and also the highest one that the board
+has measured since its start. Only the black button makes the board forget that one.
 The lights, the piezo, the button and the screen have no line in the table: no program can see or hear them.
 
 The exit code is 0 only if nothing failed. The test writes over the stick (place 8 of the F-RAM) and
@@ -35,6 +36,8 @@ BLOCKS = [(640, 64), (704, 64), (768, 64), (832, 128)]  # where each block start
 SPI, ADC = 6, 7  # the weeks that board_real() lists when the F-RAM and the voltage are real
 CHIP = 0x06805160  # the ID of a CY15V116QSN. Its last 3 bits are the revision. firmware/fram.c asks for the same
 LOW, HIGH = 1710, 1890  # mV, the supply that the F-RAM needs
+TOP = 3600  # mV. The board can't measure more than its own supply, and firmware/rail.c takes no higher one. A larger number is a damaged letter
+VOLTS = re.compile(rb'"(mv|max)":(\d{1,9})[,}]')  # only the answer to hello has these two: the voltage now, and the highest one since the start
 ORDER = "SWITCH THE 1.8 V STICK OFF NOW"
 MULTIMETER = "Measure with the multimeter before you turn anything"
 WIRING = "wire|contact|cable|ground|loose"  # words that send a person to a wire
@@ -82,6 +85,11 @@ class Wrong(Exception):
 ODD = (Wrong, LookupError, TypeError, ValueError, AttributeError)  # Wrong, or an answer without the right fields
 
 
+def impossible(hello):
+    """Is there a number in this answer to hello that no board can say? An old firmware doesn't say "max"."""
+    return any(type(mv) is not int or not 0 <= mv <= TOP for mv in (hello.get("mv", 0), hello.get("max", 0)))
+
+
 def sums(card):
     """Two numbers for each block: the checksum calculated here and not by the board (CRC-16, polynomial 1021, start 0),
     and the one that is stored in the block."""
@@ -118,11 +126,24 @@ class Board:
 
     def __init__(self, link):
         self.link, self.rest = link, b""
+        self.read, link.read = link.read, self.listen  # from now on, every byte passes listen()
+        self.tail, self.heard = b"", lambda name, mv: None  # Bench puts its own function here
         self.gone = "The emulator stopped" if isinstance(link, Emulator) else "The link broke: is the cable still in?"
         self.trace = []  # the lines with ~ of the last answer
         self.pressed = self.damaged = self.restarted = False  # the blue button, a bad answer, a restart, since somebody last set these back
         self.commands = self.bytes = 0
         self.slowest = 0.0
+
+    def listen(self):
+        """Takes the place of link.read(), for greet() too. Both ways to read throw an answer away when anything about it is damaged, and
+        with it a voltage that is too high. So each voltage is heard here first."""
+        got = self.read()
+        *said, tail = VOLTS.split(self.tail + got)
+        self.tail = tail[-20:]  # half a number can wait for its end
+        for name, mv in zip(said[1::3], said[2::3]):
+            if int(mv) <= TOP:
+                self.heard(name, int(mv))
+        return got
 
     def line(self, until):
         while b"\n" not in self.rest:
@@ -145,12 +166,16 @@ class Board:
     def sync(self):
         """Who is there? It also throws away what is still on its way."""
         self.rest = b""
-        try:
-            info = greet(self.link)
-        except NoPort:  # its sentence says that Keyway goes on by itself, but this test doesn't
-            raise Trouble(self.gone) from None
-        self.restarted |= self.link.booted
-        return info
+        for _ in range(3):  # greet() also asks up to three times if an answer is damaged
+            try:
+                info = greet(self.link)
+            except NoPort:  # its sentence says that Keyway goes on by itself, but this test doesn't
+                raise Trouble(self.gone) from None
+            self.restarted |= self.link.booted
+            if not impossible(info):
+                return info
+        self.damaged = True
+        raise Wrong("a damaged answer to hello")
 
     def ask(self, command, wait=PATIENCE):
         try:
@@ -184,6 +209,8 @@ class Board:
                     now = json.loads(line)
                 except ValueError:
                     raise Wrong(f"a damaged answer to {name}") from None
+                if impossible(now):
+                    raise Wrong(f"a damaged answer to {name}")
                 if answer is not None:
                     raise Wrong(f"two answers to {name}")
                 answer = now
@@ -223,7 +250,8 @@ def need(true, otherwise):
 class Bench:
     def __init__(self, board, emulated, quick, pull=False):
         self.b, self.emulated, self.info, self.counts = board, emulated, {}, {}
-        self.volts = [0]  # every voltage that the board said, because one good value between bad ones is no good supply. 0 is no value
+        self.volts, self.highest = [0], 0  # every "mv" that the board said, because one good value between bad ones is no good supply. 0 is no value
+        board.heard = self.heard
         self.links, self.bytes, self.heals = QUICK if quick else FULL
         self.dice = random.Random()
         self.progress, self.tell, self.button = lambda done, of: None, print, False
@@ -239,19 +267,20 @@ class Bench:
         need(r["a"] == at and int(r["now"], 16) == value, f"poke {at} {value:02X} came back as {r['a']} {r['now']}")
         return int(r["was"], 16)
 
-    def know(self, info):
-        """Every answer to hello comes through here, so no voltage gets lost."""
-        self.info = info
-        mv = info.get("mv") or 0
+    def heard(self, name, mv):
+        """Every voltage that the board says, also in an answer that is good for nothing else. Of "max", only a high one counts: a low
+        one is older than this run."""
         if mv > HIGH and not self.high():  # the table comes much too late for this
             self.tell(f"\n  {supply(mv)}.\n")
-        self.volts.append(mv)
+        self.highest = max(self.highest, mv)
+        if name == b"mv":
+            self.volts.append(mv)
 
     def high(self):
-        return max(self.volts) > HIGH
+        return self.highest > HIGH
 
     def sync(self):
-        self.know(self.b.sync())
+        self.info = self.b.sync()
 
     def hello(self):
         self.sync()
@@ -500,9 +529,9 @@ class Bench:
         if not self.high():
             return name, status, words
         if name == "voltage":
-            return name, FAIL, supply(max(self.volts))
+            return name, FAIL, supply(self.highest)
         if status != PASS:
-            words = f"{ORDER}. The board measured {max(self.volts)} mV, see the row voltage" + ("" if re.search(WIRING, words) else f". Also: {words}")
+            words = f"{ORDER}. The board measured {self.highest} mV, see the row voltage" + ("" if re.search(WIRING, words) else f". Also: {words}")
         return name, status, words
 
     def attempt(self, test):
@@ -516,7 +545,7 @@ class Bench:
                 result = test()
                 finished = True  # from here on, a press is no excuse
                 old = old or self.info  # before the first test, nobody knew anything
-                self.know(self.b.ask("hello"))
+                self.info = self.b.ask("hello")
                 need(not self.worse(old), self.worse(old))
                 self.button |= self.b.pressed
                 return result
