@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 #define CPUID 0x410FC241u
+static unsigned typed_mv;             /* what a person has typed at the build. Here the tests can change it */
+#define FRAM_HAND_MV typed_mv
 #define main firmware
 #include "../firmware/main.c"
 #undef main
@@ -302,6 +304,15 @@ int main(void) {
     mv = 1709; CHECK(start_up(FOREVER) == 2 && !strcmp(top, "SUPPLY mV") && !strcmp(big, "1709"));
     mv = 1891; CHECK(start_up(FOREVER) == 2 && !strcmp(big, "1891"));
     mv = 1800; CHECK(start_up(FOREVER) == 2 && strcmp(top, "SUPPLY mV"));
+    /* When a person has typed a voltage, an F-RAM is there. Then the screen says what to do, because a number alone can come
+       from a bad contact: 2,600 mV can look like 1,409. */
+    typed_mv = 1800; memcpy(fram, good, SIZE); laptop("hello", 0, 0);
+    CHECK(start_up(FOREVER) == 2 && !strcmp(big, "6000") && strstr(said, "\"mv\":1800,\"max\":1800,\"typed\":1800,"));
+    static const uint32_t low[] = { 0, 300, 1409, 1709 }, right[] = { 1710, 1890 }, high[] = { 1891, 2600, 3600 };
+    for (int i = 0; i < 4; i++) { mv = low[i]; CHECK(start_up(FOREVER) == 2 && !strcmp(top, "SUPPLY?") && !strcmp(big, "MEASURE")); }
+    for (int i = 0; i < 2; i++) { mv = right[i]; CHECK(start_up(FOREVER) == 2 && !strcmp(big, "6000")); }
+    for (int i = 0; i < 3; i++) { mv = high[i]; CHECK(start_up(FOREVER) == 2 && !strcmp(top, "SWITCH OFF") && !strcmp(big, "1.8 V")); }
+    typed_mv = mv = 0; CHECK(start_up(FOREVER) == 2 && !strcmp(big, "6000"));     /* the bare board on the stage shows its card */
 
     printf("main: %ld checks, %ld failed\n", checks, failed);
     return failed != 0;

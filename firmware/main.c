@@ -246,7 +246,11 @@ static void show(void) {
     uint32_t mv = rail_mv();
     fram_read(SLOT(STICK), card, 1024);
     uint32_t ok = kw_check(card, k), i = 0;
-    if (mv && (mv < RAIL_MIN || mv > RAIL_MAX)) {
+    int wrong = mv < RAIL_MIN || mv > RAIL_MAX;
+    if (wrong && FRAM_HAND_MV > 0) {           /* somebody uses the F-RAM. The number can come from a bad contact, so say what to do */
+        copy(small, mv > RAIL_MAX ? "SWITCH OFF" : "SUPPLY?");
+        copy(large, mv > RAIL_MAX ? "1.8 V" : "MEASURE");
+    } else if (mv && wrong) {
         char digits[11];
         i = 10; digits[10] = 0;
         do digits[--i] = (char)('0' + mv % 10); while (mv /= 10);
