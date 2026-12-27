@@ -100,7 +100,8 @@ class Show {
   async band(buttons = true) {
     return this.page.eval(`(e => { const r = e.getBoundingClientRect(), h = document.querySelector('h1').getBoundingClientRect(), out = [], walk = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
       if (r.height < 40 || r.width < innerWidth * .9 || r.top < -1 || r.bottom > innerHeight + 1) out.push('the band is at ' + [r.top, r.bottom, r.width].map(Math.round) + ' of ' + [innerHeight, innerWidth]);
-      if (h.top < r.bottom - 1 && h.bottom > r.top && !scrollY || !(e.compareDocumentPosition(document.querySelector('h1')) & 4)) out.push('the band is not above the title');
+      if (!scrollY && r.bottom > h.top + 1) out.push('the band is not above the title');
+      if (r.height > innerHeight / 2) out.push('the band leaves no room to work: ' + Math.round(r.height) + ' of ' + innerHeight);
       if (parseFloat(getComputedStyle(e).fontSize) < 15) out.push('the letters are too small');
       while (walk.nextNode()) { const g = document.createRange(); g.selectNodeContents(walk.currentNode);
         for (const q of g.getClientRects()) if (q.width > 1) {
