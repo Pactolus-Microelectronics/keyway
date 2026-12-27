@@ -173,15 +173,18 @@ class Storage(Bench):
             stick = bytes.fromhex(re.search(rb'"hex":"(\w+)"', run(b"dump 8"))[1].decode())
             for i, (at, n) in enumerate(hil.BLOCKS):
                 new = crc(stick[at:at + n - 2])
-                if new != int.from_bytes(stick[at + n - 2:at + n], "little"):
+                if i in change.blocks and new != int.from_bytes(stick[at + n - 2:at + n], "little"):
                     run(b"poke %d %02X" % (at + n - 2, new & 255))
                     run(b"poke %d %02X" % (at + n - 1, new >> 8))
                     change.repairs += 1
                     return b'{"r":"heal","broken":%d,"healed":%d,"left":0,"names":0,"repairs":%d}\n~irq 5\n' % (1 << i, 1 << i, change.repairs)
-            return b'{"r":"heal","broken":0,"healed":0,"left":0,"names":0,"repairs":%d}\n~irq 5\n' % change.repairs
-        change.repairs = 0
-        code, rows, text = self.run_hil(change=change)
-        self.assertEqual((code, rows["all acts"], rows["heal"]), (1, "FAIL", "FAIL"), text)
+            out = run(line)
+            change.repairs += b'"healed":0' not in out
+            return re.sub(rb'"repairs":\d+', b'"repairs":%d' % change.repairs, out)
+        for change.blocks, bad in ((0, 1, 2, 3), ["all acts", "heal"]), ((0,), ["heal"]):
+            change.repairs = 0
+            code, rows, text = self.run_hil(change=change)
+            self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, bad), text)
 
     def test_place_0_stays_as_it_is(self):
         """It holds the mark that tells the board that its cards are there."""

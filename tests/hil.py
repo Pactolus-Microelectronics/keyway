@@ -55,6 +55,13 @@ def crcs(card):
     return mask
 
 
+def healed(card):
+    """Are the old bytes back, and not only checksums that fit? Healing the header writes new names for the two profiles,
+    because the old names are nowhere else. So the names, and the header's checksum over them, are left out."""
+    new = {*range(654, 686), 702, 703}
+    return all(card[i] == CARD[i] for i in range(640, 960) if i not in new)
+
+
 class Board:
     """One command out, then every line until ~irq. Never two at once: the board's buffer holds 256 bytes."""
 
@@ -226,9 +233,6 @@ class Bench:
         """Every act once, on the public card, so that each answer is known before."""
         b, name = self.b, CARD[521:551].split(b"\0")[0].decode().strip()
 
-        def dump_profiles():
-            return b.dump(8)[704:960]
-
         def plug():
             need(b.ask("plug 1")["s"] == 1, "another card was plugged")
 
@@ -256,7 +260,7 @@ class Bench:
             r = b.ask("heal")
             need((r["broken"], r["healed"], r["left"]) == (8, 8, 0), f"broken {r['broken']}, healed {r['healed']}, left {r['left']}")
             check()
-            need(dump_profiles() == CARD[704:960], "the keys fit, but the bytes aren't the old ones")
+            need(healed(b.dump(8)), "the keys fit, but the bytes aren't the old ones")
 
         def src(text=BOX):
             n = b.ask("src")["n"]
@@ -331,8 +335,7 @@ class Bench:
             if i % 50 == 49 or i + 1 == self.heals:
                 card = b.dump(8)
                 need(crcs(card) == 15, f"round {i + 1}: the board says healthy, this computer says damaged")
-                # the header isn't compared: healing writes new profile names, because the old ones are nowhere else
-                need(card[704:960] == CARD[704:960], f"round {i + 1}: the keys fit, but the bytes aren't the old ones")
+                need(healed(card), f"round {i + 1}: the keys fit, but the bytes aren't the old ones")
             self.progress(i + 1, self.heals)
         self.counts["heal"] = f"{self.heals}/{self.heals}"
         return PASS, f"{self.heals} of {self.heals} damaged blocks healed"
