@@ -111,7 +111,7 @@ static void unbuild(void) {
 static void run(const char *p) {
     if (word(&p, "hello")) {
         put("{\"r\":\"hello\",\"fw\":\"keyway 0.1\",\"cpu\":\""); hex(*(volatile uint32_t *)0xE000ED00, 8);
-        put("\",\"fram\":\""); hex(fram_id(), 8); put("\",\"real\":"); put(board_real()); put("}\n");
+        put("\",\"fram\":\""); hex(fram_id(), 8); put("\",\"mv\":"); num(rail_mv()); put(",\"real\":"); put(board_real()); put("}\n");
     } else if (word(&p, "map")) {
         put("{\"r\":\"map\",\"slots\":[");
         for (uint32_t s = 1, some = 0; s <= STICK; s++) {
