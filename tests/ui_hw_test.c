@@ -47,7 +47,7 @@ static double pin, cap;                    /* voltage of the pin and of the ADC'
 static double vref_on = -1, adc_on = -1, sampled = -1, done = -1;  /* when: VREFINT on, ADC on, end of sampling, end of conversion */
 static uint32_t result, channel; static int calibration_read, starts, fresh;
 static uint32_t used3[2], used4[2];        /* PSC and ARR that the timers really use: only an update event takes them over */
-/* Of an open pin: the highest reading, and the highest "lowest of the 16". The one after VREFINT is thrown away. */
+/* Of an open pin: the highest reading, and the highest "lowest of the 16". Only the lowest counts (rail.c). */
 static double lowest, open_lowest, open_single; static int in_row;
 
 static uint32_t mode(void) { return pc[0] >> 2 & 3; }                /* 0 input, 3 analog */
@@ -70,9 +70,8 @@ static void end_of_sampling(void) {
     double volt = channel == 11 ? cap : 1.21;
     cap = volt; sampled = -1;
     if (channel == 11) {
-        if (in_row == 0) lowest = 9;
-        else { if (volt < lowest) lowest = volt; if (!w.wire && volt > open_single) open_single = volt; }
-        in_row++;
+        if (!in_row++ || volt < lowest) lowest = volt;
+        if (!w.wire && volt > open_single) open_single = volt;
     } else { if (in_row && !w.wire && lowest > open_lowest) open_lowest = lowest; in_row = 0; }
     int32_t v = (int32_t)(volt / w.vdda * 4095 + .5 + (rand() % 201 - 100) / 100. * w.noise);
     for (int i = 0; i < 3; i++) if (w.disturbed[i] == (uint32_t)starts) v += w.by;      /* a spike on the wire, just now */
@@ -186,8 +185,8 @@ static void test_start(void) {
     /* Port A belongs to the programmer and USART2. Not one bit changes. */
     CHECK(pa[0] == (0xA8000000 | 0xA0)); CHECK(pa[3] == 0x64000040);
     CHECK(sends == 0);                     /* the screen needs the SysTick, and board_init() starts it after us */
-    /* PD12 to PD15: alternate function 2. PC6 too. The other pins stay, and PC1 rests as an input: only then does it
-       survive 5 V on the wrong wire (RM0090, 8.3.12). */
+    /* PD12 to PD15: alternate function 2. PC6 too. The other pins stay, and PC1 rests as an input: in
+       analog mode it isn't 5 V tolerant (RM0090, 8.3.12). */
     CHECK(pd[0] == (0xAA000000 | 1u << 4)); CHECK(pd[3] == 1u << 4); CHECK(pd[9] == 0x22221234);
     CHECK(pc[0] == (1u << 0 | 2u << 18 | 2u << 12)); CHECK(pc[3] == 1u << 18); CHECK(pc[8] == 0x52000005);
     /* Both timers count 1 us steps, up, with preload, in PWM mode 1, and run. */
@@ -241,8 +240,12 @@ static void test_voltage(void) {
     /* The UART brings a byte every 87 us. The interrupts are off for much less, and the whole thing is short. */
     CHECK(masked_longest < 20000);
     CHECK(mode() == 0); CHECK(pull() == 0);   /* it rests as an input again */
-    /* A resistor of 1 kOhm in the wire, and a long wire. */
-    w.vdda = 3; w.ohm = 1; w.pf = 100; { uint32_t mv = rail_mv(); CHECK(mv > 1795 && mv < 1805); } w.ohm = 0; w.pf = 15;
+    /* A resistor of 4.7 kOhm in a long wire, with the largest leak: 1 uA makes 4.7 mV of it. */
+    for (int leak = -1; leak <= 1; leak++) {
+        w.vdda = 3; w.ohm = 4.7; w.pf = 100; w.leak = leak;
+        { int mv = (int)rail_mv(); CHECK(mv > 1794 + 5 * leak && mv < 1806 + 5 * leak); }
+    }
+    w.ohm = w.leak = 0; w.pf = 15;
     /* VDDA moves while we measure: up or down by 40 mV in a millisecond. */
     for (int up = -1; up <= 1; up += 2) {
         w.vdda = 3; w.drift = .04 * up; { uint32_t mv = rail_mv(); CHECK(mv > 1795 && mv < 1805); } w.drift = 0; w.vdda = 3;
@@ -252,7 +255,7 @@ static void test_voltage(void) {
     w.look = 0;
     double t = ns; rail_mv(); CHECK(ns - t < 3e6);
     /* board_real() asks for the last value, and doesn't measure again. */
-    starts = 0; { uint32_t mv = rail_mv(); CHECK(rail_last() == mv); CHECK(mv > 0); } CHECK(starts == 1 + 2 * RAIL_SAMPLES);
+    starts = 0; { uint32_t mv = rail_mv(); CHECK(rail_last() == mv); CHECK(mv > 0); } CHECK(starts == 2 * RAIL_SAMPLES);
     /* An old answer from a conversion that came too late is never taken for a new one. */
     result = 4095; done = ns; { uint32_t mv = rail_mv(); CHECK(mv > 1795 && mv < 1805); } CHECK(strange == 0);
     /* At once after the start. */
@@ -264,7 +267,7 @@ static void test_voltage(void) {
 /* fram.c asks before and after every access, and a single 0 or wrong value puts the F-RAM out of use until
    the next start. So one disturbed reading must not decide anything, whichever it is and however far off. */
 static void test_noise(void) {
-    enum { ONE = 1 + 2 * RAIL_SAMPLES };   /* conversions of one measurement */
+    enum { ONE = 2 * RAIL_SAMPLES };   /* conversions of one measurement */
     static const int by[6] = { -4095, -300, -100, 100, 300, 4095 };
     for (uint32_t k = 1; k <= ONE; k++) for (int i = 0; i < 6; i++) {
         board(); w.wire = 1; w.rail = 1.8; w.disturbed[0] = k; w.by = by[i];
@@ -274,7 +277,6 @@ static void test_noise(void) {
     /* Two measurements in a row may fail, three are a real problem. */
     board(); w.wire = 1; w.rail = 1.8; w.by = 1000; w.disturbed[0] = 5; w.disturbed[1] = ONE + 7;
     { uint32_t mv = rail_mv(); CHECK(mv >= 1795 && mv <= 1805); CHECK(starts == 3 * ONE); }
-    /* (the 9th conversion is the one that is thrown away) */
     board(); w.wire = 1; w.rail = 1.8; w.by = 1000; w.disturbed[0] = 5; w.disturbed[1] = ONE + 10; w.disturbed[2] = 2 * ONE + 25;
     { double t = ns; CHECK(rail_mv() == 0); CHECK(starts == 3 * ONE); CHECK(ns - t < 5e6); }
     /* A clean measurement of a wrong voltage is the truth. Nobody asks again until a better answer comes. */
@@ -301,7 +303,7 @@ static void test_open(void) {
         CHECK(strange == 0);
     }
     printf("ui_hw: an open pin reads %.2f V at most, and the lowest of 16 readings is %.2f V at most\n", open_single, open_lowest);
-    CHECK(open_lowest > .3 && open_single < .8);   /* rail.h calculates 0.72 V, and RAIL_OPEN is 0.85 V or more */
+    CHECK(open_lowest > .3 && open_lowest < .78); CHECK(open_single < 1.1);   /* rail.h calculates 0.77 V, and RAIL_OPEN is 0.85 V or more */
     /* A wire that touches only now and then. Seldom it touches for every reading by chance, and then the value is real. */
     int good = 0;
     for (int round = 0; round < 300; round++) { board(); w.wire = w.loose = 1; w.leak = 1; w.pf = 5; w.rail = 2.4 + rand() % 7 / 10.; good += rail_ok(rail_mv()); }
@@ -320,7 +322,7 @@ static void test_dead(void) {
         CHECK(calibration_read == 0);      /* this address doesn't exist in every emulator */
     }
     /* Or the ADC stops somewhere in the middle. */
-    for (int k = 1; k <= 1 + 2 * RAIL_SAMPLES; k++) {
+    for (int k = 1; k <= 2 * RAIL_SAMPLES; k++) {
         board(); w.wire = 1; w.rail = 1.8; w.dies_after = k;
         CHECK(rail_mv() == 0); CHECK(calibration_read == 0); CHECK(starts == k); CHECK(!masked);
         CHECK(masked_longest < 55000); CHECK(mode() == 0); CHECK(pull() == 0);
@@ -334,14 +336,14 @@ static void test_selftest(void) {
     lights(15); for (int i = 0; i < 1000; i++) { tick(++now); board_idle(); }
     board_test(); starts = 0;
     for (int i = 0; i < 8200; i++) { tick(++now); board_idle(); }
-    CHECK(starts == 1 + 2 * RAIL_SAMPLES);
+    CHECK(starts == 2 * RAIL_SAMPLES);
     CHECK(ui_test_step() == 5); for (int i = 0; i < 4; i++) CHECK(t4[13 + i] == UI_BRIGHT);
     w.rail = 0; board_test();
     for (int i = 0; i < 8300; i++) { tick(++now); board_idle(); CHECK(i < 8100 || t4[13] == 0); }
     /* Started again while the voltage shows, and main.c is busy until it shows again: it still measures. */
     w.rail = 1.8; board_test(); starts = 0;
     for (int i = 0; i < 8500; i++) tick(++now);
-    tick(++now); board_idle(); tick(++now); CHECK(starts == 1 + 2 * RAIL_SAMPLES); CHECK(t4[13] == UI_BRIGHT);
+    tick(++now); board_idle(); tick(++now); CHECK(starts == 2 * RAIL_SAMPLES); CHECK(t4[13] == UI_BRIGHT);
     w.rail = 2.5; board_test();
     int on = 0; for (int i = 0; i < 9001; i++) { tick(++now); board_idle(); on += i > 8000 && t4[13] == UI_BRIGHT; }
     CHECK(on > 400 && on < 600);
@@ -360,6 +362,13 @@ static void test_selftest(void) {
     texts[0] = 0; lights(3); screen("a line that is much longer than the screen", "OK");
     tick(++now); board_idle(); tick(++now); board_idle();
     CHECK(!strcmp(texts, "a line that is much l/OK "));
+}
+
+/* The self-test ends at once, before main.c's side has shown anything of it. */
+static void test_short_selftest(void) {
+    board(); lights(15); tick(1); screen("OLD", "1"); board_idle(); texts[0] = 0;
+    board_test(); tick(2); lights(3); screen("NEW", "2"); tick(3); board_idle();
+    CHECK(!strcmp(texts, "NEW/2 "));
 }
 
 /* The screen is optional: without one, or with one that holds the bus, the lights and the notes are the same.
@@ -391,6 +400,7 @@ int main(void) {
     test_open();
     test_dead();
     test_selftest();
+    test_short_selftest();
     test_screen();
     printf("ui_hw: %d checks, %d failed\n", checks, failed);
     return failed != 0;

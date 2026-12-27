@@ -76,7 +76,7 @@ enum { PIN = 11, VREFINT = 17 };              /* channels of ADC1 (DS8626, table
 static void adc_start(void) {
     /* Longer sampling for VREFINT, 112 cycles of 8 MHz are 14 us, because it needs 10 us (DS8626,
        table 72). Short sampling for the pin, 15 cycles are 1.9 us, so that an open one has no time to drift
-       (rail.h). That is long enough for a wire, also with a resistor of 1 kOhm in it. */
+       (rail.h). That is long enough for a wire, also with a resistor of 4.7 kOhm in it. */
     REG_SET(ADC1(SMPR1), 5u << 21 | 1u << 3); /* SMP17 and SMP11 (RM0090, 13.13.4) */
     REG_SET(ADC1(CCR), 1u << 23);             /* VREFINT on; the ADC gets 16 MHz / 2 (RM0090, 13.13.16) */
     REG_SET(ADC1(CR2), 1);                    /* ADON */
@@ -97,7 +97,8 @@ static int convert(uint32_t channel) {
 /* In analog mode the pull-down is off (RM0090, 8.3.12). So: input mode, wait until the pull-down has emptied
    the pin, then analog mode and read at once. No interrupt may come between these two, an open pin would
    drift. That takes about 6 us.
-   Then back to input mode: in analog mode the pin doesn't survive 5 V (8.3.12), and wires get mixed up. */
+   Then back to input mode, because in analog mode the pin isn't 5 V tolerant (8.3.12). That makes a mixed-up
+   wire less dangerous, not harmless: we measure at every start. A resistor in the wire helps more. */
 static int convert_pin(void) {
     PAUSE(25);                                /* 50 kOhm and 100 pF are 5 us. More than that is reserve, and it spreads
                                                  the 16 readings over half a millisecond, so that a swing shows */
@@ -117,11 +118,10 @@ static int measure(uint32_t *mv) {
     enum { HALF = RAIL_SAMPLES / 2 };
     uint16_t pin[RAIL_SAMPLES], ref[RAIL_SAMPLES];
     *mv = 0;
-    for (int i = -HALF - 1; i < RAIL_SAMPLES + HALF; i++) {
-        int is_pin = i >= -1 && i < RAIL_SAMPLES, r = is_pin ? convert_pin() : convert(VREFINT);
+    for (int i = -HALF; i < RAIL_SAMPLES + HALF; i++) {
+        int is_pin = i >= 0 && i < RAIL_SAMPLES, r = is_pin ? convert_pin() : convert(VREFINT);
         if (r < 0) return 0;
-        if (!is_pin) ref[i < 0 ? i + HALF + 1 : i - HALF] = (uint16_t)r;
-        else if (i >= 0) pin[i] = (uint16_t)r;      /* -1 is thrown away: the ADC still holds the charge of VREFINT */
+        *(is_pin ? &pin[i] : &ref[i < 0 ? i + HALF : i - HALF]) = (uint16_t)r;
     }
     uint32_t p = rail_sum(pin), v = rail_sum(ref);
     /* ST's calibration value is the upper half of this word: 0x1FFF7A2A (DS8626, table 73). We read
@@ -138,7 +138,7 @@ static int measure(uint32_t *mv) {
    up to three times. A clean but wrong voltage gets no second chance: it is the truth.
 
    How long? By counting the machine code at 16 MHz: one reading of the pin takes 570 to 920 cycles, most of them
-   for the pull-down, and one of VREFINT 290 to 320. With 17 and 16 of them, the arithmetic and the SysTick
+   for the pull-down, and one of VREFINT 290 to 320. With 16 of each, the arithmetic and the SysTick
    interrupt, that is 0.9 to 1.4 ms. Without a steady voltage it's three times as much, about 4 ms. If the ADC
    never answers, less than 0.1 ms. */
 static uint32_t last_mv;
@@ -217,5 +217,5 @@ void lights(uint32_t mask) { ui_lights(mask); }
 void tone(uint32_t hz) { ui_tone(hz); }
 int button(void) { return ui_button(); }
 int button_held(void) { return ui_held(); }
-void board_test(void) { shown = 0; ui_test(); }
+void board_test(void) { shown = -1; ui_test(); }   /* -1: show whatever comes next */
 void board_idle(void) { show_test(); oled_step(); }

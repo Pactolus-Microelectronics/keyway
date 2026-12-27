@@ -29,6 +29,8 @@
      because of noise. Such a supply needs a repair, not a better measurement.
    - A slow swing of less than RAIL_SPREAD in one millisecond isn't noticed. Whoever asks once
      knows only this millisecond.
+   - A resistor of 4.7 kOhm in the wire to the pin protects the pin a little, and the leak of
+     1 uA makes 5 mV more error of it.
    - Not in these 26 mV, because the datasheet has no number for it: VREFINT may
      change a little with the supply.
 
@@ -38,9 +40,11 @@
    the resistor of 30 to 50 kOhm takes less than 0.1 mA. An open pin stays low. How low?
    Up to 1 uA leaks into it (DS8626 Rev 12, table 48) for 3.6 us at most, that is 3.6 pC. And
    the capacitor inside the ADC (4 pF, table 67) still holds the reading before.
-   With the 5 pF of the pin (table 48) this ends at (3.6 pC + 4 pF * V) / 9 pF = V, so
-   0.72 V. A wire that hangs on the pin adds capacitance and makes it less. RAIL_OPEN is 0.85 V
-   or more, so only 0.13 V lie between them. Try it on the real board before you trust it.
+   The 5 pF of the pin (table 48) start at 0.05 V, because the leak also runs through the
+   resistor. This ends at (5 pF * 0.05 V + 3.6 pC + 4 pF * V) / 9 pF = V, so 0.77 V. A wire that
+   hangs on the pin adds capacitance and makes it less. RAIL_OPEN is 0.85 V or more. Only 0.08 V
+   lie between them, but they only decide between 0 and "a wrong voltage". Up to 1,710 mV it's
+   0.9 V more.
    One case stays: a bad contact of 100 kOhm or more to a higher voltage can look like 1,800 mV. */
 #ifndef RAIL_H
 #define RAIL_H
