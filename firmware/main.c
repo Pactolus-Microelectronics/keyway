@@ -2,15 +2,19 @@
    One text line comes in over USART2, one JSON line goes out. Lines that start
    with ~ show the work: every F-RAM access, checksum, light and tone. */
 #include "board.h"
+#include "rail.h"
 #include "keyway.h"
 #include "cards.h"
 
 #define SLOT(n) ((uint32_t)(n) * 1024u)
 enum { MADE = 7, STICK = 8, LOG = 9 };
+_Static_assert(CARDS < MADE, "the cards would reach the place of the new card");
 
 static uint8_t card[1024], text[2048], from[320];
 static char file[2048]; /* the Open Fast Profile file, line by line */
 static uint32_t repairs, file_len;
+static uint32_t plugged = 1;   /* the place that was copied to the stick last */
+static int news = 1;           /* the screen needs a new picture */
 
 /* ---- output ---- */
 static void put(const char *s) { while (*s) uart_put(*s++); }
@@ -52,6 +56,7 @@ static void check(void) {
         lights(ok & ((2u << i) - 1)); tone(ok >> i & 1 ? note[i] : 110);
         put("~light "); num((uint32_t)i); put(ok >> i & 1 ? " 1\n~tone " : " 0\n~tone "); num(ok >> i & 1 ? note[i] : 110); put("\n");
     }
+    news = 1;
     put("{\"r\":\"check\",\"ok\":"); num(ok); put(",\"calc\":[");
     for (int i = 0; i < 4; i++) { put(i ? ",\"" : "\""); hex(k[2 * i], 4); uart_put('"'); }
     put("],\"kept\":[");
@@ -66,6 +71,7 @@ static void heal(void) {
         save(SLOT(STICK) + 640, card + 640, 320);
         save(SLOT(LOG) + repairs % 256 * 4, line, 4);
         repairs++;
+        news = 1;
     }
     put("{\"r\":\"heal\",\"broken\":"); num(r & 15); put(",\"healed\":"); num(r >> 4 & 15);
     put(",\"left\":"); num(r >> 8 & 15); put(",\"names\":"); num(r >> 12 & 1); put(",\"repairs\":"); num(repairs); put("}\n");
@@ -91,6 +97,7 @@ static void build(int fresh) {
     if (!err) {
         if (fresh) save(SLOT(MADE), card, 1024);
         save(SLOT(STICK), card, 1024);
+        news = 1;
     }
     put(fresh ? "{\"r\":\"make\",\"err\":" : "{\"r\":\"write\",\"err\":"); num(err & 255); put(",\"line\":"); num(err >> 8);
     put(",\"from\":\"");
@@ -133,6 +140,8 @@ static void run(const char *p) {
         uint32_t s = number(&p, 10) & 15;
         load(SLOT(s), card, 1024);
         save(SLOT(STICK), card, 1024);
+        plugged = s;
+        news = 1;
         put("{\"r\":\"plug\",\"s\":"); num(s); put("}\n");
     } else if (word(&p, "read")) {
         load(SLOT(STICK), card, 1024);
@@ -155,17 +164,107 @@ static void run(const char *p) {
         put("{\"r\":\"poke\",\"a\":"); num(a); put(",\"was\":\""); hex(was, 2); put("\",\"now\":\""); hex(v, 2); put("\"}\n");
     } else put("{\"r\":\"err\",\"m\":\"unknown command\"}\n");
 }
+
+/* ---- the blue button ---- */
+/* Runs a command as if the laptop had sent it. The line ~press tells the laptop that everything up
+   to the next JSON line belongs to the button, and isn't the answer to its own command. */
+static void press(const char *command) { put("~press "); put(command); put("\n"); run(command); }
+/* Damage that heal can repair: the CAS latency in XMP, or the one in EXPO. Some cards hold only one
+   of the two formats, and a block without a twin can't be healed. So we try it on a copy first. */
+static void press_break(void) {
+    static char command[2][12] = { "poke 717 00", "poke 848 00" };
+    static const uint16_t at[2] = { 717, 848 };
+    int i = 0;
+    for (; i < 2; i++) {
+        fram_read(SLOT(STICK), card, 1024);
+        uint8_t v = card[at[i]] = (uint8_t)~card[at[i]];
+        command[i][9] = "0123456789ABCDEF"[v >> 4];
+        command[i][10] = "0123456789ABCDEF"[v & 15];
+        if (!(kw_heal(card) >> 8 & 15)) break;
+    }
+    press(command[i % 2]);                    /* neither can be healed: the first one, and a short press brings the next card */
+}
+/* Short: the next card. Long: break this one, or heal it if it is broken. Then the lights show how it is. */
+static void pressed(int is_long) {
+    static char command[] = "plug 0";
+    uint16_t k[8];
+    if (!is_long) { command[5] = (char)('1' + (plugged < CARDS ? plugged : 0)); press(command); }
+    else {
+        fram_read(SLOT(STICK), card, 1024);
+        if (kw_check(card, k) == 15) press_break(); else press("heal");
+    }
+    press("check");
+}
+
+/* ---- the small screen ---- */
+/* A small line and a large one. Up to four large letters can be read from three metres. */
+static char small[11], large[11];
+static void copy(char *to, const char *what) { int i = 0; for (; i < 10 && what[i]; i++) to[i] = what[i]; to[i] = 0; }
+static int starts(const uint8_t *p, const char *with) { while (*with) if (*p++ != (uint8_t)*with++) return 0; return 1; }
+static void show(void) {
+    static const char *const block[4] = { "XMP", "P1", "P2", "EXPO" };
+    static const char speed[] = "\nspeed = ";
+    uint16_t k[8];
+    uint32_t mv = rail_mv();
+    fram_read(SLOT(STICK), card, 1024);
+    uint32_t ok = kw_check(card, k), i = 0;
+    if (mv && (mv < RAIL_MIN || mv > RAIL_MAX)) {
+        char digits[11];
+        i = 10; digits[10] = 0;
+        do digits[--i] = (char)('0' + mv % 10); while (mv /= 10);
+        copy(small, "SUPPLY mV");
+        copy(large, digits + i);
+    } else if (ok != 15) {
+        while (ok >> i & 1) i++;
+        copy(small, "BROKEN");
+        copy(large, block[i]);
+    } else {
+        /* The speed of the first profile, from the file that this card becomes. */
+        uint32_t n = (uint32_t)kw_file(card, text, sizeof text), d = 0;
+        while (i + sizeof speed <= n && !starts(text + i, speed)) i++;
+        copy(large, "OK");
+        for (i += sizeof speed - 1; i < n && d < 5 && text[i] >= '0' && text[i] <= '9'; i++) { large[d++] = (char)text[i]; large[d] = 0; }
+        for (i = 0; i < 10; i++) small[i] = (char)card[521 + i];
+        small[10] = 0;
+    }
+    screen(small, large);
+}
+
+/* ---- the start ---- */
+/* The F-RAM keeps the cards without power, so they are written only once. The mark in place 0 says
+   that they are all there. It is erased first and written last: a cable that is pulled in between
+   leaves no mark, and the next start begins again. The button, held at power-up, asks for that too. */
+static void start(void) {
+    static const uint8_t mark[8] = { 'K', 'E', 'Y', 'W', 'A', 'Y', '1', CARDS }, nothing[1024];
+    uint8_t m[8];
+    int there = 1;
+    fram_read(0, m, 8);
+    for (int i = 0; i < 8; i++) there &= m[i] == mark[i];
+    if (!there || button_held()) {
+        fram_write(0, nothing, 1024);
+        for (uint32_t s = 1; s <= LOG; s++) fram_write(SLOT(s), s <= CARDS ? cards[s - 1] : s == STICK ? cards[0] : nothing, 1024);
+        fram_write(0, mark, 8);
+    }
+    fram_read(SLOT(LOG), card, 1024);
+    while (repairs < 256 && card[repairs * 4 + 3] == 1) repairs++;
+}
 int main(void) {
     static char line[480];
+    int again = 0;
     board_init();
     uart_init();
-    for (uint32_t i = 0; i < CARDS; i++) fram_write(SLOT(i + 1), cards[i], 1024);
-    fram_write(SLOT(STICK), cards[0], 1024);
+    start();
     put("{\"r\":\"boot\"}\n");
-    for (;;) if (!uart_line(line, sizeof line)) board_idle(); else {
-        uint32_t before = uart_interrupts;
-        run(line);
-        put("~irq "); num(before); put("\n");
-        uart_interrupts -= before;
+    for (;;) {
+        int how;
+        if (news) { news = 0; show(); }
+        if (!again && millis() >= 1000) { again = 1; screen(small, large); }   /* a screen may wake up later than we do */
+        if (uart_line(line, sizeof line)) {
+            uint32_t before = uart_interrupts;
+            run(line);
+            put("~irq "); num(before); put("\n");
+            uart_interrupts -= before;
+        } else if ((how = button())) pressed(how == 2);
+        else board_idle();
     }
 }

@@ -19,7 +19,7 @@ for r in range(60):
     cmds+=['file']
     if r%4==0: cmds+=src(BOX)+['write','file','check','dump 8']
     if r%5==0: cmds+=src(BOX.replace('speed = 6000',f'speed = {R.choice([5600,6000,8000,600])}',1).replace('cl = 38',f'cl = {R.choice([36,38,37,40])}',1).replace('1250',str(R.choice([1250,1230,1400])),1).replace('TG-6000',f'HOCAM {r}',1))+['make','dump 7','dump 8','map','file']
-cmds+=['poke 5 00','nonsense','src','make','write','src hello','write']+['src '+'x'*400]*7+['write','src']
+cmds+=['poke 5 00','nonsense','src','make','write','src hello','write']+['src '+'x'*400]*7+['write','src','dump 0','dump 9']
 out=[]
 t=time.time()
 for c in cmds:
