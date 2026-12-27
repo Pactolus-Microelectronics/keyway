@@ -72,6 +72,7 @@ class World:
             self.board.node.kill()
         self.ports = dict(x.split("=") for x in text.split())
         self.board, self.open, self.opened = None, {}, []
+        self.held_back = 0  # how often a read kept bytes that were there already until its time was over
 
     def pull(self, name):
         self.ports.pop(name, None)
@@ -114,6 +115,7 @@ class Serial:
                 self.check()
                 self.news.wait(0.02)
             self.check()
+            world.held_back += 0 < len(self.waiting) < size
             data, self.waiting = self.waiting[:size], self.waiting[size:]
         return data
 

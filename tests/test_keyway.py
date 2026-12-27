@@ -135,7 +135,7 @@ class Finding(Bench):
 
     def test_without_pyserial(self):
         env = {**os.environ, "PYTHONPATH": str(FAKE), "KW_FAKE": "missing"}
-        r = subprocess.run([sys.executable, str(ROOT / "keyway.py"), "start", "--port", "COM5"], env=env, capture_output=True, text=True, timeout=20)
+        r = subprocess.run([sys.executable, str(ROOT / "keyway.py"), "start", "--port", "COM5", "--http", str(free_port())], env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual((r.returncode, r.stdout), (1, ""))
         self.assertRegex(r.stderr, r'^The real board needs pyserial. Please run this once: ".*python.*" -m pip install pyserial\n$')
 
@@ -156,12 +156,12 @@ class Faults(Bench):
         self.assertIs(self.world.board, board)
         self.healthy()
 
-    def test_answers_are_fast(self):
+    def test_no_answer_waits_for_the_timeout_of_a_read(self):
+        """On Windows, a read of 4,096 bytes holds an answer of 30 bytes back until its time is over."""
         self.begin()
-        start = time.monotonic()
-        for i in range(100):
+        for i in range(20):
             self.ask("src")
-        self.assertLess(time.monotonic() - start, 5)  # a read that waits for its whole time needs 10 s
+        self.assertEqual(self.world.held_back, 0)
 
     def test_cable_pulled_in_the_middle_of_a_line(self):
         board = self.begin()

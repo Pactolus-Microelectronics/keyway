@@ -1,4 +1,1 @@
-@echo off
-cd /d "%~dp0"
-py keyway.py break --slow %*
-pause
+@call "%~dp0keyway.bat" break --slow %*
