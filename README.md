@@ -42,7 +42,7 @@ If a cable comes out, the page says so. Plug it in again, and Keyway goes on by 
 | `keyway.py` | Connects the board, the page and the terminal |
 | `make_cards.py` | Puts the cards into the firmware and the page |
 | `keyway.bat` | Finds Python for the other `.bat` files |
-| `tests/` | `compare.py`: does the chip answer exactly like the page? `hil.py`: does the real board work? `test_*.py`: do `hil.py`, `keyway.py` and the `.bat` files notice planted faults? |
+| `tests/` | `compare.py`: does the chip answer exactly like the page? `hil.py`: does the real board work? `test_*`: do `hil.py`, `keyway.py`, the `.bat` files and the page notice planted faults? |
 
 ## Build the firmware
 
@@ -97,11 +97,13 @@ to write them again.
 
 - `core/`: 8 tests on x86-64 Linux with rustc 1.97.1. Every possible change of a single byte in
   the 320 bytes is noticed in the right block, and 20,000 randomly damaged cards never cause a crash.
-- Firmware: 1,362 commands on QEMU's Cortex-M4 gave the same 6,067 lines as the browser version,
-  apart from the processor's own ID. Repeated on Windows 11.
-- `keyway.py`, `hil.py` and the `.bat` files: 92 tests on Windows 11 with a fake serial port that is busy,
+- Firmware: 1,362 commands on QEMU's Cortex-M4 gave the same 6,034 lines as the browser version, apart from the
+  processor's own ID. With five more cards, which we may not publish, it is 6,067 lines. Repeated on Windows 11.
+- `keyway.py`, `hil.py` and the `.bat` files: 122 tests on Windows 11 with a fake serial port that is busy,
   silent, noisy, pulled out in the middle of a line, or restarts. The `.bat` files ran in `cmd`, also from
   folders with a space, `ş`, `%`, `^` and `&` in the name.
+- The page: 19 tests in Microsoft Edge without a window (`node tests/test_page.js`, Node.js 22 or newer), on the same
+  fake serial port: after a restart or a pulled cable, does it show the card that the board holds now?
 - **Not tested:** the real STM32F407, the F-RAM, the level shifter, any wire, and a real serial port.
   No PC has started with a card made here.
 - In the emulator the F-RAM is ordinary memory, and the lights and the piezo do nothing.
