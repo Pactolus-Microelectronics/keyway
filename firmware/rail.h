@@ -26,19 +26,33 @@
    - It can't protect by itself. The F-RAM has the voltage before we measure it, we
      can't switch it off, and we don't see short peaks. The multimeter comes first.
    - Not in these 26 mV, because the datasheet has no number for it: VREFINT may
-     change a little with the supply. */
+     change a little with the supply.
+
+   And without the wire? An open pin has no voltage of its own, so the ADC could show
+   anything, also 1,800 mV. That's why ui_hw.c pulls the pin to 0 V before each single
+   reading, and lets go of it only for the reading itself. A supply doesn't care:
+   the resistor of 30 to 50 kOhm takes less than 0.1 mA. An open pin stays low. How low?
+   Up to 1 uA leaks into it (DS8626 Rev 12, table 48) for 3 us at most, that is 3 pC. And
+   the capacitor inside the ADC (4 pF, table 67) still holds the reading before.
+   With the 5 pF of the pin (table 48) this ends at (3 pC + 4 pF * V) / 9 pF = V, so
+   0.6 V. A wire that hangs on the pin adds capacitance and makes it less. */
 #ifndef RAIL_H
 #define RAIL_H
 #include <stdint.h>
 
 enum {
     RAIL_MIN = 1710, RAIL_MAX = 1890,   /* mV. The F-RAM works between these */
-    RAIL_SAMPLES = 16                   /* readings that are added up, against noise */
+    RAIL_SAMPLES = 16,                  /* readings that are added up, against noise */
+    RAIL_OPEN = 1200,                   /* steps of the ADC, 0.88 V at 3 V. An open pin stays below */
+    RAIL_SPREAD = 150                   /* steps, 0.11 V at 3 V. A supply is steadier, a loose wire isn't */
 };
 
-/* One measurement is 2 x 16 readings of about 12 us, so less than 1 ms: main.c
-   may ask at any time.
-   pin, vrefint: the sum of RAIL_SAMPLES readings of 12 bits each. calibration:
+/* The sum of the readings of one pin. 0 if it can't be a supply: one of them is as low
+   as an open pin, or they are too far apart. So 0 means "no wire, or no voltage", and
+   nobody can tell these two apart from here. */
+uint32_t rail_sum(const uint16_t reading[RAIL_SAMPLES]);
+
+/* pin, vrefint: the sum of RAIL_SAMPLES readings of 12 bits each. calibration:
    the 16 bits at 0x1FFF7A2A. Returns mV, or 0 if it can't be true: no calibration,
    no answer from the ADC, or a VDDA that this board can't have. When the rail is
    above VDDA the result is VDDA, which is always more than RAIL_MAX. */
