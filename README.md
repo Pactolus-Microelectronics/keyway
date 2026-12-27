@@ -73,6 +73,10 @@ More than 1.89 V can destroy the F-RAM, so it has two locks. A person measures i
 the board sends the F-RAM no signal, and 16 KB of ordinary memory take its place. The locks can't switch off the
 F-RAM's own supply, so they can't protect it from a supply that is set too high. Only the person with the multimeter can.
 
+While a real board is connected, `keyway.py` asks it for this voltage about every four seconds, whenever nobody else talks to it.
+One reading above 1.89 V puts an order at the top of the page: switch the 1.8 V stick off. No later reading takes the order
+away, because a loose contact can make a high voltage look good. It goes when a person has measured again and presses the button.
+
 `board_real` returns the syllabus weeks whose hardware is real, and the page shows them as real. Week 7
 is one of them only while the board measures a voltage on pin PC1.
 
@@ -116,10 +120,10 @@ list of repairs.
 - The drivers for the F-RAM, lights, sound, button, voltage and screen (`firmware/*.c`): only on a laptop, with the
   C tests in `tests/`. They run against models of the registers and of the F-RAM, which we wrote from the datasheets.
   A model can have the same mistake as the driver, so only the real board can prove them.
-- `keyway.py`, `hil.py` and the `.bat` files: 141 tests on Windows 11 with a fake serial port that is busy,
+- `keyway.py`, `hil.py` and the `.bat` files: 159 tests on Windows 11 with a fake serial port that is busy,
   silent, noisy, pulled out in the middle of a line, or restarts. The `.bat` files ran in `cmd`, also from
   folders with a space, `ş`, `%`, `^` and `&` in the name.
-- The page: 35 tests in Microsoft Edge without a window (`node tests/test_page.js`, Node.js 22 or newer), on the same
+- The page: 42 tests in Microsoft Edge without a window (`node tests/test_page.js`, Node.js 22 or newer), on the same
   fake serial port: after a restart or a pulled cable, does it show the card that the board holds now? After every mix
   of damaged blocks, do its words fit the bytes?
 - **Not tested:** the real STM32F407, the F-RAM, the level shifter, any wire, and a real serial port.
