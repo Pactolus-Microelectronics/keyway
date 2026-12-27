@@ -271,13 +271,17 @@ class Hub:
         for q in list(self.pages):
             q.put(message)
 
+    def answered(self, line):
+        try:
+            self.answers.put(json.loads(line))
+            return True
+        except ValueError:
+            self.answers.put({"r": "err", "m": "The board sent a broken line: try that again.", "lost": None})
+            return False
+
     def heard(self, line):
-        if line.startswith("{"):
-            try:
-                self.answers.put(json.loads(line))
-            except ValueError:
-                return self.answers.put({"r": "err", "m": "the board sent a broken line, so try that again"})
-        self.tell({"line": line})
+        if line[:1] != "{" or self.answered(line):
+            self.tell({"line": line})
 
     def lost(self, why, count):
         print(f"{datetime.datetime.now():%H:%M:%S}  {why}", flush=True)
@@ -291,6 +295,8 @@ class Hub:
         self.tell(None)  # ends the stream to each page. The page opens a new one by itself, and shows the board again
 
     def ask(self, line, source):
+        """The answer to one command. An error with "lost" in it comes from here and not from the board: "lost" names
+        the counter of a pulled cable or a restart, and it is None if the answer was late or broken."""
         with self.lock:
             while not self.answers.empty():
                 self.answers.get()
@@ -306,7 +312,7 @@ class Hub:
                     answer = self.answers.get(timeout=max(0, until - time.monotonic()))
                 except queue.Empty:
                     self.board.drop(SILENT)
-                    return {"r": "err", "m": f"the board didn't answer within {self.board.PATIENCE} seconds"}
+                    return {"r": "err", "m": f"The board didn't answer within {self.board.PATIENCE} seconds.", "lost": None}
                 if answer.get("r") in (line.split(" ")[0], "err"):  # anything else is a late answer to an older command
                     return answer
 
@@ -405,7 +411,7 @@ def site(hub, port):
                 source = "page" if self.headers.get("Origin") else "script"
                 return self.give(200, json.dumps(hub.ask(line, source)).encode())
             if self.path == "/api/answer" and hub.board.kind == "practice":
-                hub.heard(body)
+                hub.answered(body)
                 return self.give(200, b"{}")
             return self.give(404, b"{}")
 

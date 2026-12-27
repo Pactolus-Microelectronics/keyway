@@ -227,7 +227,7 @@ class Faults(Bench):
     def test_the_board_falls_asleep_and_wakes_up(self):
         board = self.begin()
         board.plan = [(b'"ok"', "sleep")]
-        self.assertEqual(self.ask("check")["m"], "the board didn't answer within 3 seconds")
+        self.assertEqual(self.ask("check")["m"], "The board didn't answer within 3 seconds.")
         self.assertEqual(self.ask("check")["m"], keyway.SILENT)
         board.asleep = False
         soon(lambda: not self.hub.board.why, 5)
@@ -258,6 +258,24 @@ class Faults(Bench):
         self.hub.board.close()
         time.sleep(0.8)
         self.assertEqual((self.world.open, len(self.world.opened)), ({}, 1))
+
+
+class Practice(Bench):
+    def test_the_page_plays_the_board(self):
+        """The page gets the command, sends the answer back, and hears nothing twice."""
+        self.begin("")
+        self.assertIn("open http://localhost first", self.ask("check")["m"])
+        page, answer = Page(self.a.http), {}
+        t = threading.Thread(target=lambda: answer.update(self.ask("check")))
+        t.start()
+        soon(lambda: {"do": "check"} in page.heard)
+        c = http.client.HTTPConnection("127.0.0.1", self.a.http, timeout=5)
+        c.request("POST", "/api/answer", '{"r":"check","ok":15}')
+        c.getresponse().read()
+        c.close()
+        t.join()
+        self.assertEqual(answer, {"r": "check", "ok": 15})
+        self.assertEqual(page.heard, [{"cmd": "check", "from": "script"}, {"do": "check"}])
 
 
 class Web(Bench):
