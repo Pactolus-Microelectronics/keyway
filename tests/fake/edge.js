@@ -40,6 +40,9 @@ async function launch() {
         },
         /* A window of so many pixels. At 200 percent a screen of 1024 x 768 is only 512 x 384 of them, and scale is 2. */
         size: (width, height, scale = 1) => call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile: false }, sessionId),
+        reload: () => call('Page.reload', {}, sessionId),
+        /* What a browser does with a tab that nobody has looked at for minutes. */
+        freeze: on => call('Page.setWebLifecycleState', { state: on ? 'frozen' : 'active' }, sessionId),
         close: () => call('Target.closeTarget', { targetId })
       };
     },

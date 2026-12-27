@@ -114,6 +114,14 @@ class Show {
       if (${buttons}) for (const b of document.querySelectorAll('#tools button')) { const q = b.getBoundingClientRect(); if (q.top < r.bottom && q.bottom > r.top) out.push('it covers the button ' + b.textContent); }
       return [...new Set(out)].join('; '); })(document.getElementById('alarm'))`);
   }
+  /* Opens one tab more. The list has them all, the oldest one first. */
+  async tab() { await this.open(); (this.tabs ??= []).push(this.page); await sleep(20); return this.page; }
+  /* What a tab shows, only as far as a person can see it: "awake", or the words of the one that sleeps. */
+  look(page) { return page.eval(`(s => s && s.getBoundingClientRect().height > 100 ? s.innerText.replace(/\\s+/g, ' ').trim() : 'awake')(document.getElementById('sleep'))`); }
+  async asleep(...numbers) {
+    const now = async () => (await Promise.all(this.tabs.map(async (p, i) => await this.look(p) === 'awake' ? 0 : i + 1))).filter(Boolean).join();
+    await until(async () => await now() === numbers.join(), `only these tabs sleep: ${numbers}`);
+  }
   /* The big lines of the log that speak of memory, without the small line below them. */
   memory() { return this.page.eval(`[...document.querySelectorAll('#log li')].map(l => l.firstChild.textContent).filter(t => /^(Read|Wrote) /.test(t))`); }
   dark() { return this.page.eval(`[...document.querySelectorAll('#weeks .real')].map(l => +l.dataset.w)`); }
@@ -390,6 +398,42 @@ const tests = {
       assert(await s.confirm()); await until(async () => await s.order() === '', 'the end');
     }
     assert.deepStrictEqual(wrong, []); return s;
+  },
+  async 'seven tabs: the newest four work, and the others sleep'(b) {
+    const s = await Show.start(b); s.tabs = [s.page]; for (let i = 2; i <= 7; i++) await s.tab(); await s.asleep(1, 2, 3); const before = (await s.commands()).length;
+    for (const p of s.tabs.slice(0, 3)) {
+      assert.match(await s.look(p), /^This tab sleeps .*only four tabs.* Go to the newest .*nothing from the board.*no warning.* load it again .*F5/);
+      assert.strictEqual(await p.eval(`[...document.querySelectorAll('button, input, select, textarea, [tabindex]')].filter(e => e.getClientRects().length).length`), 0, 'nothing to press');
+      assert.match(await p.eval('document.title'), /^Asleep/);
+      await p.eval(`for (const b of document.querySelectorAll('button')) { b.disabled = false; b.click(); } for (const key of '123456') document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); 0`); // also not in another way
+    }
+    await sleep(600); assert.strictEqual((await s.commands()).length, before, 'nothing came from them');
+    for (const p of s.tabs.slice(0, 3)) { assert.strictEqual(await p.eval(`performance.getEntriesByType('resource').filter(e => e.name.includes('/api/events')).length`), 1, 'its stream is closed for good'); assert.doesNotMatch(await p.eval(`document.body.textContent`), /went wrong|places are in use/); }
+    for (const p of s.tabs.slice(3)) { s.page = p; await s.click('Connect'); assert.match(await s.words(), /places are in use/); await s.act(3); await s.press('Check the card'); await s.idle(); assert.match(await s.words(), /All four keys fit/); }
+    await s.tabs[6].close(); await s.tabs[5].close(); s.tabs.length = 5; await sleep(3000); await s.asleep(1, 2, 3); // nobody wakes up by himself
+    await s.hand('hang up'); await sleep(1500); await s.asleep(1, 2, 3); await s.keyway(BARE, '0 0'); await sleep(1500); await s.asleep(1, 2, 3);
+    await s.tabs[0].reload(); await s.asleep(2, 3); s.page = s.tabs[0]; await until(async () => await s.text('#tools button') === 'Connect', 'the page'); await s.idle(); await s.click('Connect'); assert.match(await s.words(), /places are in use/);
+    return s;
+  },
+  async 'seven tabs during the order: one that sleeps shows no alarm, and it can’t end one'(b) {
+    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 1800' }); s.tabs = [s.page]; await until(async () => /^Switch/.test(await s.order()), 'the order'); await s.hand('mv 1800 1800'); await s.post('hello');
+    for (let i = 2; i <= 7; i++) { await s.tab(); await until(async () => /was too high/.test(await s.order()), 'the band in tab ' + i); } await s.asleep(1, 2, 3);
+    for (const p of s.tabs.slice(0, 3)) { s.page = p; assert.strictEqual(await s.order(), ''); assert.match(await s.look(p), /no warning/); await s.confirm(); await p.eval(`for (const b of document.querySelectorAll('button')) b.click(); 0`); }
+    await sleep(500); for (const p of s.tabs.slice(3)) { s.page = p; assert.match(await s.order(), /was too high/); }
+    await s.hand('mv 2600 1800'); await s.post('hello'); for (const p of s.tabs.slice(3)) { s.page = p; await until(async () => /^Switch/.test(await s.order()), 'the order'); } s.page = s.tabs[0]; assert.strictEqual(await s.order(), '');
+    await s.hand('mv 1800 1800'); await s.post('hello'); s.page = s.tabs[3]; await until(() => s.confirm(), 'a person presses the button'); for (const p of s.tabs.slice(3)) { s.page = p; await until(async () => await s.order() === '', 'the end, in all tabs that are awake'); }
+    return s;
+  },
+  async 'a tab that the browser has frozen'(b) {
+    const s = await Show.start(b); s.tabs = [s.page]; await s.click('Connect'); await s.page.freeze(true);
+    for (let i = 2; i <= 7; i++) await s.tab(); await s.click('Connect'); assert.match(await s.words(), /places are in use/);
+    await s.tabs[0].freeze(false); await s.asleep(1, 2, 3); return s;
+  },
+  async 'a tab that is loaded again puts nobody to sleep'(b) {
+    const s = await Show.start(b); s.tabs = [s.page]; for (let i = 2; i <= 4; i++) await s.tab();
+    for (let round = 0; round < 3; round++) for (const p of s.tabs) { await p.reload(); await sleep(round * 150); }
+    await sleep(1500); await s.asleep(); for (const p of s.tabs) { s.page = p; await until(async () => await s.text('#tools button') === 'Connect', 'the page'); await s.idle(); await s.click('Connect'); assert.match(await s.words(), /places are in use/); }
+    for (let i = 0; i < 3; i++) { await s.tabs.pop().close(); await s.tab(); } await sleep(500); await s.asleep(); return s; // nor one that is closed
   },
   async 'a voltage that is too low says nothing'(b) {
     const s = await Show.start(b, { real: '5,7,8,11,12', mv: '1000 1800' }); await s.click('Connect');

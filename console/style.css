@@ -15,6 +15,11 @@ button{cursor:pointer}
 :focus-visible{outline:3px solid var(--c3);outline-offset:2px}
 
 header{display:flex;flex-wrap:wrap;gap:8px 26px;align-items:center;padding:10px 24px;border-bottom:1px solid var(--line)}
+#sleep{display:none;max-width:60ch;margin:auto;padding:24px;font-size:20px}
+#sleep h2{font-size:40px}
+#sleep p{margin-top:14px}
+body.asleep>:not(#sleep){display:none}
+body.asleep>#sleep{display:block}
 /* It stays in sight when a person scrolls, and the keyboard never puts anything behind it. */
 #alarm{position:sticky;top:0;z-index:9;background:#b3150c;color:#fff;padding:12px 24px;font-size:20px}
 html:has(#alarm button,#alarm b){scroll-padding-top:200px}

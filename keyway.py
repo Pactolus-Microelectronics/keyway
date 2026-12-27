@@ -32,6 +32,7 @@ import os
 import pathlib
 import queue
 import random
+import select
 import shutil
 import socket
 import subprocess
@@ -331,6 +332,26 @@ class Wire:
             return self.hub.back(self.name, self.count)
 
 
+class Stream(queue.Queue):
+    """What one listener still has to hear. None ends the stream. tab: the number of the page, or "" for a program that only listens.
+    The number begins with the time when the page was opened, so the smallest one is the oldest page."""
+
+    def __init__(self, tab, link):
+        super().__init__()
+        self.tab, self.link = tab, link
+
+    def sleep(self):
+        self.put({"sleep": True})
+        self.put(None)  # we end it too, because the browser can have frozen that page
+
+    def closed(self):
+        """Has the browser closed it? A page that was closed or loaded again doesn't count, and a write would fail only seconds later."""
+        try:
+            return bool(select.select([self.link], [], [], 0)[0]) and not self.link.recv(1, socket.MSG_PEEK)
+        except (OSError, ValueError):
+            return True
+
+
 class Supply:
     """What we know about the 1.8 V of the F-RAM. Above 1,890 mV it can break. The multimeter is the real protection, not this:
     a loose contact can make a real 2,600 mV look like 1,409. So one high reading sets the alarm, and no reading ends it. Only a
@@ -386,6 +407,8 @@ class Hub:
     EVERY = 4  # seconds between two questions for the voltage
     QUIET = 1  # so long nobody has said anything
     ACT = 20  # so long an act of a page can be silent. Then the page is gone
+    TABS = 4  # A browser opens six connections to one address, for all its tabs together, and each page holds one for ever: its stream.
+    # With six pages, no button worked any more in any of them, and a click could be sent much later.
 
     def __init__(self, port):
         self.port, self.pages, self.answers, self.lock, self.board = port, [], queue.Queue(), threading.Lock(), None
@@ -397,6 +420,7 @@ class Hub:
         self.supply = Supply(self)
         self.mine = None  # the ends of the answers to our own question, while we wait for them
         self.command = ""  # the one that somebody waits for
+        self.asleep = set()  # the pages that must be quiet, because newer ones are open. They wake up only when somebody loads them again
         self.acts = {}  # the pages that are in the middle of an act, and when each one has sent its last command
         self.talked = self.asked = time.monotonic()
         threading.Thread(target=self.watch_supply, daemon=True).start()
@@ -412,6 +436,20 @@ class Hub:
             with contextlib.suppress(OSError, ValueError):  # the window is gone
                 print(text, flush=True)
             self.window.task_done()
+
+    def enter(self, stream):
+        """A page opens its stream. If it is one too many, the oldest page goes to sleep. That can be this one, if it was cut off for a while."""
+        with self.supply.changing:  # or a change could come in between, and the page would hear the older state last
+            if f"page {stream.tab}" in self.asleep:  # it was frozen, and it hasn't heard that
+                return stream.sleep()
+            self.pages.append(stream)
+            stream.put(self.supply.message())
+            for tab in sorted({p.tab for p in self.pages if p.tab and not p.closed()})[:-self.TABS]:
+                self.asleep.add(f"page {tab}")
+                self.acts.pop(f"page {tab}", None)
+                for p in [p for p in self.pages if p.tab == tab]:
+                    self.pages.remove(p)
+                    p.sleep()
 
     def tell(self, message):
         for q in list(self.pages):
@@ -526,6 +564,8 @@ class Hub:
         if source != "script":
             self.acts[source] = time.monotonic()
         with self.lock:
+            if source in self.asleep:  # a click must not come true later, when nobody expects it any more
+                return {"r": "err", "m": "This page sleeps, because newer ones are open.", "lost": None}
             try:
                 for line in lines:
                     self.command = line.split(" ")[0]
@@ -564,6 +604,9 @@ class Hub:
 # The browser runs only the scripts in console/, whatever text the board or a file puts into the page.
 POLICY = ("default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
           "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+STUCK = 5  # seconds. A browser can freeze a page that nobody looks at, and it reads nothing more. Then its stream ends, so the other pages have that connection
 
 
 class Server(ThreadingHTTPServer):
@@ -618,10 +661,9 @@ def site(hub, port):
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Connection", "close")
                 self.end_headers()
-                q = queue.Queue()
-                with hub.supply.changing:  # or a change could come between the two, and the page would hear the older state last
-                    hub.pages.append(q)
-                    q.put(hub.supply.message())
+                self.connection.settimeout(STUCK)
+                q = Stream(self.path.partition("?page=")[2][:20], self.connection)
+                hub.enter(q)
                 if hub.board.why:
                     q.put({"lost": True, "why": hub.board.why})
                 try:
@@ -639,7 +681,8 @@ def site(hub, port):
                 except OSError:
                     pass
                 finally:
-                    hub.pages.remove(q)
+                    with contextlib.suppress(ValueError):  # a page that sleeps isn't there any more
+                        hub.pages.remove(q)
                     self.close_connection = True
                 return None
             name = "index.html" if path == "/" else path[1:]
@@ -667,7 +710,7 @@ def site(hub, port):
                 hub.acts.pop(page, None)
                 return self.give(200, b"{}")
             if self.path == "/api/measured":
-                return self.give(200, b'{"r":"measured"}' if hub.supply.measured() else b'{"r":"err"}')
+                return self.give(200, b'{"r":"measured"}' if page not in hub.asleep and hub.supply.measured() else b'{"r":"err"}')
             if self.path == "/api/high":
                 if not (body.isascii() and body.isdigit() and Supply.HIGH < int(body) < 10_000):
                     return self.give(400, b"{}")

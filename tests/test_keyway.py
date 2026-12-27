@@ -849,6 +849,105 @@ class Minutes(Rehearsing):
         self.counted(text)
 
 
+class Tabs(Bench):
+    """A browser opens six connections to one address, for all its tabs together, and each tab holds one for ever. So at most four are awake."""
+
+    def setUp(self):
+        super().setUp()
+        self.board = self.begin()
+        self.streams = []
+
+    def tab(self, name):
+        """Opens the stream of a tab. Its number begins with the time when it was opened, so "a" is older than "b"."""
+        c = http.client.HTTPConnection("127.0.0.1", self.a.http, timeout=LONG)
+        c.request("GET", "/api/events" + (name and "?page=" + name))
+        stream = c.getresponse()
+        self.streams.append((c, stream))
+        self.assertTrue(self.next(stream)["supply"])
+        return stream
+
+    def next(self, stream):
+        """The next message, or None at the end of the stream."""
+        for line in stream:
+            if line.startswith(b"data: "):
+                return json.loads(line[6:])
+
+    def close(self, stream):
+        """As a browser does when a tab is closed or loaded again."""
+        stream.close()
+        next(c for c, s in self.streams if s is stream).close()
+
+    def awake(self):
+        return sorted(p.tab for p in self.hub.pages)
+
+    def press(self, tab, path="/api/cmd", body="check"):
+        return json.loads(self.request("POST", path, body, Origin=f"http://localhost:{self.a.http}", X_Page=tab)[2])
+
+    def test_with_the_fifth_the_oldest_one_sleeps(self):
+        streams = {x: self.tab(x) for x in "cabd"}  # not in the order of their age, as after a restart of keyway.py
+        self.assertEqual(self.awake(), ["a", "b", "c", "d"])
+        streams["e"] = self.tab("e")
+        self.assertEqual(self.awake(), ["b", "c", "d", "e"])
+        self.assertEqual([self.next(streams["a"]), self.next(streams["a"])], [{"sleep": True}, None])
+        self.tab("")  # a program that listens isn't a tab
+        self.assertEqual(self.awake(), ["", "b", "c", "d", "e"])
+        self.tab("f")
+        self.assertEqual([self.next(streams["b"]), self.next(streams["b"])], [{"sleep": True}, None])
+        self.assertEqual(self.ask("check")["ok"], 15)
+        self.assertEqual([self.next(streams["e"]) for _ in range(2)][0], {"cmd": "check", "from": "script"})
+
+    def test_a_tab_that_sleeps_can_do_nothing(self):
+        streams = {x: self.tab(x) for x in "abcde"}
+        before = self.board.others()
+        self.assertIn("lost", self.press("a", body="poke 900 11"))
+        self.assertEqual(self.board.others(), before)
+        self.hub.supply.reading({"r": "hello", "mv": 2600})
+        self.hub.supply.reading({"r": "hello", "mv": 1800})
+        self.assertNotEqual(self.press("a", "/api/measured", "").get("r"), "measured")
+        self.assertEqual(self.hub.supply.high, 2600)
+        self.assertEqual(self.press("b", "/api/measured", "")["r"], "measured")
+        self.assertEqual(self.press("b")["ok"], 15)
+        self.close(streams["b"])
+        c = http.client.HTTPConnection("127.0.0.1", self.a.http, timeout=LONG)  # only three are awake now. But "a" doesn't come back by itself
+        c.request("GET", "/api/events?page=a")
+        stream = c.getresponse()
+        self.assertEqual([self.next(stream), self.next(stream)], [{"sleep": True}, None])
+
+    def test_a_click_that_still_waits_when_the_tab_falls_asleep(self):
+        for x in "abcd":
+            self.tab(x)
+        before, answers = self.board.others(), []
+        with self.hub.lock:  # somebody else's command is running
+            clicks = threading.Thread(target=lambda: answers.append(self.press("a", body="poke 900 11")))
+            clicks.start()
+            soon(lambda: "page a" in self.hub.acts, LONG)
+            self.tab("e")
+            self.assertNotIn("page a", self.hub.acts)  # the question for the voltage doesn't wait for it
+        clicks.join()
+        self.assertIn("lost", answers[0])
+        self.assertEqual(self.board.others(), before)
+
+    def test_a_tab_that_was_closed_or_loaded_again_does_not_count(self):
+        streams = {x: self.tab(x) for x in "abcd"}
+        for old, new in ("d", "e"), ("b", "f"), ("f", "g"), ("g", "h"):
+            self.close(streams[old])
+            streams[new] = self.tab(new)
+        self.assertEqual(self.hub.asleep, set())
+        soon(lambda: self.awake() == ["a", "c", "e", "h"], LONG)
+
+    def test_a_tab_that_does_not_read_loses_its_stream(self):
+        """A browser freezes a tab that nobody looks at. Its connection must become free, or the other tabs have one less."""
+        self.tab("a")
+        with mock.patch.object(keyway, "STUCK", 1):
+            stuck = socket.create_connection(("127.0.0.1", self.a.http))
+            self.addCleanup(stuck.close)
+            stuck.sendall(b"GET /api/events?page=b HTTP/1.1\r\nHost: localhost:%d\r\n\r\n" % self.a.http)
+            soon(lambda: self.awake() == ["a", "b"], LONG)
+            for _ in range(200):
+                self.hub.tell({"line": "x" * 100_000})
+            soon(lambda: self.awake() == ["a"], LONG)
+
+
 class Supplied(Bench):
     """The F-RAM needs 1,710 to 1,890 mV. A loose contact can make a real 2,600 mV look like 1,409, so a low number proves nothing."""
 
@@ -1234,4 +1333,4 @@ class Web(Bench):
 
 
 if __name__ == "__main__":
-    main(__file__, Noise, Question, Rehearsal, Voltage, Minutes, Faults, Driver, Finding, Web, Together, Button, Emulated, Sentences, Practice)
+    main(__file__, Noise, Question, Rehearsal, Voltage, Tabs, Minutes, Faults, Driver, Finding, Web, Together, Button, Emulated, Sentences, Practice)

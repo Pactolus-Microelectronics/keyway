@@ -19,25 +19,34 @@ const FIELDS = [['Voltage', 1, 0, 1], ['Voltage 2', 2, 1, 1], ['Pump voltage', 0
 let card = new Uint8Array(1024), ref = card.slice(), origin = null, slots = {}, thumbs = {}, state = [0, 0, 0, 0], act = 'connect', connected = false, stick = 1;
 
 /* ------------------------------------------------ the board */
-const ME = Math.random().toString(36).slice(2, 12); // two pages can be open, and each one must know its own commands
+// Two pages can be open, and each one must know its own commands. The time stands in front, so the smallest number is the oldest page.
+const ME = Date.now().toString(36) + Math.random().toString(36).slice(2, 12), off = new AbortController(); // off: this page sleeps
+const net = (path, options) => fetch(path, { ...options, signal: off.signal });
+/* A browser opens only six connections to one address, for all its tabs together. So keyway.py lets four pages be awake, and with a fifth one
+   the oldest one sleeps. It must not show an old state as if it were live, and a click that still waits must never be sent later. */
+function sleep(es) {
+  es.close(); off.abort(); clearTimeout(later); band = null; $('alarm').replaceChildren();
+  document.body.className = 'asleep'; document.title = 'Asleep: ' + document.title;
+}
 let kind = 'practice', bridge = false, sim = new PracticeBoard(KW_CORE, KW_CARDS), real = [];
 const run = line => { let a; for (const l of sim.exec(line)) { heard(l); if (l[0] === '{') a = l; } return a; };
 /* The answer to one command, or to the last of several lines. Nobody else's command gets between them, and an error ends them. */
 async function send(line) {
+  off.signal.throwIfAborted();
   if (kind === 'practice') { let a; for (const l of line.split('\n')) { logCmd(l, 'page'); a = JSON.parse(run(l)); if (a.r === 'err') break; } return a; }
-  const r = await fetch('/api/cmd', { method: 'POST', body: line, headers: { 'X-Page': ME } });
+  const r = await net('/api/cmd', { method: 'POST', body: line, headers: { 'X-Page': ME } });
   const a = await r.json();
   if ('lost' in a) throw new Error(a.m); // keyway.py says why there is no answer; the board itself never sends "lost"
   return a;
 }
 async function findBridge() {
   if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return;
-  try { kind = (await (await fetch('/api/info')).json()).kind; bridge = true; } catch { return; }
+  try { kind = (await (await net('/api/info')).json()).kind; bridge = true; } catch { return; }
   let remote = null, pressed = null, other = null; // whose answer comes next: the script's, the blue button's, or another page's
   /* The script's file, as far as we have heard it. null: we missed its beginning. It must stay apart from the page's own file:
      a slow page hears the answer to its own file when the script's next file has already begun. */
   let theirs = null, stream = 0; // stream: which one is this? It is another one as soon as something is lost
-  const es = new EventSource('/api/events');
+  const es = new EventSource('/api/events?page=' + ME);
   es.onerror = () => { stream++; link('lost'); };
   es.onopen = () => {
     const lost = $('link').className === 'lost', mine = stream; theirs = null;
@@ -45,6 +54,7 @@ async function findBridge() {
   };
   es.onmessage = e => {
     const m = JSON.parse(e.data);
+    if (m.sleep) return sleep(es);
     if (m.lost) { stream++; remote = pressed = other = null; say('Connection lost', m.why); return link('lost'); }
     if (m.cmd) { logCmd(m.cmd, m.from); remote = m.from === 'script' ? m.cmd : null; other = !remote && m.from !== 'page ' + ME ? m.cmd.split(' ')[0] : null; }
     if (m.supply) return supply(m);
@@ -65,7 +75,7 @@ async function findBridge() {
 /* A person can close keyway.py and start it again without the adapter. Then this page plays the board itself, and it must say so.
    It also happens the other way round. Nothing that the page knows about the old board is true for the new one. */
 async function sameBoard() {
-  const now = (await (await fetch('/api/info')).json()).kind; if (now === kind) return true;
+  const now = (await (await net('/api/info')).json()).kind; if (now === kind) return true;
   kind = now; connected = false; card = new Uint8Array(1024); ref = card.slice(); origin = made = orig = null; slots = {}; thumbs = {}; state = [0, 0, 0, 0]; stick = 1; sweep = 0; real = [];
   part.framText.textContent = '2 MB'; useWeeks([]); lampPaint(); go('connect');
   say({ practice: 'The page plays the board itself now', emulated: 'The emulated board is there now', real: 'The real board is there now' }[kind], (kind === 'practice' ? 'keyway.py has started again without the adapter. Nothing here comes from the real board.' : 'keyway.py has started again.') + ' Press Connect.');
@@ -121,7 +131,7 @@ async function sendFile(text, command) {
 }
 const fileCmd = (text, line) => queueUp(() => sendFile(text, line));
 let chain = Promise.resolve(), busy = 0;
-const queueUp = f => { busy++; tools(); return chain = chain.then(f).catch(e => { console.error(e); if ($('link').className !== 'lost') say('Something went wrong', String(e.message || e)); }).finally(() => { busy--; tools(); if (!busy && bridge && kind !== 'practice') page('/api/rest'); }); }; // the act is over, so keyway.py may ask for the voltage again
+const queueUp = f => { if (off.signal.aborted) return; busy++; tools(); return chain = chain.then(f).catch(e => { console.error(e); if ($('link').className !== 'lost') say('Something went wrong', String(e.message || e)); }).finally(() => { busy--; tools(); if (!busy && bridge && kind !== 'practice') page('/api/rest'); }); }; // the act is over, so keyway.py may ask for the voltage again
 const cmd = line => queueUp(async () => { const a = await send(line); if (a.r === 'err') return say('The board said no', a.m); await play(line, a, true); });
 const fetchCard = async (slot = 8) => Uint8Array.from((await send('dump ' + slot)).hex.match(/../g), h => parseInt(h, 16));
 
@@ -168,7 +178,7 @@ const millivolt = mv => `${big(mv)} mV${mv > 2800 ? ' or more' : ''}`;    // the
    every act. keyway.py asks the board and tells every page what it knows (class Supply). No reading ends the order, because a loose
    contact makes a high voltage look low. Only a person ends it, who has measured. */
 let band = null; // the last message about it, while the order stands here
-const page = (path, body) => fetch(path, { method: 'POST', body, headers: { 'X-Page': ME } }).catch(() => {}); // without a link, the next stream brings the news
+const page = (path, body) => net(path, { method: 'POST', body, headers: { 'X-Page': ME } }).catch(() => {}); // without a link, the next stream brings the news
 const order = el('b'), details = el('span'), measured = el('button', 'b', 'I measured at the F-RAM\u2019s own contacts, and it is between 1.71 and 1.89 V'); measured.onclick = () => page('/api/measured');
 function supply(m) {
   if (m.supply !== 'high' && band && m.run !== band.run) { page('/api/high', String(band.high)); m = { ...m, supply: 'high', high: band.high, free: false, run: band.run }; } // keyway.py has started again, and it doesn't know of the order
