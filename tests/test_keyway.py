@@ -900,6 +900,7 @@ class Tabs(Bench):
         streams = {x: self.tab(x) for x in "abcde"}
         before = self.board.others()
         self.assertIn("lost", self.press("a", body="poke 900 11"))
+        self.assertNotIn("page a", self.hub.acts)  # or the question for the voltage would wait 20 s for it
         self.assertEqual(self.board.others(), before)
         self.hub.supply.reading({"r": "hello", "mv": 2600})
         self.hub.supply.reading({"r": "hello", "mv": 1800})
@@ -934,6 +935,22 @@ class Tabs(Bench):
             streams[new] = self.tab(new)
         self.assertEqual(self.hub.asleep, set())
         soon(lambda: self.awake() == ["a", "c", "e", "h"], LONG)
+
+    def test_a_stream_ends_just_when_its_page_falls_asleep(self):
+        """Both want to take it out of the list, and the second one would fail. So the list stays as it is while somebody counts the pages."""
+        for x in "abcd":
+            self.tab(x)
+        old, still = next(p for p in self.hub.pages if p.tab == "a"), []
+
+        def just_now():
+            old.put(None)  # its own end
+            time.sleep(0.3)
+            still.append(old in self.hub.pages)
+            return False
+        next(p for p in self.hub.pages if p.tab == "d").closed = just_now
+        self.tab("e")
+        self.assertEqual(still, [True])
+        soon(lambda: self.awake() == ["b", "c", "d", "e"], LONG)
 
     def test_a_tab_that_does_not_read_loses_its_stream(self):
         """A browser freezes a tab that nobody looks at. Its connection must become free, or the other tabs have one less."""

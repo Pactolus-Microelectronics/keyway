@@ -119,7 +119,7 @@ class Show {
   /* What a tab shows, only as far as a person can see it: "awake", or the words of the one that sleeps. */
   look(page) { return page.eval(`(s => s && s.getBoundingClientRect().height > 100 ? s.innerText.replace(/\\s+/g, ' ').trim() : 'awake')(document.getElementById('sleep'))`); }
   async asleep(...numbers) {
-    const now = async () => (await Promise.all(this.tabs.map(async (p, i) => await this.look(p) === 'awake' ? 0 : i + 1))).filter(Boolean).join();
+    const now = async () => (await Promise.all(this.tabs.map(async (p, i) => await this.look(p).catch(() => 'loading') === 'awake' ? 0 : i + 1))).filter(Boolean).join();
     await until(async () => await now() === numbers.join(), `only these tabs sleep: ${numbers}`);
   }
   /* The big lines of the log that speak of memory, without the small line below them. */
@@ -400,14 +400,14 @@ const tests = {
     assert.deepStrictEqual(wrong, []); return s;
   },
   async 'seven tabs: the newest four work, and the others sleep'(b) {
-    const s = await Show.start(b); s.tabs = [s.page]; for (let i = 2; i <= 7; i++) await s.tab(); await s.asleep(1, 2, 3); const before = (await s.commands()).length;
+    const s = await Show.start(b); s.tabs = [s.page]; for (let i = 2; i <= 7; i++) await s.tab(); await s.asleep(1, 2, 3); await s.idle(); const others = async () => (await s.commands()).filter(c => c !== 'hello'), before = await others(); // keyway.py itself says hello every 4 s
     for (const p of s.tabs.slice(0, 3)) {
       assert.match(await s.look(p), /^This tab sleeps .*only four tabs.* Go to the newest .*nothing from the board.*no warning.* load it again .*F5/);
       assert.strictEqual(await p.eval(`[...document.querySelectorAll('button, input, select, textarea, [tabindex]')].filter(e => e.getClientRects().length).length`), 0, 'nothing to press');
       assert.match(await p.eval('document.title'), /^Asleep/);
       await p.eval(`for (const b of document.querySelectorAll('button')) { b.disabled = false; b.click(); } for (const key of '123456') document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); 0`); // also not in another way
     }
-    await sleep(600); assert.strictEqual((await s.commands()).length, before, 'nothing came from them');
+    await sleep(600); assert.deepStrictEqual(await others(), before, 'nothing came from them');
     for (const p of s.tabs.slice(0, 3)) { assert.strictEqual(await p.eval(`performance.getEntriesByType('resource').filter(e => e.name.includes('/api/events')).length`), 1, 'its stream is closed for good'); assert.doesNotMatch(await p.eval(`document.body.textContent`), /went wrong|places are in use/); }
     for (const p of s.tabs.slice(3)) { s.page = p; await s.click('Connect'); assert.match(await s.words(), /places are in use/); await s.act(3); await s.press('Check the card'); await s.idle(); assert.match(await s.words(), /All four keys fit/); }
     await s.tabs[6].close(); await s.tabs[5].close(); s.tabs.length = 5; await sleep(3000); await s.asleep(1, 2, 3); // nobody wakes up by himself

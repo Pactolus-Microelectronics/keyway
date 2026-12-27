@@ -565,6 +565,7 @@ class Hub:
             self.acts[source] = time.monotonic()
         with self.lock:
             if source in self.asleep:  # a click must not come true later, when nobody expects it any more
+                self.acts.pop(source, None)
                 return {"r": "err", "m": "This page sleeps, because newer ones are open.", "lost": None}
             try:
                 for line in lines:
@@ -681,7 +682,7 @@ def site(hub, port):
                 except OSError:
                     pass
                 finally:
-                    with contextlib.suppress(ValueError):  # a page that sleeps isn't there any more
+                    with hub.supply.changing, contextlib.suppress(ValueError):  # a page that sleeps isn't there any more
                         hub.pages.remove(q)
                     self.close_connection = True
                 return None
