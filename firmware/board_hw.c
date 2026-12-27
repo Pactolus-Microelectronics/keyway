@@ -187,10 +187,10 @@ STUB void lights(uint32_t mask) { (void)mask; }
 STUB void tone(uint32_t hz) { (void)hz; }
 STUB int button(void) { return 0; }
 STUB int button_held(void) { return 0; }
-/* Nobody measures the supply. With --i-measured-1v8 (see fram.c) this function isn't weak: as soon
+/* Nobody measures the supply. With --i-measured (see fram.c) this function isn't weak: as soon
    as a driver defines rail_mv() too, the linker stops. So a driver's 0, "the measurement failed",
    can never count as permission. */
-#ifndef FRAM_SUPPLY_BY_HAND
+#ifndef FRAM_HAND_MV
 STUB
 #endif
 uint32_t rail_mv(void) { return 0; }

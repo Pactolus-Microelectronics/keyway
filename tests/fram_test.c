@@ -1,6 +1,7 @@
 /* Tests fram.c on a laptop, against a small model of the CY15V116QSN.
    cc -std=c11 -Wall -Wextra -Werror -Ifirmware tests/fram_test.c firmware/fram.c firmware/rail.c -o fram_test && ./fram_test
-   Run it again with -DFRAM_SUPPLY_BY_HAND: that build may start without a measured supply.
+   Run it again with -DFRAM_HAND_MV=1800: that build believes a person with a multimeter. And with
+   -DFRAM_HAND_MV=1900: a person can also measure a wrong supply, and then the pins stay closed.
 
    The model is as strict as the datasheet (Infineon 002-26981 Rev. *F), and in one point
    stricter: the real chip stays write enabled after a memory write (pages 18 and 47), and
@@ -17,11 +18,10 @@ static int checks, failed;
 
 /* ---- the model ---- */
 enum { SIZE = 0x200000, NEVER = -1 };
-#ifdef FRAM_SUPPLY_BY_HAND
-enum { BY_HAND = 1 };
-#else
-enum { BY_HAND = 0 };
+#ifndef FRAM_HAND_MV
+#define FRAM_HAND_MV 0
 #endif
+enum { BY_HAND = FRAM_HAND_MV >= 1710 && FRAM_HAND_MV <= 1890 };
 static const uint8_t ID[8] = { 0x60, 0x51, 0x80, 0x06 };   /* page 108; the lowest byte comes first, page 80 */
 static uint8_t cells[SIZE];
 static struct {

@@ -23,13 +23,13 @@ static uint32_t gaps;            /* how often we had to let go of the pins */
 
 /* THE RULE FOR THE SUPPLY. Only a measured 1,710 to 1,890 mV opens the pins (rail.h).
    rail_mv() says 0 when nothing measures it. Then only a person with a multimeter
-   can know, and says so with: bash flash.sh --i-measured-1v8
+   can know, and gives the value: bash flash.sh --i-measured 1.80
    A wrong value always means no, also in that build. And when a driver measures the
    supply, that build doesn't link any more: see rail_mv() in board_hw.c. */
 static int supply_ok(void) {
     uint32_t mv = rail_mv();
-#ifdef FRAM_SUPPLY_BY_HAND
-    if (mv == 0) return 1;
+#ifdef FRAM_HAND_MV
+    if (mv == 0) mv = FRAM_HAND_MV;
 #endif
     return rail_ok(mv);
 }
