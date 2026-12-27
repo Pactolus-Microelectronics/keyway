@@ -30,6 +30,7 @@ static struct {
     int cut;                         /* so many more bytes arrive, then the power goes */
     int good_bytes, loose_bytes;     /* so many more bytes arrive, then the data wire is loose for so many */
     int flip;                        /* so many more bytes come out right, then one has a wrong bit. 0: all are right */
+    int bad_read;                    /* so many reads (03h) from now, one arrives as a write (02h): one wrong bit. 0: none */
     int pins, selected, enabled;
     uint32_t n, at;                  /* bytes in this conversation; the next cell */
     uint8_t op;
@@ -54,6 +55,7 @@ void fram_select(int on) {
     if (on) { chip.n = 0; return; }
     if (!chip.power) return;
     if (chip.op == 0x06) { if (chip.n == 1) chip.enabled = 1; else chip.broken++; }   /* page 32 */
+    if (chip.op == 0x04) { if (chip.n == 1) chip.enabled = 0; else chip.broken++; }   /* page 33 */
     if (chip.op == 0x02 && chip.forgets) chip.enabled = 0;
     if (chip.op == 0x9F && chip.n > 9) chip.broken++;                                 /* undefined data, page 80 */
 }
@@ -69,9 +71,10 @@ uint8_t fram_swap(uint8_t out) {
     else if (chip.cut > 0) chip.cut--;
     if (!chip.power || now < chip.deaf_until) { chip.op = 0; return in; }
     if (chip.n == 0) {
+        if (out == 0x03 && chip.bad_read && !--chip.bad_read) out = 0x02;
         chip.op = out;
         chip.at = 0;
-        if (!loose && out != 0x06 && out != 0x02 && out != 0x03 && out != 0x9F) chip.broken++;   /* reserved: page 11 */
+        if (!loose && out != 0x06 && out != 0x04 && out != 0x02 && out != 0x03 && out != 0x9F) chip.broken++;   /* reserved: page 11 */
     } else if (chip.op == 0x9F) in = chip.n <= 8 ? chip.id[chip.n - 1] : 0xEE;
     else if (chip.n <= 3) chip.at = (chip.at << 8 | out) % SIZE;                       /* A23 to A21 don't count */
     else {
@@ -340,6 +343,36 @@ static void test_wrong_bit(void) {
         CHECK(!memcmp(before, cells, SIZE) && !chip.broken);
     }
 }
+/* One wrong bit turns a read (03h) into a write (02h), and a read sends zeros. The real chip stays
+   write enabled after a write, so it would erase a card. It must be locked again before the next read. */
+static void test_read_becomes_write(void) {
+    enum { AT = 2048 };
+    static uint8_t want[SIZE];
+    uint8_t b[256];
+    for (int which = 1; which <= 3; which++) {       /* the look after the write, then the two passes of a read */
+        fresh(0);
+        fram_start();
+        fill(b, sizeof b);
+        memcpy(want, cells, SIZE);
+        memcpy(want + AT, b, sizeof b);
+        chip.bad_read = which;
+        fram_write(AT, b, sizeof b);
+        fram_read(AT, b, sizeof b);
+        CHECK(!chip.bad_read && !chip.broken);
+        CHECK(!memcmp(want, cells, SIZE));
+        CHECK(!memcmp(want + AT, b, sizeof b));
+        CHECK(!fram_real());
+    }
+    for (int which = 1; which <= 2; which++) {       /* the reset button in the middle of a write: the chip keeps its power */
+        fresh(0);
+        chip.enabled = 1;
+        chip.bad_read = which;
+        memcpy(want, cells, SIZE);
+        fram_start();
+        CHECK(!chip.bad_read && !chip.broken && !fram_real());
+        CHECK(!memcmp(want, cells, SIZE));
+    }
+}
 /* The data is in the chip and not only in our copy, and it survives the cable. */
 static void test_reboot(void) {
     uint8_t a[64], b[64];
@@ -390,6 +423,7 @@ int main(void) {
     test_half_copy();
     test_wrong_bit();
     test_lost_in_a_read();
+    test_read_becomes_write();
     test_reboot();
     test_lost(1800, 0x00);
     test_lost(1891, 0x80);

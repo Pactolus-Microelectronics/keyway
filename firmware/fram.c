@@ -11,7 +11,7 @@
 #include "fram.h"
 #include "rail.h"
 
-enum { WREN = 0x06, WRITE = 0x02, READ = 0x03, RDID = 0x9F };   /* pages 32, 47, 58 and 80 */
+enum { WREN = 0x06, WRDI = 0x04, WRITE = 0x02, READ = 0x03, RDID = 0x9F };   /* pages 32, 33, 47, 58 and 80 */
 #define CHIP_ID   0x06805160u    /* page 108. Its 3 V sister, CY15B116QSN, says 0x06825160 */
 #define CHIP_SIZE 0x200000u      /* 2 MB. After the last byte comes the first one: pages 47 and 58 */
 
@@ -55,6 +55,11 @@ static int ready(void) {
     return real;
 }
 
+/* WREN unlocks the chip for writes, WRDI locks it. Each is a command of its own (pages 32 and 33).
+   The chip stays unlocked after a write (page 47). Then one wrong bit would turn a read, 03, into a
+   write, 02, and erase a card. So we lock it after every write, before anybody reads. */
+static void one(uint8_t what) { fram_select(1); fram_swap(what); fram_select(0); }
+
 static void begin(uint8_t what, uint32_t at) {
     fram_select(1);
     fram_swap(what);
@@ -86,6 +91,7 @@ void fram_start(void) {
         real = answers();
     }
     if (real) {
+        one(WRDI);                              /* the reset button may have come in the middle of a write */
         fram_read(0, memory, sizeof memory);
         if (!real) for (uint32_t i = 0; i < sizeof memory; i++) memory[i] = 0;   /* half a copy is worse than none */
     } else fram_pins(0);
@@ -108,12 +114,11 @@ void fram_read(uint32_t at, uint8_t *to, uint32_t n) {
 
 void fram_write(uint32_t at, const uint8_t *from, uint32_t n) {
     if (ready()) {
-        fram_select(1);                         /* before every write, and in a command of its own (page 32) */
-        fram_swap(WREN);
-        fram_select(0);
+        one(WREN);                              /* before every write */
         begin(WRITE, at);
         for (uint32_t i = 0; i < n; i++) fram_swap(from[i]);
         fram_select(0);
+        one(WRDI);
         if (holds(at, from, n)) {
             for (uint32_t i = 0; i < n; i++) if ((at + i) % CHIP_SIZE < sizeof memory) memory[(at + i) % CHIP_SIZE] = from[i];
             return;
