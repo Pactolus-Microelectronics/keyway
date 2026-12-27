@@ -1,0 +1,146 @@
+# What must be true for every change. Everything starts from a clean clone, so only the public card is in
+# these builds. Still, no job uploads anything: a build can hold cards.
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+concurrency: # a new push stops the older run
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash # on Windows too
+
+env:
+  RUST: "1.95.0" # fixed, so that a new compiler with new warnings can't make an unchanged main red
+
+jobs:
+  firmware: # the Rust core, the emulated chip, and the builds for the real board
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: keyway
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: keyway
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: Pactolus-Microelectronics/open-fast-profile
+          ref: main
+          path: open-fast-profile # Keyway looks for it beside itself
+      - name: Tools, and their versions
+        run: |
+          rustup toolchain install "$RUST" --no-self-update --profile minimal --component clippy --target thumbv7em-none-eabihf
+          echo "RUSTUP_TOOLCHAIN=$RUST" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi qemu-system-arm
+          arm-none-eabi-gcc --version
+          qemu-system-arm --version
+          node --version
+          python3 --version
+          git -C ../open-fast-profile log -1 --format="open-fast-profile %H"
+      - run: cargo test --locked
+        working-directory: keyway/core
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: keyway/core
+      - name: Build for the emulated chip. The files that this makes again must be the ones in git
+        run: |
+          bash build.sh
+          git diff --exit-code
+      - name: The chip and the page give the same answers. Only the line with the processor's ID differs
+        run: |
+          python3 tests/compare.py | tee ../compare.txt
+          grep -q "different 1$" ../compare.txt
+      - run: python3 tests/hil.py --emu --quick
+      - name: Every other test in tests/. A file that no job runs is an error
+        run: |
+          for file in $(git ls-files tests); do
+            case $file in
+              tests/fake/* | tests/compare.js | tests/pins_model.h | tests/side_by_side.py | tests/stop_main.c)
+                echo "$file: a part of other tests"; continue ;;
+              tests/*/*) echo "No job looks into this folder: $file"; exit 1 ;;
+              tests/*_test.c) echo "$file: the job laptop runs all of these"; continue ;;
+            esac
+            if grep -Eq "^[^#]*(python3?|node) $file( |,|]|$)" .github/workflows/ci.yml; then
+              echo "$file: this workflow names it"; continue
+            fi
+            case $file in
+              tests/test_*.py) with=python3 ;;
+              tests/test_*.js) with=node ;;
+              *) echo "No job runs $file"; exit 1 ;;
+            esac
+            echo "== $with $file"
+            $with "$file" 2>&1 | tee ../said.txt
+            if grep skipped ../said.txt; then echo "$file has left a test out"; exit 1; fi
+          done
+      - name: Builds for the real board. A measured voltage outside 1.71 to 1.89 V must be refused
+        run: |
+          bash build-hw.sh
+          bash build-hw.sh --i-measured 1.80
+          bash build-hw.sh --h6
+          if said=$(bash build-hw.sh --i-measured 1.95); then echo "It took 1.95 V, and that can destroy the F-RAM"; exit 1; fi
+          grep "Nothing was built" <<< "$said"
+
+  laptop: # the drivers in C, against models of the parts
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CHECKS: -g -fsanitize=address,undefined -fno-sanitize-recover=all
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and run every tests/*_test.c as its first lines say
+        run: |
+          ${{ matrix.cc }} --version
+          python3 make_cards.py # main_test.c needs firmware/cards.h
+          runs=0
+          run() { echo "== $*"; ${{ matrix.cc }} $CHECKS $*; ./$test; runs=$((runs + 1)); }
+          for file in tests/*_test.c; do
+            test=$(basename "$file" .c)
+            build=$(grep -m1 -o -- "-std=c11 .* -o $test" "$file") || { echo "$file doesn't say how to build it"; exit 1; }
+            run $build
+            case $build in *-DFRAM_HAND_MV=1800*) # the voltage that a person typed: also a wrong one, and none
+              run ${build/=1800/=1900}
+              run ${build/-DFRAM_HAND_MV=1800/} ;;
+            esac
+          done
+          echo "$runs runs, all good"
+
+  windows: # what a person double-clicks. Each file gets its own machine, because test_keyway.py needs minutes
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [python tests/test_keyway.py, python tests/test_hil.py, python tests/test_bat.py, node tests/test_page.js]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          python --version
+          node --version
+      - run: ${{ matrix.test }}
+
+  green: # one name for the branch rules: main accepts a change only if this job passed
+    if: always()
+    needs: [firmware, laptop, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: test "$RESULTS" = "success success success"
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
