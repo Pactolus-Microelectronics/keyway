@@ -55,6 +55,8 @@
    apart, for 30 and for 50 kOhm in the chip (table 48). tests/ui_hw_test.c tries contacts up to 1 MOhm with up
    to 100 nF, also five measurements in a row, as fram.c makes them: a voltage that looks good is at most 1.95 V, before
    the 26 mV from above. With only a little more than 100 nF that is not true, see below.
+   A result below 1,710 mV, or 0, doesn't prove a low voltage. In the same model, 2.6 V through 100 to 470 kOhm gave 0,
+   or a value from 870 mV up. So the multimeter comes before anybody turns the stick's voltage up.
    The pull-up comes only after a good first result. So it feeds no dead supply (it could give 0.1 mA), and it
    never lifts the pin above VDDA.
 
