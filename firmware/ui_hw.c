@@ -81,12 +81,13 @@ static void adc_start(void) {
 }
 
 /* One reading, or -1 when no answer comes. A conversion of VREFINT takes 124 cycles of 8 MHz, that is
-   15.5 us; 100 looks at SR take 25 us or more. The limit also holds in an emulator without an ADC. */
+   15.5 us. One look at SR takes 8 to 14 cycles, so 50 looks are 25 to 44 us: long enough for a real ADC, and
+   shorter than one byte of the UART, 87 us, for one that never answers. */
 static int convert(uint32_t channel) {
     REG_SET(ADC1(SQR3), channel);             /* a sequence of one; SQR1 is 0 */
     REG_SET(ADC1(SR), 0);
     REG_SET(ADC1(CR2), 1u << 30 | 1);         /* SWSTART */
-    for (int i = 0; i < 100; i++) if (REG_GET(ADC1(SR)) & 2) return (int)(REG_GET(ADC1(DR)) & 4095);   /* EOC */
+    for (int i = 0; i < 50; i++) if (REG_GET(ADC1(SR)) & 2) return (int)(REG_GET(ADC1(DR)) & 4095);   /* EOC */
     return -1;
 }
 
@@ -103,19 +104,37 @@ static int convert_pin(void) {
     return r;
 }
 
-static uint32_t measure(void) {
+/* One whole measurement. Returns 0 if the ADC doesn't answer. *mv is 0 if the readings are no
+   steady voltage. */
+static int measure(uint32_t *mv) {
     uint16_t pin[RAIL_SAMPLES], ref[RAIL_SAMPLES];
+    *mv = 0;
     if (convert_pin() < 0) return 0;          /* thrown away: the ADC still holds the charge of the last VREFINT */
     for (int i = 0; i < RAIL_SAMPLES; i++) { int r = convert_pin(); if (r < 0) return 0; pin[i] = (uint16_t)r; }
     for (int i = 0; i < RAIL_SAMPLES; i++) { int r = convert(VREFINT); if (r < 0) return 0; ref[i] = (uint16_t)r; }
     uint32_t p = rail_sum(pin), v = rail_sum(ref);
-    if (!p || !v) return 0;
     /* ST's calibration value is the upper half of this word: 0x1FFF7A2A (DS8626, table 73). We read
        it last, because an emulator may not have this address. */
-    return rail_from_adc(p, v, REG_GET(0x1FFF7A28u) >> 16);
+    if (p && v) *mv = rail_from_adc(p, v, REG_GET(0x1FFF7A28u) >> 16);
+    return 1;
 }
+
+/* For main.c's side, at any time after ui_board_start(), but never from an interrupt: the ADC has no lock.
+   Before the start the answer is 0, because a part without its clock reads as 0.
+
+   fram.c asks around every access, and one 0 or one wrong voltage puts the F-RAM out of use until
+   the next start. A single spike on the wire makes a measurement useless (rail_sum), so we try
+   up to three times. A clean but wrong voltage gets no second chance: it is the truth.
+
+   How long? At 16 MHz one reading of the pin takes 560 to 890 cycles, most of them for the pull-down, and one
+   of VREFINT 290 to 310. With 17 and 16 of them, and the arithmetic, that is 0.9 to 1.3 ms. Without a steady
+   voltage it's three times as much, about 4 ms.
+   Without an answer from the ADC about 0.1 ms. */
 static uint32_t last_mv;
-uint32_t rail_mv(void) { return last_mv = measure(); }
+uint32_t rail_mv(void) {
+    for (int tries = 3; tries && measure(&last_mv) && !last_mv; tries--) { }
+    return last_mv;
+}
 uint32_t rail_last(void) { return last_mv; }
 
 /* ---- the small screen ---- */

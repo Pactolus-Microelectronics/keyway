@@ -34,12 +34,12 @@ static int masked, strange;                /* interrupts off? how often was some
 static double masked_since, masked_longest;
 
 /* The world around PC1, in volt, pF, uA and kOhm. */
-static struct { int wire, loose, adc_dead, no_adc, dies_after; double rail, vdda, leak, pf, noise; uint32_t calibration; } w;
+static struct { int wire, loose, adc_dead, no_adc, dies_after, asleep; uint32_t disturbed[3]; int by; double rail, vdda, leak, pf, noise; uint32_t calibration; } w;
 static double pin, cap;                    /* voltage of the pin and of the ADC's capacitor */
 static double vref_on = -1, adc_on = -1, done = -1; static uint32_t result; static int calibration_read;
 static int starts;                         /* conversions so far */
 static uint32_t used3[2], used4[2];        /* PSC and ARR that the timers really use: only an update event takes them over */
-static double highest; static int in_row;  /* the highest voltage of an open pin, without the first reading after VREFINT */
+static double lowest, open_reads; static int in_row;   /* of the 16 readings of one measurement; and the highest of these for an open pin */
 
 static uint32_t mode(void) { return pc[0] >> 2 & 3; }                /* 0 input, 3 analog */
 static uint32_t pull(void) { return pc[3] >> 2 & 3; }                /* 1 up, 2 down */
@@ -74,6 +74,7 @@ static uint32_t *find(uint32_t a) {
     else if (page == T3) r = &t3[off], on = apb1 >> 1 & 1;
     else if (page == T4) r = &t4[off], on = apb1 >> 2 & 1;
     else if (page == AD) r = &adc[off], on = apb2 >> 8 & 1;
+    if (w.asleep && r && !on) { static uint32_t zero; zero = 0; return &zero; }   /* without its clock a part reads as 0 */
     if (!r || !on || a % 4) { strange++; printf("access to %08X without a clock, or to nothing\n", (unsigned)a); static uint32_t none; return &none; }
     return r;
 }
@@ -89,14 +90,17 @@ static void sample(void) {
         pin = cap = all / (w.pf + 4);
         for (double i = 0; i < t; i += 125) pin_live(125, 1);
         volt = cap;
-        if (in_row++ && !w.wire && volt > highest) highest = volt;
+        if (in_row == 0) lowest = 9; else if (volt < lowest) lowest = volt;   /* the first one after VREFINT is thrown away */
+        in_row++;
     } else if (channel == 17) {
+        if (in_row && !w.wire && lowest > open_reads) open_reads = lowest;
         in_row = 0;
         if (vref_on < 0 || ns - vref_on < 10000 || t < 10000) strange++;  /* start-up 10 us, sampling 10 us */
         volt = cap = 1.21;
         pass(t);
     } else strange++;
     int32_t v = (int32_t)(volt / w.vdda * 4095 + .5 + (rand() % 201 - 100) / 100. * w.noise);
+    for (int i = 0; i < 3; i++) if (w.disturbed[i] == (uint32_t)starts) v += w.by;      /* a spike on the wire, just now */
     result = v < 0 ? 0 : v > 4095 ? 4095 : (uint32_t)v;
     done = ns + 12 * 125;
 }
@@ -135,7 +139,7 @@ static void power_up(void) {
     pc[0] = 1u << 0 | 2u << 18; pc[3] = 1u << 18; pc[8] = 0x50000005; pd[0] = 1u << 4; pd[3] = 1u << 4; pd[9] = 0x00001234;
     t3[11] = t4[11] = 0xFFFF;
     memset(&w, 0, sizeof w); w.vdda = 3; w.pf = 15; w.calibration = 1502; w.noise = 2;
-    ns = 0; masked = strange = 0; masked_longest = 0; pin = cap = 0; vref_on = adc_on = done = -1; calibration_read = starts = 0;
+    ns = 0; masked = strange = 0; masked_longest = 0; pin = cap = 0; vref_on = adc_on = done = -1; calibration_read = starts = in_row = 0;
     used3[0] = used4[0] = 0; used3[1] = used4[1] = 0xFFFF;
 }
 static void board(void) { power_up(); ui_board_start(); pass(1e6); }
@@ -210,19 +214,45 @@ static void test_voltage(void) {
     w.calibration = 0xFFFF; CHECK(rail_mv() == 0);
 }
 
+/* fram.c asks before and after every access, and a single 0 or wrong value puts the F-RAM out of use until
+   the next start. So one disturbed reading must not decide anything, whichever it is and however far off. */
+static void test_noise(void) {
+    enum { ONE = 1 + 2 * RAIL_SAMPLES };   /* conversions of one measurement */
+    static const int by[6] = { -4095, -300, -100, 100, 300, 4095 };
+    for (uint32_t k = 1; k <= ONE; k++) for (int i = 0; i < 6; i++) {
+        board(); w.wire = 1; w.rail = 1.8; w.disturbed[0] = k; w.by = by[i];
+        uint32_t mv = rail_mv();
+        CHECK(mv >= 1790 && mv <= 1810); CHECK(rail_last() == mv); CHECK(starts <= 2 * ONE); CHECK(strange == 0);
+    }
+    /* Two measurements in a row may fail, three are a real problem. */
+    board(); w.wire = 1; w.rail = 1.8; w.by = 1000; w.disturbed[0] = 5; w.disturbed[1] = ONE + 7;
+    { uint32_t mv = rail_mv(); CHECK(mv >= 1795 && mv <= 1805); CHECK(starts == 3 * ONE); }
+    board(); w.wire = 1; w.rail = 1.8; w.by = 1000; w.disturbed[0] = 5; w.disturbed[1] = ONE + 7; w.disturbed[2] = 2 * ONE + 9;
+    { double t = ns; CHECK(rail_mv() == 0); CHECK(starts == 3 * ONE); CHECK(ns - t < 5e6); }
+    /* A clean measurement of a wrong voltage is the truth. Nobody asks again until a better answer comes. */
+    for (int mv = 1000; mv < 2900; mv += 100) if (!rail_ok((uint32_t)mv)) {
+        board(); w.wire = 1; w.rail = mv / 1000.;
+        CHECK(!rail_ok(rail_mv())); CHECK(rail_last() > 0); CHECK(starts == ONE);
+    }
+    /* A mistake in the order of the start gives no permission. */
+    power_up(); w.asleep = 1; w.wire = 1; w.rail = 1.8;
+    CHECK(rail_mv() == 0); CHECK(calibration_read == 0); CHECK(!masked);
+}
+
 /* Without a wire: every leak that the datasheet allows, both signs, a bare pin or a long wire that hangs in
    the air, and each time with the charge of an earlier measurement. */
 static void test_open(void) {
-    highest = 0;
+    open_reads = 0;
     for (int round = 0; round < 400; round++) {
         board();
         w.leak = (rand() % 201 - 100) / 100.; w.pf = 5 + rand() % 60; w.vdda = 2.9 + rand() % 21 / 100.;
         pin = cap = w.vdda * (rand() % 101) / 100;
+        if (round < 8) { w.leak = round & 1 ? 1 : -1; w.pf = 5; w.vdda = round & 2 ? 2.9 : 3.1; pin = cap = round & 4 ? w.vdda : 0; }   /* the corners */
         CHECK(rail_mv() == 0); CHECK(rail_mv() == 0);
         CHECK(strange == 0);
     }
-    printf("ui_hw: an open pin reads %.2f V at most\n", highest);
-    CHECK(highest < .7);                   /* rail.h says so, and RAIL_OPEN is 0.88 V */
+    printf("ui_hw: the lowest of 16 readings of an open pin is %.2f V at most\n", open_reads);
+    CHECK(open_reads > .3 && open_reads < .6);   /* rail.h says below 0.6 V, and RAIL_OPEN is 0.88 V */
     /* A wire that touches only now and then. Seldom it touches for every reading by chance, and then the value is real. */
     int good = 0;
     for (int round = 0; round < 300; round++) { board(); w.wire = w.loose = 1; w.leak = 1; w.pf = 5; w.rail = 2.4 + rand() % 7 / 10.; good += rail_ok(rail_mv()); }
@@ -280,6 +310,7 @@ int main(void) {
     test_lights_and_notes();
     test_button();
     test_voltage();
+    test_noise();
     test_open();
     test_dead();
     test_selftest();
