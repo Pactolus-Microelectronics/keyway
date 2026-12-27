@@ -178,6 +178,8 @@ class Board:
             raise Wrong(f"no answer to {name}")
         if line != f"~irq {len(command) + 1}":  # one interrupt for each byte, and one for the line end
             raise Wrong(f"the board counted {line[5:]} bytes of {name}, but {len(command) + 1} were sent")
+        if "~fram lost" in self.trace:
+            raise Wrong(f"the board stopped using the F-RAM during {name}: its supply or its answers were wrong")
         if answer.get("r") == "err" or answer.get("r") != name:
             raise Wrong(f"{name} was refused: {answer.get('m', 'it is the answer to another command')}")
         return answer

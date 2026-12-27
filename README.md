@@ -78,7 +78,7 @@ is one of them only while the board measures a voltage on pin PC1.
 
 | Send | Answer |
 | --- | --- |
-| `hello` | the processor, the F-RAM's ID, its supply in mV (0 = not measured), the voltage that a person typed (0 = nobody), and which parts are real |
+| `hello` | the processor, the F-RAM's ID, its supply in mV (0 = not measured), the voltage that a person typed (0 = nobody), if this start wrote the F-RAM anew (`"new":1`), and which parts are real |
 | `map` | which cards the board holds |
 | `dump 8` | the 1,024 bytes of a place in the F-RAM; 8 is the stick |
 | `plug 3` | copies card 3 to the stick |
@@ -87,12 +87,13 @@ is one of them only while the board measures a voltage on pin PC1.
 | `poke 854 91` | writes one byte (640 to 959) |
 | `heal` | what was broken, healed, and left |
 | `src`, then `src speed = 6000` and so on | starts an OFP file, then adds one line at a time |
-| `write` | writes that file on the stick, and says where each of the 320 bytes came from |
+| `write` | writes that file on the stick, and says where each of the 320 bytes came from. `"stays":1` means that the card is in the F-RAM and stays without power |
 | `make` | the same, on a new card without a maker or a serial number |
 | `file` | the stick as an OFP file |
 | `test` | starts a self-test of 20 seconds: each light with its own note, the voltage (all lights on: good, blinking: wrong, dark: not measured), then all lights follow the blue button |
 
 Lines that start with `~` show the work: F-RAM access, checksums, lights, tones, interrupts.
+`~fram lost` means that the board has stopped using the F-RAM, and that ordinary memory stands in for it until the next start.
 
 The blue button works without a laptop. A short press puts the next card on the stick, a press of one
 second breaks it, and the next long press heals it. The board then announces each command itself, for
@@ -100,7 +101,8 @@ example with `~press check`: everything up to and including the next JSON line b
 and isn't the answer to a command from the laptop.
 
 The cards are written to the F-RAM only at the first start. Hold the button while the board gets power
-to write them again.
+to write them again. A firmware with another number of cards also writes them again. Both erase a card made here and the
+list of repairs.
 
 ## Tested, and not tested
 
