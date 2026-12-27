@@ -35,13 +35,16 @@ async function findBridge() {
   let remote = null, pressed = null; // whose answer comes next: the script's, or the blue button's
   /* The script's file, as far as we have heard it. null: we missed its beginning. It must stay apart from the page's own file:
      a slow page hears the answer to its own file when the script's next file has already begun. */
-  let theirs = null;
+  let theirs = null, stream = 0; // stream: which one is this? It is another one as soon as something is lost
   const es = new EventSource('/api/events');
-  es.onerror = () => link('lost');
-  es.onopen = () => { const lost = $('link').className === 'lost'; theirs = null; link(); queueUp(() => look(lost)); };
+  es.onerror = () => { stream++; link('lost'); };
+  es.onopen = () => {
+    const lost = $('link').className === 'lost', mine = stream; theirs = null;
+    queueUp(async () => { const same = await sameBoard(); if (mine !== stream) return; link(); if (same) await look(lost); });
+  };
   es.onmessage = e => {
     const m = JSON.parse(e.data);
-    if (m.lost) { remote = pressed = null; say('Connection lost', m.why); return link('lost'); }
+    if (m.lost) { stream++; remote = pressed = null; say('Connection lost', m.why); return link('lost'); }
     if (m.cmd) { logCmd(m.cmd, m.from); remote = m.from === 'script' ? m.cmd : null; }
     let line = m.line;
     if (m.do) { line = run(m.do); fetch('/api/answer', { method: 'POST', body: line }); }
@@ -55,6 +58,15 @@ async function findBridge() {
       else { const text = theirs; queueUp(async () => { sent = text ?? (await send('file')).text; return play(c, a); }); }
     }
   };
+}
+/* A person can close keyway.py and start it again without the adapter. Then this page plays the board itself, and it must say so.
+   It also happens the other way round. Nothing that the page knows about the old board is true for the new one. */
+async function sameBoard() {
+  const now = (await (await fetch('/api/info')).json()).kind; if (now === kind) return true;
+  kind = now; connected = false; card = new Uint8Array(1024); ref = card.slice(); origin = made = orig = null; slots = {}; thumbs = {}; state = [0, 0, 0, 0]; stick = 1; sweep = 0; real = [];
+  part.framText.textContent = '2 MB'; useWeeks([]); lampPaint(); go('connect');
+  say({ practice: 'The page plays the board itself now', emulated: 'The emulated board is there now', real: 'The real board is there now' }[kind], (kind === 'practice' ? 'keyway.py has started again without the adapter. Nothing here comes from the real board.' : 'keyway.py has started again.') + ' Press Connect.');
+  return false;
 }
 /* Who is there, and what does it hold? After a restart, the board can hold another card than the page shows. After a pulled
    cable too: the board does its command to the end, and only the answer is lost. This waits in the queue behind the act that
@@ -146,11 +158,11 @@ function alarm(mv = 0) {
   if ($('alarm').textContent !== b + t) $('alarm').replaceChildren(...b ? [el('b', '', b), t] : []);
   clearInterval(again); if (high) again = setInterval(ask, 3000); // and not once: an answer can get lost
 }
-const ask = () => send('hello').catch(() => {}); // heard() reads the answer. Without a link, the next stream asks again
+const ask = () => kind !== 'practice' && send('hello').catch(() => {}); // heard() reads the answer. Without a link, the next stream asks again
 const COMMANDS = { hello: 'Who are you?', map: 'Which cards do you hold?', dump: 'Send me the bytes', plug: 'Put this card on the stick', read: 'Decode the card', check: 'Check all four blocks', heal: 'Heal what you can', poke: 'Break one byte', src: 'Send one line of the file', write: 'Write both formats', file: 'Read the card as a file', make: 'Make a new card', test: 'Show that lights, sound and button work' };
 const logCmd = (c, from) => log((COMMANDS[c.split(' ')[0]] || c) + (from === 'script' ? ' (script)' : ''), '> ' + c, [5, 11], ['laptop', 'usart', 'cpu'], 'cmd');
-function heard(l) {
-  if (l[0] !== '~') { if (l.startsWith('{"r":"hello"')) { try { const h = JSON.parse(l); real = h.real || []; alarm(h.mv); } catch {} part.framText.textContent = realFram() ? '2 MB' : 'stand-in'; log('Pins PA2 and PA3 belong to USART2 now', 'GPIOA_MODER and GPIOA_AFRL, set at start-up', [12], ['cpu']); const mv = real.includes(7) && +l.match(/"mv":(\d+)/)?.[1]; if (mv) log(`Pin PC1 measures ${millivolt(mv)}`, 'ADC1 channel 11 on pin PC1, compared with VREFINT', [7], ['cpu']); } return; }
+function heard(l) { // a page that plays the board itself measures no voltage, so that answer says nothing about the alarm
+  if (l[0] !== '~') { if (l.startsWith('{"r":"hello"')) { try { const h = JSON.parse(l); real = h.real || []; if (kind !== 'practice') alarm(h.mv); } catch {} part.framText.textContent = realFram() ? '2 MB' : 'stand-in'; log('Pins PA2 and PA3 belong to USART2 now', 'GPIOA_MODER and GPIOA_AFRL, set at start-up', [12], ['cpu']); const mv = real.includes(7) && +l.match(/"mv":(\d+)/)?.[1]; if (mv) log(`Pin PC1 measures ${millivolt(mv)}`, 'ADC1 channel 11 on pin PC1, compared with VREFINT', [7], ['cpu']); } return; }
   const w = l.slice(1).split(' ');
   if (l === '~fram lost') { framLost(); ask(); // is it the voltage?
     log('The F-RAM is out of use', 'its supply or its answers are wrong. Ordinary memory stands in for it until the next start', [], ['fram']); }

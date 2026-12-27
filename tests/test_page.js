@@ -15,13 +15,17 @@ const speeds = c => [[709, 773], [846, 886]].map(places => places.map(at => c.re
 /* One Keyway with a fake board, and a page in the browser. */
 class Show {
   static async start(browser, { real = BARE, still = true, mv = '0 0' } = {}) {
-    const s = new Show(); Show.all.push(s); s.browser = browser; s.port = await freePort(); s.said = '';
-    s.kw = spawn(python, ['-u', __dirname + '/fake/bench.py', 'start', '--quiet', '--http', s.port], { stdio: ['pipe', 'pipe', 'pipe'] });
-    s.kw.stdout.on('data', d => s.said += d); s.kw.stderr.on('data', d => s.said += d);
-    await s.hand('real ' + real); await s.hand('mv ' + mv);
-    await until(() => s.said.includes('Now try this'), 'start');
-    await s.open(still);
+    const s = new Show(); Show.all.push(s); s.browser = browser; s.port = await freePort();
+    await s.keyway(real, mv); await s.open(still);
     return s;
+  }
+  /* Starts keyway.py, also a second time while the page is open. ports: 'none' is a computer without the adapter. */
+  async keyway(real, mv, ports = 'COM5=cp2102') {
+    if (this.kw) { const gone = new Promise(r => this.kw.on('close', r)); this.kw.kill(); await gone; }
+    this.said = ''; this.kw = spawn(python, ['-u', __dirname + '/fake/bench.py', 'start', '--quiet', '--http', this.port], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, KW_PORTS: ports } });
+    this.kw.stdout.on('data', d => this.said += d); this.kw.stderr.on('data', d => this.said += d);
+    await this.hand('real ' + real); await this.hand('mv ' + mv);
+    await until(() => this.said.includes('Now try this'), 'start');
   }
   async open(still = true) {
     this.page = await this.browser.open(`http://localhost:${this.port}/`, still);
@@ -167,6 +171,17 @@ const tests = {
   async 'the board comes back before anybody pressed Connect'(b) {
     const s = await Show.start(b); await s.hand('pull'); await until(async () => (await s.words()).startsWith('Connection lost'), 'lost'); await s.hand('plug'); await s.back();
     assert.strictEqual(await s.text('#link'), 'Real board'); await s.click('Connect'); assert.match(await s.words(), /places are in use/);
+    return s;
+  },
+  async 'keyway.py starts again without the adapter, and later with it'(b) {
+    const s = await Show.start(b, { real: ALL }), link = t => until(async () => (await s.text('#link')).includes(t), 'the page says: ' + t);
+    await link('Real board'); await s.click('Connect'); await s.act(3); await s.post('poke 900 11'); await until(async () => await s.red() === 1, 'the red square'); assert((await s.dark()).includes(6));
+    await s.keyway(BARE, '0 0', 'none'); await link('Practice board, script ready'); await s.idle();
+    assert.match(await s.words(), /^The page plays the board itself now \| keyway\.py has started again without the adapter\. .*Press Connect\.$/); assert.deepStrictEqual(await s.dark(), []); assert.doesNotMatch(await s.text('#wk'), /Dark means real/);
+    await s.act(3); await assert.rejects(s.press('Break 5')); await s.act(1); // nothing of the old board can be broken or healed any more
+    await s.click('Connect'); assert.match(await s.words(), /^6 places are in use/); assert.strictEqual(await s.honest(), 0);
+    await s.keyway(BARE, '0 0'); await link('Real board'); await s.idle(); assert.match(await s.words(), /^The real board is there now \| .*Press Connect\.$/);
+    await s.click('Connect'); assert.strictEqual(await s.honest(), 0); assert.deepStrictEqual(await s.dark(), [5, 8, 11, 12]);
     return s;
   },
   async 'a restart while an act is still drawing'(b) {

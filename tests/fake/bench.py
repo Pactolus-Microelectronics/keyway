@@ -19,7 +19,7 @@ import threading
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
-os.environ["KW_FAKE"] = "COM5=cp2102"
+os.environ["KW_FAKE"] = os.environ.get("KW_PORTS", "COM5=cp2102").replace("none", "")  # none: no adapter is there
 sys.path[:0] = [str(HERE), str(HERE.parent.parent)]
 import keyway  # noqa: E402
 import serial  # noqa: E402
