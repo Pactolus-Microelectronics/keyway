@@ -468,7 +468,7 @@ async function showMake(a) {
   let i = 640; await tween(1500, p => { const m = 640 + Math.round(p * 320); for (; i < m; i++) { card[i] = next[i]; ref[i] = next[i]; paint(i, 'new'); if (i % 32 === 0) tone(280 + (i - 640), .04, 'square'); } });
   ref = next.slice(); card = next; made = written; drawStick(); stick = 7; slots[7] = 'KEYWAY-DEMO'; thumbs[7] = next;
   const c = await send('check');
-  if (!a.stays) framLost(); // only the board knows where the new card is, and its answer to make says it
+  if (!a.stays && real.length) await send('hello'); // the answer to make says where the new card is; if not in the F-RAM, what is left?
   for (let k = 0; k < 4; k++) { state[k] = c.ok >> k & 1 ? 1 : 2; lampPaint(); tone(BLOCKS[k].hz); await wait(230); }
   say(`${made.name} exists`, (a.stays ? 'It is in the F-RAM now, and it stays there without power.' : 'It is only in ordinary memory, so it is gone without power. With the real F-RAM it would stay.') + ' The first half is copied from a real stick; this fast part is new.');
 }

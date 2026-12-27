@@ -106,8 +106,8 @@ to write them again.
 
 - `core/`: 8 tests on x86-64 Linux with rustc 1.97.1. Every possible change of a single byte in
   the 320 bytes is noticed in the right block, and 20,000 randomly damaged cards never cause a crash.
-- Firmware: 1,363 commands on QEMU's Cortex-M4 gave the same 6,034 lines as the browser version, apart from the
-  processor's own ID. With five more cards, which we may not publish, it is 6,067 lines. Repeated on Windows 11.
+- Firmware: 1,363 commands on QEMU's Cortex-M4 gave the same 6,038 lines as the browser version, apart from the
+  processor's own ID. With five more cards, which we may not publish, it is 6,071 lines. Repeated on Windows 11.
 - `keyway.py`, `hil.py` and the `.bat` files: 122 tests on Windows 11 with a fake serial port that is busy,
   silent, noisy, pulled out in the middle of a line, or restarts. The `.bat` files ran in `cmd`, also from
   folders with a space, `ş`, `%`, `^` and `&` in the name.
