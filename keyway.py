@@ -2,9 +2,11 @@
 """Keyway: start the console, and break, heal or make RAM cards from a terminal.
 
 First window (keep it open):
-  python keyway.py start                 practice board inside the page
-  python keyway.py start --port COM5     your real board (needs: pip install pyserial)
+  python keyway.py start                 your board, if its CP2102 is plugged in; if not, the page plays the board
+  python keyway.py start --port COM5     the board on this port (needs: pip install pyserial)
   python keyway.py start --emu           the real firmware on an emulated ARM chip (needs QEMU)
+  python keyway.py start --practice      the page plays the board, even if one is plugged in
+  python keyway.py rehearse              the whole show again and again for 30 minutes, counting errors
 
 Second window:
   python keyway.py break                 break 5 random bytes in the EXPO block
@@ -21,7 +23,11 @@ Only one program can use a serial port, so "start" owns the board and passes
 everything on: to the page, and back to the commands of the second window.
 """
 import argparse
+import atexit
+import datetime
+import http.client
 import json
+import os
 import pathlib
 import queue
 import random
@@ -31,8 +37,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -50,38 +54,204 @@ WHY = {1: "the public half of this card is damaged", 2: 'the file must start wit
 class Practice:
     """No board connected: the page itself plays the board."""
 
-    kind = "practice"
+    kind, name, why, PATIENCE = "practice", "the page", None, 6
 
     def __init__(self, hub):
         self.hub = hub
+
+    def drop(self, *_):
+        pass
+
+    def close(self):
+        pass
 
     def send(self, line):
         self.hub.tell({"do": line})
 
 
-class Wire:
-    """A real serial port, or the emulator's network socket."""
+class Trouble(Exception):
+    """Something that the user can fix, in one plain sentence."""
 
-    def __init__(self, hub, kind, read, write):
-        self.hub, self.kind, self.read, self.write = hub, kind, read, write
+
+PULLED = "The cable is out: plug it in again, and Keyway goes on by itself."
+SILENT = "The board is silent: is it on, is the firmware flashed, and do PA2 to RXD, PA3 to TXD and ground to ground sit right?"
+RUBBISH = "Something answers, but it is rubbish: is the speed 115200 baud, and is ground connected?"
+STRANGER = "Something answers, but it isn't Keyway: is this the right port?"
+RESTART = "The board restarted: try that again."
+
+
+def cp2102():
+    """The names of the ports with a CP2102. Bluetooth ports have no USB numbers, so they never match."""
+    from serial.tools import list_ports
+    return sorted(p.device for p in list_ports.comports() if (p.vid, p.pid) == (0x10C4, 0xEA60))
+
+
+class Port:
+    """A serial port. read gives what has arrived, or b"" after 0.1 s. After a pulled cable, both raise OSError."""
+
+    def __init__(self, name):
+        import serial
+        self.name = name
+        try:
+            self.s = serial.Serial(name, 115200, timeout=0.1, write_timeout=2)
+        except (OSError, ValueError) as e:
+            if "PermissionError" in str(e):
+                raise Trouble(f"{name} is busy: close the other Keyway window, or any other program that uses this port.") from None
+            if "FileNotFoundError" in str(e):
+                raise Trouble(f"{name} isn't there: is the CP2102 plugged in, and is this the right number?") from None
+            raise Trouble(f"{name} doesn't open: {e}") from None
+
+    def read(self):
+        return self.s.read(self.s.in_waiting or 1)  # for a larger number, Windows waits until the time is over
+
+    def write(self, data):
+        self.s.write(data)
+
+    def close(self):
+        self.s.close()
+
+
+class Emulator:
+    """The real firmware in QEMU. It looks like a Port."""
+
+    name = "the emulator"
+
+    def __init__(self):
+        program = shutil.which("qemu-system-arm") or shutil.which("qemu-system-arm", path=r"C:\Program Files\qemu")
+        if not program:
+            raise Trouble("QEMU isn't installed: use start without --emu, or get QEMU from qemu.org.")
+        if not (HERE / "firmware" / "keyway-emu.elf").is_file():
+            raise Trouble("The firmware for the emulator isn't built yet: run bash build.sh first.")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            free = s.getsockname()[1]
+        # nodelay: without it, Windows holds back single characters. cwd: QEMU gets no path that it can misread.
+        self.q = subprocess.Popen([program, "-M", "netduinoplus2", "-kernel", "keyway-emu.elf", "-display", "none", "-monitor", "none", "-serial", "null",
+                                   "-serial", f"tcp:127.0.0.1:{free},server=on,wait=on,nodelay=on"], cwd=HERE / "firmware", stderr=subprocess.DEVNULL)
+        atexit.register(self.q.kill)
+        for _ in range(80):
+            try:
+                self.s = socket.create_connection(("127.0.0.1", free))
+                break
+            except OSError:
+                time.sleep(0.25)
+        else:
+            self.q.kill()
+            raise Trouble("The emulator didn't start.")
+        self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.s.settimeout(0.1)
+
+    def read(self):
+        try:
+            data = self.s.recv(4096)
+        except socket.timeout:
+            return b""
+        if not data:
+            raise OSError("closed")
+        return data
+
+    def write(self, data):
+        self.s.sendall(data)
+
+    def close(self):
+        self.s.close()
+        self.q.kill()
+        self.q.wait()
+
+
+def greet(link):
+    """Is Keyway at the other end? Returns the answer to hello, or closes the link and raises Trouble.
+    The empty line comes first: it ends a half line that an earlier program left in the board."""
+    seen = got = b""
+    try:
+        for line in b"\n", b"hello\n":
+            link.write(line)
+            got, quiet, end = b"", time.monotonic() + 1.5, time.monotonic() + 4
+            while time.monotonic() < min(quiet, end) and not got.endswith(b"\n~irq 6\n"):  # hello has 6 letters with its line end
+                more = link.read()
+                if more:
+                    got, quiet = got + more, time.monotonic() + 0.3  # 0.3 s without a byte is the end
+            seen += got
+    except OSError:
+        link.close()
+        raise Trouble(PULLED) from None
+    for line in got.splitlines():
+        if line.startswith(b'{"r":"hello"') and line.endswith(b"}"):
+            return json.loads(line)
+    link.close()
+    if not seen.strip():
+        raise Trouble(SILENT)
+    raise Trouble(RUBBISH if sum(b > 126 or b < 9 for b in seen) * 5 > len(seen) else STRANGER)
+
+
+class Wire:
+    """The real board or the emulator. After any trouble it opens the link again by itself."""
+
+    PATIENCE = 3  # seconds. The slowest answer takes a quarter of a second
+    LONGEST = 8192  # no line is longer. The longest is an OFP file: 2,048 letters, and two for some of them
+
+    def __init__(self, hub, kind, connect):
+        self.hub, self.kind, self.connect, self.why, self.count = hub, kind, connect, None, None
+        self.over = False
+        self.link = connect()
+        greet(self.link)
         threading.Thread(target=self.listen, daemon=True).start()
 
+    @property
+    def name(self):
+        return self.link.name
+
     def send(self, line):
-        self.write(line.encode("ascii", "replace") + b"\n")
+        try:
+            self.link.write(line.encode("ascii", "replace") + b"\n")
+        except OSError:
+            self.drop(PULLED, "reconnects")
+
+    def drop(self, why, count=None):
+        """The link can't be used any more. Whoever waits for an answer hears it at once."""
+        if not self.why:
+            self.why, self.count = why, count
+            self.hub.lost(why, count)
 
     def listen(self):
         rest = b""
         while True:
             try:
-                data = self.read()
+                *lines, rest = (rest + self.link.read()).split(b"\n")
+                for x in lines:
+                    self.hear(x.decode("ascii", "replace").strip())
+                if len(rest) > self.LONGEST:
+                    self.drop(RUBBISH)
             except OSError:
-                data = None
-            if data is None or data == b"" and self.kind == "emulated":
-                self.hub.tell({"lost": True})
-                return
-            *lines, rest = (rest + data).split(b"\n")
-            for x in lines:
-                self.hub.heard(x.decode("ascii", "replace").strip())
+                if self.over:
+                    return
+                self.drop(PULLED, "reconnects")
+            if self.why:
+                rest = b""
+                self.again()
+
+    def hear(self, line):
+        if line.endswith('{"r":"boot"}'):  # at the end, because half a line from before can stand in front of it
+            self.drop(RESTART, "restarts")
+        elif not self.why and line.isprintable() and line.isascii():
+            self.hub.heard(line)
+
+    def close(self):
+        self.over = True
+        self.link.close()
+
+    def again(self):
+        self.link.close()
+        while not self.over:
+            try:
+                link = self.connect()
+                greet(link)
+            except Trouble as e:
+                self.why = str(e)
+                time.sleep(0.5)
+                continue
+            self.link, self.why = link, None
+            return self.hub.back(self.name, self.count)
 
 
 class Hub:
@@ -89,15 +259,30 @@ class Hub:
 
     def __init__(self):
         self.pages, self.answers, self.lock, self.board = [], queue.Queue(), threading.Lock(), None
+        self.counts = {"reconnects": 0, "restarts": 0}
 
     def tell(self, message):
         for q in list(self.pages):
             q.put(message)
 
     def heard(self, line):
-        self.tell({"line": line})
         if line.startswith("{"):
-            self.answers.put(line)
+            try:
+                self.answers.put(json.loads(line))
+            except ValueError:
+                return self.answers.put({"r": "err", "m": "the board sent a broken line, so try that again"})
+        self.tell({"line": line})
+
+    def lost(self, why, count):
+        print(f"{datetime.datetime.now():%H:%M:%S}  {why}", flush=True)
+        self.tell({"lost": True, "why": why})
+        self.answers.put({"r": "err", "m": why, "lost": count})
+
+    def back(self, name, count):
+        print(f"{datetime.datetime.now():%H:%M:%S}  The board is back on {name}.", flush=True)
+        if count:
+            self.counts[count] += 1
+        self.tell(None)  # ends the stream to each page. The page opens a new one by itself, and shows the board again
 
     def ask(self, line, source):
         with self.lock:
@@ -105,22 +290,37 @@ class Hub:
                 self.answers.get()
             if self.board.kind == "practice" and not self.pages:
                 return {"r": "err", "m": "open http://localhost first: without a board, the page plays the board"}
+            if self.board.why:
+                return {"r": "err", "m": self.board.why, "lost": self.board.count}
             self.tell({"cmd": line, "from": source})
             self.board.send(line)
-            try:
-                return json.loads(self.answers.get(timeout=6))
-            except queue.Empty:
-                return {"r": "err", "m": "the board didn't answer within 6 seconds"}
-            except ValueError:
-                return {"r": "err", "m": "the board sent a broken line"}
+            until = time.monotonic() + self.board.PATIENCE
+            while True:
+                try:
+                    answer = self.answers.get(timeout=max(0, until - time.monotonic()))
+                except queue.Empty:
+                    self.board.drop(SILENT)
+                    return {"r": "err", "m": f"the board didn't answer within {self.board.PATIENCE} seconds"}
+                if answer.get("r") in (line.split(" ")[0], "err"):  # anything else is a late answer to an older command
+                    return answer
 
 
 # ------------------------------------------------------------ the local site
+# The browser runs only the scripts in console/, whatever text the board or a file puts into the page.
+POLICY = ("default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+          "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+class Server(ThreadingHTTPServer):
+    allow_reuse_address = os.name != "nt"  # on Windows, this would let a second Keyway take the same port in silence
+
+
 def site(hub, port):
     kinds = {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}
 
     class Page(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True  # an answer goes out in two pieces, and the second one must not wait
 
         def log_message(self, *_):
             pass
@@ -128,11 +328,18 @@ def site(hub, port):
         def local(self):
             """Refuse other websites: only this computer's own page may talk."""
             here = {f"localhost:{port}", f"127.0.0.1:{port}"}
-            origin = self.headers.get("Origin")
-            return self.headers.get("Host") in here and (origin is None or origin.split("//")[-1] in here)
+            return (self.headers.get("Host") in here and self.headers.get("Origin") in {None, *(f"http://{h}" for h in here)}
+                    and self.headers.get("Sec-Fetch-Site") != "cross-site")
+
+        def refuse(self, code=403):
+            """Then hang up: the rest of a long body could look like a new request, with any headers it likes."""
+            self.close_connection = True
+            return self.give(code, b"{}")
 
         def give(self, code, body, kind="application/json"):
             self.send_response(code)
+            self.send_header("Content-Security-Policy", POLICY)
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Type", kind + "; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
@@ -141,7 +348,7 @@ def site(hub, port):
 
         def do_GET(self):
             if not self.local():
-                return self.give(403, b"{}")
+                return self.refuse()
             path = self.path.split("?")[0]
             if path == "/api/info":
                 return self.give(200, json.dumps({"kind": hub.board.kind}).encode())
@@ -153,10 +360,16 @@ def site(hub, port):
                 self.end_headers()
                 q = queue.Queue()
                 hub.pages.append(q)
+                if hub.board.why:
+                    q.put({"lost": True, "why": hub.board.why})
                 try:
+                    self.wfile.write(b"retry: 300\n\n")  # the page comes back 0.3 s after the stream ends
                     while True:
                         try:
-                            text = "data: " + json.dumps(q.get(timeout=10)) + "\n\n"
+                            message = q.get(timeout=10)
+                            if message is None:
+                                break
+                            text = "data: " + json.dumps(message) + "\n\n"
                         except queue.Empty:
                             text = ": still here\n\n"
                         self.wfile.write(text.encode())
@@ -174,64 +387,90 @@ def site(hub, port):
             return self.give(200, file.read_bytes(), kinds[file.suffix])
 
         def do_POST(self):
-            body = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 100_000)).decode("utf-8", "replace")
+            size = self.headers.get("Content-Length", "")
+            size = int(size) if size.isascii() and size.isdigit() else 0
+            body = self.rfile.read(min(size, 100_000)).decode("utf-8", "replace")
             if not self.local():
-                return self.give(403, b"{}")
+                return self.refuse()
+            if size > 100_000 or self.headers.get("Transfer-Encoding"):
+                return self.refuse(413)
             if self.path == "/api/cmd":
                 line = body.splitlines()[0].rstrip()[:470] if body.strip() else ""
                 source = "page" if self.headers.get("Origin") else "script"
                 return self.give(200, json.dumps(hub.ask(line, source)).encode())
             if self.path == "/api/answer" and hub.board.kind == "practice":
-                hub.answers.put(body)
+                hub.heard(body)
                 return self.give(200, b"{}")
             return self.give(404, b"{}")
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Page)
+    return Server(("127.0.0.1", port), Page)
 
 
-def start(a):
+def real(name):
+    """Returns the function that opens the board's port, now and after a pulled cable. In another USB socket,
+    Windows can give the CP2102 another number. So if the old one is gone, one that wasn't there before is fine."""
+    others = set(cp2102()) - {name}
+
+    def connect():
+        here = cp2102()
+        new = [n for n in here if n not in others]
+        return Port(new[0] if name not in here and len(new) == 1 else name)
+    return connect
+
+
+def which(found):
+    print("More than one CP2102 is plugged in: " + ", ".join(found))
+    while True:
+        try:
+            answer = input("Which one is the board? ").strip().upper()
+        except EOFError:
+            raise Trouble(f"More than one CP2102 is plugged in: say which one is the board, for example --port {found[0]}") from None
+        for name in found:
+            if answer in (name.upper(), name.upper().removeprefix("COM")):
+                return name
+
+
+def find_board(a, hub):
+    if a.emu:
+        return Wire(hub, "emulated", Emulator)
+    if a.practice:
+        return Practice(hub)
+    name = a.port
+    try:
+        found = cp2102()
+    except ImportError:
+        tip = f'"{sys.executable}" -m pip install pyserial'
+        if name:
+            raise Trouble(f"The real board needs pyserial. Please run this once: {tip}") from None
+        print(f"The page plays the board. For a real board, please run this once: {tip}")
+        return Practice(hub)
+    if not name and not found:
+        print("No CP2102 is plugged in, so the page plays the board.")
+        return Practice(hub)
+    if not name:
+        name = found[0] if len(found) == 1 else which(found)
+        print(f"Found the CP2102 on {name}.")
+    return Wire(hub, "real", real(name))
+
+
+def opened(a):
+    """The hub with its board, and the local site."""
     hub = Hub()
-    emulator = None
-    if a.port:
-        try:
-            import serial
-        except ImportError:
-            sys.exit("Please run this once: pip install pyserial")
-        try:
-            wire = serial.Serial(a.port, 115200, timeout=0.05)
-        except serial.SerialException as e:
-            sys.exit(f"I can't open {a.port}: {e}\nClose any other program that uses this port.")
-        hub.board = Wire(hub, "real", lambda: wire.read(4096), wire.write)
-    elif a.emu:
-        program = shutil.which("qemu-system-arm")
-        if not program:
-            sys.exit("QEMU isn't installed. Use start without --emu, or get QEMU from qemu.org.")
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            free = s.getsockname()[1]
-        emulator = subprocess.Popen([program, "-M", "netduinoplus2", "-kernel", str(HERE / "firmware" / "keyway-emu.elf"), "-display", "none",
-                                     "-monitor", "none", "-serial", "null", "-serial", f"tcp:127.0.0.1:{free},server=on,wait=on"], stderr=subprocess.DEVNULL)
-        for _ in range(80):
-            try:
-                link = socket.create_connection(("127.0.0.1", free))
-                break
-            except OSError:
-                time.sleep(0.25)
-        else:
-            emulator.kill()
-            sys.exit("The emulator didn't start.")
-        hub.board = Wire(hub, "emulated", lambda: link.recv(4096), link.sendall)
-        time.sleep(0.4)
-    else:
-        hub.board = Practice(hub)
     try:
         server = site(hub, a.http)
     except OSError:
-        if emulator:
-            emulator.kill()
-        sys.exit(f"Port {a.http} is busy. Is Keyway already running?")
-    what = {"practice": "practice board, inside the page", "real": f"real board on {a.port}", "emulated": "real firmware on an emulated ARM chip"}
-    print(f"Keyway is running: {what[hub.board.kind]}\nOpen   http://localhost:{a.http}\nStop   Ctrl+C\n\nNow try this in a second window:  python keyway.py break")
+        sys.exit(f"Keyway is already running, or another program uses port {a.http}. Try http://localhost:{a.http}, or add --http {a.http + 1}")
+    try:
+        hub.board = find_board(a, hub)
+    except Trouble as e:
+        sys.exit(str(e))
+    return hub, server
+
+
+def start(a):
+    hub, server = opened(a)
+    what = {"practice": "practice board, inside the page", "real": f"real board on {hub.board.name}", "emulated": "real firmware on an emulated ARM chip"}
+    print(f"Keyway is running: {what[hub.board.kind]}\nOpen   http://localhost:{a.http}\nStop   Ctrl+C\n\nNow try this in a second window:  python keyway.py break", flush=True)
     if not a.quiet:
         import webbrowser
         webbrowser.open(f"http://localhost:{a.http}")
@@ -240,20 +479,26 @@ def start(a):
     except KeyboardInterrupt:
         print("\nStopped.")
     finally:
-        if emulator:
-            emulator.kill()
+        hub.board.close()
 
 
 # ------------------------------------------------------------- the commands
-def ask(a, line):
-    r = urllib.request.Request(f"http://127.0.0.1:{a.http}/api/cmd", line.encode())
+def post(a, line):
+    link = http.client.HTTPConnection("127.0.0.1", a.http, timeout=10)  # not urllib: that one can go through a proxy
     try:
-        with urllib.request.urlopen(r, timeout=10) as f:
-            answer = json.load(f)
-    except (urllib.error.URLError, OSError):
+        link.request("POST", "/api/cmd", line.encode())
+        return json.loads(link.getresponse().read())
+    finally:
+        link.close()
+
+
+def ask(a, line):
+    try:
+        answer = post(a, line)
+    except (OSError, http.client.HTTPException, ValueError):
         sys.exit("Keyway isn't running. Start it first in another window:  python keyway.py start")
     if answer.get("r") == "err":
-        sys.exit("The board says: " + answer["m"])
+        sys.exit(answer["m"] if "lost" in answer else "The board says: " + answer["m"])
     return answer
 
 
@@ -367,8 +612,10 @@ def main():
     p.add_argument("--http", type=int, default=8765, help="port of the local page (8765)")
     s = p.add_subparsers(dest="what", required=True, metavar="command")
     x = s.add_parser("start", help="start the console")
-    x.add_argument("--port", help="serial port of the real board, such as COM5")
-    x.add_argument("--emu", action="store_true", help="run the firmware on an emulated ARM chip")
+    where = x.add_mutually_exclusive_group()
+    where.add_argument("--port", help="serial port of the real board, such as COM5; without it, Keyway looks for the CP2102")
+    where.add_argument("--emu", action="store_true", help="run the firmware on an emulated ARM chip")
+    where.add_argument("--practice", action="store_true", help="the page plays the board, even if one is plugged in")
     x.add_argument("--quiet", action="store_true", help="don't open the browser")
     x.set_defaults(go=start)
     x = s.add_parser("break", help="break random bytes")
@@ -393,7 +640,10 @@ def main():
     x = s.add_parser("plug", help="put a library card, 1 to 6, on the stick")
     x.add_argument("card", type=int, choices=range(1, 7))
     x.set_defaults(go=lambda a: (ask(a, f"plug {a.card}"), show_check(a)))
+    for x in s.choices.values():
+        x.add_argument("--http", type=int, default=argparse.SUPPRESS, help=argparse.SUPPRESS)  # also after the command
     a = p.parse_args()
+    sys.stdout.reconfigure(errors="replace")  # an old code page can't stop the show
     a.go(a)
 
 

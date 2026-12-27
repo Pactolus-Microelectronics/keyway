@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""Does keyway.py survive a bad day? A fake serial port does the harm: tests/fake/serial.
+Needs Node.js, and no board. Run: python tests/test_keyway.py"""
+import argparse
+import contextlib
+import http.client
+import io
+import json
+import os
+import pathlib
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+FAKE = ROOT / "tests" / "fake"
+sys.path[:0] = [str(FAKE), str(ROOT)]
+import keyway  # noqa: E402
+import serial  # noqa: E402
+
+assert pathlib.Path(serial.__file__).parent == FAKE / "serial", "these tests must never open a real port"
+CARD = (ROOT / "cards" / "teamgroup-6000.spd").read_bytes()
+LAPTOP = "COM3=bluetooth COM4=bluetooth COM5=cp2102 COM6=bluetooth"
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def soon(true, seconds=3.0):
+    """Waits until true() is true. Returns the seconds that it took, or fails."""
+    start = time.monotonic()
+    while not true():
+        if time.monotonic() - start > seconds:
+            raise AssertionError(f"this didn't happen within {seconds} s")
+        time.sleep(0.005)
+    return time.monotonic() - start
+
+
+class Page:
+    """A page that listens. Like a browser, it opens the stream again when it ends."""
+
+    def __init__(self, port):
+        self.port, self.heard, self.streams = port, [], 0
+        threading.Thread(target=self.listen, daemon=True).start()
+        soon(lambda: self.streams)
+
+    def listen(self):
+        while True:
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+                c.request("GET", "/api/events")
+                r = c.getresponse()
+                self.streams += 1
+                for line in r:
+                    if line.startswith(b"data: "):
+                        self.heard.append(json.loads(line[6:]))
+            except OSError:
+                return
+            time.sleep(0.1)
+
+
+class Bench(unittest.TestCase):
+    def begin(self, ports=LAPTOP, **options):
+        serial.world.__init__(ports)
+        self.a = argparse.Namespace(**{"port": None, "emu": False, "practice": False, "http": free_port(), **options})
+        self.said = io.StringIO()
+        said = contextlib.redirect_stdout(self.said)
+        said.__enter__()
+        self.addCleanup(said.__exit__, None, None, None)
+        self.hub, server = keyway.opened(self.a)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(self.hub.board.close)
+        self.world = serial.world
+        return self.world.board
+
+    def ask(self, line):
+        return keyway.post(self.a, line)
+
+    def trouble(self, ports, **options):
+        """The one sentence that ends the program."""
+        with self.assertRaises(SystemExit) as e:
+            self.begin(ports, **options)
+        self.assertNotIn("\n", str(e.exception))
+        return str(e.exception)
+
+    def healthy(self):
+        self.assertEqual(self.ask("plug 1"), {"r": "plug", "s": 1})
+        self.assertEqual(bytes.fromhex(self.ask("dump 8")["hex"]), CARD)
+
+
+class Finding(Bench):
+    def test_takes_the_cp2102_and_never_touches_bluetooth(self):
+        self.begin()
+        self.healthy()
+        self.assertIn("Found the CP2102 on COM5.", self.said.getvalue())
+        self.assertEqual(set(self.world.opened), {"COM5"})
+
+    def test_without_a_board_the_page_plays_it(self):
+        self.begin("COM3=bluetooth COM4=bluetooth")
+        self.assertEqual(self.hub.board.kind, "practice")
+        self.assertIn("No CP2102 is plugged in", self.said.getvalue())
+        self.assertEqual(self.world.opened, [])
+
+    def test_practice_leaves_the_board_alone(self):
+        self.begin(practice=True)
+        self.assertEqual((self.hub.board.kind, self.world.opened), ("practice", []))
+
+    def test_asks_when_there_are_several(self):
+        for typed in "7", "com7", "COM7":
+            with mock.patch("builtins.input", side_effect=["", "COM3", typed]):
+                self.begin("COM3=bluetooth COM5=cp2102 COM7=cp2102")
+            self.assertEqual(self.world.opened, ["COM7"])
+
+    def test_several_and_nobody_to_ask(self):
+        with mock.patch("builtins.input", side_effect=EOFError):
+            self.assertIn("say which one is the board, for example --port COM5", self.trouble("COM5=cp2102 COM7=cp2102"))
+
+    def test_one_plain_sentence_for_each_trouble(self):
+        self.assertIn("COM5 is busy", self.trouble("COM5=busy", port="COM5"))
+        self.assertIn("COM9 isn't there", self.trouble(LAPTOP, port="COM9"))
+        self.assertIn("The board is silent", self.trouble("COM5=silent", port="COM5"))
+        self.assertIn("it is rubbish", self.trouble("COM5=rubbish", port="COM5"))
+        self.assertIn("it isn't Keyway", self.trouble("COM5=stranger", port="COM5"))
+        self.assertEqual(serial.world.open, {})  # and the port is free again
+
+    def test_without_pyserial(self):
+        env = {**os.environ, "PYTHONPATH": str(FAKE), "KW_FAKE": "missing"}
+        r = subprocess.run([sys.executable, str(ROOT / "keyway.py"), "start", "--port", "COM5"], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertRegex(r.stderr, r'^The real board needs pyserial. Please run this once: ".*python.*" -m pip install pyserial\n$')
+
+    def test_a_second_keyway_on_the_same_page_port(self):
+        self.begin()
+        self.assertIn("already running", self.trouble(LAPTOP, http=self.a.http))
+
+
+class Faults(Bench):
+    def test_half_a_line_in_the_board_from_before(self):
+        serial.world.__init__(LAPTOP)
+        port = serial.Serial("COM5")
+        port.write(b"poke 85")
+        port.close()
+        board = serial.world.board
+        with mock.patch.object(serial.world, "__init__", lambda *_: None):
+            self.begin()
+        self.assertIs(self.world.board, board)
+        self.healthy()
+
+    def test_answers_are_fast(self):
+        self.begin()
+        start = time.monotonic()
+        for i in range(100):
+            self.ask("src")
+        self.assertLess(time.monotonic() - start, 5)  # a read that waits for its whole time needs 10 s
+
+    def test_cable_pulled_in_the_middle_of_a_line(self):
+        board = self.begin()
+        page = Page(self.a.http)
+        board.plan = [(b'"hex":"', "pull")]
+        start = time.monotonic()
+        r = self.ask("dump 8")
+        self.assertLess(time.monotonic() - start, 1)
+        self.assertEqual((r["r"], r["m"], r["lost"]), ("err", keyway.PULLED, "reconnects"))
+        soon(lambda: any(m.get("lost") for m in page.heard))
+        self.assertIn("lost", self.ask("check"))  # still out: an answer at once, in plain words
+        streams = page.streams
+        self.world.ports["COM5"] = "cp2102"
+        soon(lambda: not self.hub.board.why)
+        soon(lambda: page.streams > streams)  # a new stream: the page shows the board again
+        self.healthy()
+        self.assertEqual(self.hub.counts, {"reconnects": 1, "restarts": 0})
+
+    def test_cable_pulled_while_nothing_happens(self):
+        self.begin()
+        page = Page(self.a.http)
+        self.world.pull("COM5")
+        soon(lambda: any(m.get("lost") for m in page.heard), 1)
+
+    def test_a_page_that_opens_while_the_cable_is_out(self):
+        self.begin()
+        self.world.pull("COM5")
+        soon(lambda: self.hub.board.why)
+        page = Page(self.a.http)
+        soon(lambda: any(m.get("lost") for m in page.heard), 1)
+
+    def test_five_pulls(self):
+        board = self.begin()
+        for i in range(5):
+            board.plan = [(b"~", "pull")]
+            self.assertEqual(self.ask("check")["r"], "err")
+            self.world.ports["COM5"] = "cp2102"
+            soon(lambda: not self.hub.board.why)
+        self.healthy()
+        self.assertEqual(self.hub.counts["reconnects"], 5)
+
+    def test_another_usb_socket_gives_another_number(self):
+        self.begin("COM5=cp2102 COM9=cp2102", port="COM5")
+        self.world.pull("COM5")
+        soon(lambda: self.hub.board.why)
+        time.sleep(1)
+        self.assertNotIn("COM9", self.world.opened)  # it was there before, so it is something else
+        self.world.ports["COM7"] = "cp2102"
+        soon(lambda: not self.hub.board.why)
+        self.assertEqual(self.hub.board.name, "COM7")
+        self.healthy()
+
+    def test_restart_in_the_middle_of_an_answer(self):
+        board = self.begin()
+        self.ask("poke 854 00")
+        board.plan = [(b"~crc 1", "restart")]
+        r = self.ask("check")
+        self.assertEqual((r["r"], r["m"], r["lost"]), ("err", keyway.RESTART, "restarts"))
+        soon(lambda: not self.hub.board.why)
+        self.healthy()
+        self.assertEqual(self.hub.counts, {"reconnects": 0, "restarts": 1})
+
+    def test_the_board_falls_asleep_and_wakes_up(self):
+        board = self.begin()
+        board.plan = [(b'"ok"', "sleep")]
+        self.assertEqual(self.ask("check")["m"], "the board didn't answer within 3 seconds")
+        self.assertEqual(self.ask("check")["m"], keyway.SILENT)
+        board.asleep = False
+        soon(lambda: not self.hub.board.why, 5)
+        self.healthy()
+
+    def test_rubbish_in_a_line(self):
+        board = self.begin()
+        page = Page(self.a.http)
+        for noise in b"\xff\xfe\x00\x80", b'"', b"\n", b"<script>alert(1)</script>\n", b"\r\n{\n":
+            with self.subTest(noise):
+                board.plan = [(b'{"r":"check","ok":15,"calc":[', noise)]
+                self.assertEqual(self.ask("check")["r"], "err")
+                soon(lambda: not self.hub.board.why, 5)
+                self.healthy()
+        for m in page.heard:
+            if "line" in m and m["line"].startswith("{"):
+                json.loads(m["line"])  # the page never sees a broken answer
+
+    def test_a_line_without_an_end(self):
+        board = self.begin()
+        board.plan = [(b'"calc":[', b"A" * 100_000)]
+        self.assertEqual(self.ask("check")["m"], keyway.RUBBISH)
+        soon(lambda: not self.hub.board.why, 6)
+        self.healthy()
+
+    def test_closing_ends_the_link_for_good(self):
+        self.begin()
+        self.hub.board.close()
+        time.sleep(0.8)
+        self.assertEqual((self.world.open, len(self.world.opened)), ({}, 1))
+
+
+class Web(Bench):
+    def request(self, method, path, body=None, **headers):
+        c = http.client.HTTPConnection("127.0.0.1", self.a.http, timeout=5)
+        c.request(method, path, body, {k.replace("_", "-"): v for k, v in headers.items()})
+        r = c.getresponse()
+        return r.status, r.headers, r.read()
+
+    def test_other_websites_cannot_send_commands(self):
+        board = self.begin()
+        before, me = len(board.commands), f"localhost:{self.a.http}"
+        for headers in ({"Origin": "https://example.com"}, {"Origin": "null"}, {"Origin": f"https://{me}"}, {"Origin": f"http://{me}.example.com"},
+                        {"Origin": "http://localhost:1"}, {"Host": "example.com"}, {"Host": f"example.com:{self.a.http}"}, {"Sec-Fetch-Site": "cross-site"}):
+            with self.subTest(headers):
+                self.assertEqual(self.request("POST", "/api/cmd", "heal", **headers)[0], 403)
+                self.assertEqual(self.request("GET", "/api/info", **headers)[0], 403)
+        self.assertEqual(self.request("GET", "/api/cmd?heal")[0], 404)
+        self.assertEqual(len(board.commands), before)
+        self.assertEqual(self.request("POST", "/api/cmd", "heal", Origin=f"http://{me}", Host=me)[0], 200)
+
+    def test_a_long_body_cannot_hide_a_second_request(self):
+        """The server reads 100,000 bytes at most. What follows must not count as a new request."""
+        board = self.begin()
+        before = len(board.commands)
+        hidden = f"POST /api/cmd HTTP/1.1\r\nHost: localhost:{self.a.http}\r\nContent-Length: 4\r\n\r\nheal"
+        for origin in "Origin: https://example.com\r\n", "":
+            body = "x" * 100_000 + hidden
+            with socket.create_connection(("127.0.0.1", self.a.http), timeout=2) as s, contextlib.suppress(OSError):
+                s.sendall(f"POST /nothing HTTP/1.1\r\nHost: localhost:{self.a.http}\r\n{origin}Content-Length: {len(body)}\r\n\r\n{body}".encode())
+                while s.recv(4096):
+                    pass
+        time.sleep(0.3)
+        self.assertEqual(len(board.commands), before)
+
+    def test_strange_sizes(self):
+        self.begin()
+        for size in "-5", "abc", "":
+            self.assertEqual(self.request("POST", "/api/cmd", None, Content_Length=size)[0], 200)
+
+    def test_only_this_computer_can_connect(self):
+        self.begin()
+        own = {i[4][0] for i in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)} - {"127.0.0.1"}
+        for address in own:
+            with self.assertRaises(OSError), socket.create_connection((address, self.a.http), timeout=1):
+                pass
+
+    def test_the_browser_refuses_scripts_from_elsewhere(self):
+        self.begin()
+        policy = dict(x.strip().split(" ", 1) for x in self.request("GET", "/")[1]["Content-Security-Policy"].split(";"))
+        self.assertEqual(policy["default-src"], "'self'")
+        self.assertNotIn("script-src", policy)  # so scripts follow default-src
+
+    def test_the_page_never_builds_html_from_text(self):
+        for name in "app.js", "sim.js":
+            text = (ROOT / "console" / name).read_text("utf-8")
+            self.assertIsNone(re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function|srcdoc", text), name)
+
+
+if __name__ == "__main__":
+    unittest.main(warnings="ignore")

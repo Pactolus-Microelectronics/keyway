@@ -116,7 +116,7 @@ class Board:
             self.old += line.encode("latin-1") + b"\n"
             if line.startswith("~irq "):
                 break
-            if line.startswith('{"r":"boot"'):
+            if line.endswith('{"r":"boot"}'):  # half a line from before can stand in front of it
                 raise Wrong(f"the board restarted during {name}")
             if line.startswith("{"):
                 try:
