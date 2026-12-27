@@ -31,9 +31,12 @@ async function findBridge() {
   if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return;
   try { kind = (await (await fetch('/api/info')).json()).kind; bridge = true; } catch { return; }
   let remote = null, pressed = null; // whose answer comes next: the script's, or the blue button's
+  /* The script's file, as far as we have heard it. null: we missed its beginning. It must stay apart from the page's own file:
+     a slow page hears the answer to its own file when the script's next file has already begun. */
+  let theirs = null;
   const es = new EventSource('/api/events');
   es.onerror = () => link('lost');
-  es.onopen = () => { const lost = $('link').className === 'lost'; link(); queueUp(() => look(lost)); };
+  es.onopen = () => { const lost = $('link').className === 'lost'; theirs = null; link(); queueUp(() => look(lost)); };
   es.onmessage = e => {
     const m = JSON.parse(e.data);
     if (m.lost) { remote = pressed = null; say('Connection lost', m.why); return link('lost'); }
@@ -43,9 +46,11 @@ async function findBridge() {
     else if (line) heard(line);
     if (line?.startsWith('~press ')) pressed = line.slice(7);
     if (line?.[0] === '{' && (pressed || remote)) {
-      const c = pressed || remote; if (pressed) pressed = null; else remote = null;
-      if (c === 'src') { sent = ''; lineNo = [0]; } else if (c.startsWith('src ')) { sent += c.slice(4) + '\n'; lineNo.push(lineNo.length); }
-      else { const text = sent, no = lineNo; queueUp(() => { if (c === 'write' || c === 'make') { sent = text; lineNo = no; } return play(c, JSON.parse(line)); }); }
+      const c = pressed || remote, a = JSON.parse(line); if (pressed) pressed = null; else remote = null;
+      if (c === 'src') theirs = ''; else if (c.startsWith('src ')) { if (theirs !== null) theirs += c.slice(4) + '\n'; }
+      else if (c !== 'write' && c !== 'make') queueUp(() => play(c, a));
+      else if (a.err) log('The board refused the script\u2019s file', `${REASON[a.err] || 'error ' + a.err}. The card wasn\u2019t changed`, [], ['cpu']); // the script says it to the person who sent it
+      else { const text = theirs; queueUp(async () => { sent = text ?? (await send('file')).text; return play(c, a); }); }
     }
   };
 }

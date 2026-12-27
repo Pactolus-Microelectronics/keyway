@@ -8,6 +8,8 @@
   alone COMMAND       the same while the cable is out, so nobody hears it
   after THIS|COMMAND  the same, once, right after the answer to THIS: nothing can come between them
   restart             the board starts again, and its memory is new
+  hang up             the stream to each page ends, and the page opens a new one 0.3 s later
+  slow 15             from now on the board needs 15 ms more for each command, as a slow computer or a real cable
 """
 import os
 import pathlib
@@ -22,7 +24,8 @@ import keyway  # noqa: E402
 import serial  # noqa: E402
 
 assert pathlib.Path(serial.__file__).parent == HERE / "serial", "this must never open a real port"
-begin, state = serial.Board.__init__, {"real": b"", "gone at": None, "after": None}
+hubs, hub_begin = [], keyway.Hub.__init__
+begin, state = serial.Board.__init__, {"real": b"", "gone at": None, "after": None, "slow": 0}
 
 
 def pressed(run, command):
@@ -36,6 +39,7 @@ def disguised(board):
     def answer(line):
         if state["gone at"] and line.startswith(state["gone at"]):  # the F-RAM stops answering just now
             state["real"], state["gone at"] = b"5,8,11,12", None
+        time.sleep(state["slow"] / 1000)
         out = run(line).replace(b'"real":[]', b'"real":[%s]' % state["real"])
         if state["after"] and line == state["after"][0]:
             command, state["after"] = state["after"][1], None
@@ -50,6 +54,11 @@ def port():
     return serial.world.open["COM5"]
 
 
+def noted(hub, *rest):
+    hubs.append(hub)
+    hub_begin(hub, *rest)
+
+
 def hands():
     world = serial.world
     for text in sys.stdin:
@@ -59,6 +68,10 @@ def hands():
             state["real"] = rest
         elif word == "gone":
             state["gone at"] = rest
+        elif word == "hang":
+            hubs[0].tell(None)
+        elif word == "slow":
+            state["slow"] = int(rest)
         elif word == "after":
             state["after"] = rest.split(b"|")
         elif word == "plan":
@@ -76,6 +89,6 @@ def hands():
             port().push(world.board.run(b"\x01"))
 
 
-serial.Board.__init__ = disguised
+serial.Board.__init__, keyway.Hub.__init__ = disguised, noted
 threading.Thread(target=hands, daemon=True).start()
 sys.exit(keyway.main())

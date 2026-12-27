@@ -1,8 +1,9 @@
 // Does the page tell the truth about the board? A real browser without a window plays the show, and a fake serial port
 // does the harm. Needs Python, and Microsoft Edge or Chrome. Run: node tests/test_page.js [part of a name]
-const assert = require('assert'), fs = require('fs'), net = require('net'), path = require('path'), { spawn } = require('child_process'), { launch, sleep } = require('./fake/edge.js');
+const assert = require('assert'), fs = require('fs'), net = require('net'), os = require('os'), path = require('path'), { spawn } = require('child_process'), { launch, sleep } = require('./fake/edge.js');
 const ROOT = path.join(__dirname, '..'), CARD = fs.readFileSync(ROOT + '/cards/teamgroup-6000.spd'), BARE = '5,8,11,12', ALL = '3,5,6,7,8,9,10,11,12,13';
 const python = process.platform === 'win32' ? 'python' : 'python3';
+const SLOW = +process.env.KW_SLOW || 40; // how many ms a slow browser waits before each question, and again before it hears the answer
 const until = async (true_, what, ms = 15000) => { for (const t = Date.now(); !await true_(); await sleep(30)) assert(Date.now() - t < ms, 'this never happened: ' + what); };
 const freePort = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
@@ -163,14 +164,42 @@ const tests = {
     return s;
   },
   async 'the page and a script send a file at the same time'(b) {
-    const s = await Show.start(b); await s.click('Connect'); await s.act(5);
-    await s.page.eval(`(f => { window.fetch = async (...a) => { await new Promise(r => setTimeout(r, 40)); return f(...a); }; })(window.fetch);
+    const s = await Show.start(b); await s.click('Connect'); await s.act(5); await s.hand('slow 15');
+    await s.page.eval(`(f => { const late = () => new Promise(r => setTimeout(r, ${SLOW})); window.fetch = async (...a) => { await late(); const r = await f(...a); await late(); return r; }; })(window.fetch);
       window.titles = []; new MutationObserver(() => titles.push(document.getElementById('say').textContent)).observe(document.getElementById('say'), { childList: true }); 0`); // a slow browser
     for (let i = 0; i < 4; i++) {
       const other = s.script('write', ROOT + '/cards/teamgroup-6000.ofp.toml'); await sleep(60 * i); await s.press('Write both');
       const [code, said] = await other; assert.strictEqual(code, 0, said); await sleep(100); await s.idle();
       assert.doesNotMatch(await s.page.eval('titles.join()'), /refused|said no|wrong/); assert.match(await s.words(), /One open file, both formats/); assert.strictEqual(await s.honest(), 0); await s.act(5);
     }
+    return s;
+  },
+  async 'the page hears its answer when a script’s file has already begun'(b) {
+    const s = await Show.start(b), box = () => s.page.eval(`document.getElementById('ofp').value`); await s.click('Connect'); await s.act(5);
+    // The answer to the first write waits in the page until it has heard five lines of the script's file. On a slow computer, this happens by itself.
+    await s.page.eval(`{ const parse = JSON.parse, real = window.fetch; let n = 0, go; const five = new Promise(r => go = r); window.wrote = false;
+      JSON.parse = t => { const m = parse(t); if (m?.from === 'script' && m.cmd.startsWith('src ') && ++n === 5) go(); return m; };
+      window.fetch = async (...a) => { const r = await real(...a); if (wrote || !a[1]?.body?.endsWith('\\nwrite')) return r; const j = await r.json(); window.wrote = true; await five; return { json: async () => j }; }; } 0`);
+    await s.press('Write both'); await until(() => s.page.eval('wrote'), 'the board has written the file of the page');
+    const [code, said] = await s.script('write', ROOT + '/cards/teamgroup-6000.ofp.toml'); assert.strictEqual(code, 0, said); await sleep(100); await s.idle();
+    const file = fs.readFileSync(ROOT + '/cards/teamgroup-6000.ofp.toml', 'utf8').split(/\r?\n/).filter(l => l && l[0] !== '#').join('\n');
+    assert.strictEqual((await box()).trim(), file); await s.click('Write both'); assert.match(await s.words(), /One open file, both formats/);
+    return s;
+  },
+  async 'a script’s file that the board refuses stays away from the page'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(5); const before = await s.page.eval(`document.getElementById('ofp').value`), words = await s.words();
+    const file = path.join(os.tmpdir(), `keyway-bad-${process.pid}.toml`); fs.writeFileSync(file, 'ofp = "0.1"\n[[profile]]\ncolour = 3\n');
+    const [code, said] = await s.script('write', file); fs.rmSync(file); assert.strictEqual(code, 1); assert.match(said, /line 3/); await sleep(300); await s.idle();
+    assert.strictEqual(await s.page.eval(`document.getElementById('ofp').value`), before); assert.strictEqual(await s.words(), words); assert.match(await s.text('#log'), /refused the script’s file/);
+    await s.click('Write both'); assert.match(await s.words(), /One open file, both formats/);
+    return s;
+  },
+  async 'the page hears only the end of a script’s file'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(5); await s.hand('slow 60');
+    const other = s.script('write', ROOT + '/cards/teamgroup-6000.ofp.toml'); await until(async () => /src trcd/.test(await s.text('#log')), 'the file has begun');
+    await s.hand('hang up');
+    const [code, said] = await other; assert.strictEqual(code, 0, said); await sleep(200); await s.idle();
+    assert.match(await s.page.eval(`document.getElementById('ofp').value`), /^ofp = "0.1"[^]*speed = 6000[^]*speed = 5600/); await s.click('Write both'); assert.doesNotMatch(await s.words(), /refused/); assert.strictEqual(await s.honest(), 0);
     return s;
   },
   async 'a file that the board refuses'(b) {
