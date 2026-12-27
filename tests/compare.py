@@ -1,14 +1,14 @@
 """Does the firmware on the emulated chip answer exactly like the page's practice board?
 Needs QEMU and Node.js. Run: python tests/compare.py"""
 import json, pathlib, random, socket, subprocess, sys, tempfile, time
-ROOT=pathlib.Path(__file__).resolve().parent.parent; TMP=pathlib.Path(tempfile.mkdtemp())
+ROOT=pathlib.Path(__file__).resolve().parent.parent; folder=tempfile.TemporaryDirectory(); TMP=pathlib.Path(folder.name)  # goes away at the end: the answers hold whole cards
 with socket.socket() as s: s.bind(('127.0.0.1',0)); port=s.getsockname()[1]
-q=subprocess.Popen(['qemu-system-arm','-M','netduinoplus2','-kernel',str(ROOT/'firmware'/'keyway-emu.elf'),'-nographic','-monitor','none','-serial','null','-serial',f'tcp:127.0.0.1:{port},server=on,wait=on,nodelay=on'],stderr=open(TMP/'q.err','w'))
+q=subprocess.Popen(['qemu-system-arm','-M','netduinoplus2','-kernel',str(ROOT/'firmware'/'keyway-emu.elf'),'-nographic','-monitor','none','-serial','null','-serial',f'tcp:127.0.0.1:{port},server=on,wait=on,nodelay=on'],stderr=subprocess.PIPE)
 
 for _ in range(60):
     try: s=socket.create_connection(('127.0.0.1',port)); break
     except OSError: time.sleep(.25)
-else: q.kill(); sys.exit(f"QEMU doesn't answer: {open(TMP/'q.err').read()}")
+else: q.kill(); sys.exit(f"QEMU doesn't answer: {q.communicate()[1].decode()}")
 f=s.makefile('rb')
 assert b'boot' in f.readline()
 BOX=open(ROOT/'cards'/'teamgroup-6000.ofp.toml').read(); src=lambda t:['src']+['src '+l for l in t.splitlines() if l]
