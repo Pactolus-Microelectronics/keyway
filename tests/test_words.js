@@ -37,6 +37,8 @@ function open(change = (_, answers) => answers, card) {
   box.first = board => { if (!fram) { fram = board.fram; if (card) fram.set(card, 8192); } };
   vm.runInContext('{ const run = PracticeBoard.prototype.exec; PracticeBoard.prototype.exec = function (line) { first(this); return change(line, run.call(this, line)); }; }', box);
   vm.runInContext(source['app.js'], box);
+  const titles = []; // all that was said, also what stood there for a moment only
+  Object.defineProperty(find('say'), 'textContent', { get: () => titles.at(-1) ?? '', set: t => titles.push(t) });
   const busy = () => find('acts').children[0].disabled, pause = ms => new Promise(r => setTimeout(r, ms));
   return {
     /* Presses a button, and waits until the page has nothing more to do. */
@@ -50,6 +52,7 @@ function open(change = (_, answers) => answers, card) {
       for (let old; old !== (old = find('log').textContent); ) await pause(150);   // the log is written line by line
     },
     get stick() { return fram.subarray(8192, 9216); }, // the bytes themselves, so a test can also damage them
+    titles,
     get words() { return this.title + ' | ' + this.text; },
     get title() { return find('say').textContent; }, get text() { return find('sub').textContent; }, get log() { return find('log').children.map(l => l.textContent); }, get chip() { return find('bus').textContent; }, get shelf() { return find('view').querySelector('.lib').textContent; },
   };
@@ -105,9 +108,9 @@ async function everyDamage(judge) {
     for (let job; (job = jobs.pop()); ) {
       const [name, was, mask] = job, p = open(undefined, was); assert(BLOCKS.every(b => fits(was, b)), name);
       await p.press('Connect'); DAMAGE.forEach((at, i) => { if (mask >> i & 1) p.stick[at] ^= 0x55; });
-      await p.press('Check', 'heal'); await p.press('Heal'); const heal = p.words, now = Buffer.from(p.stick);
+      await p.press('Check', 'heal'); p.titles.length = 0; await p.press('Heal'); const heal = p.words, titles = p.titles.join(' / '), now = Buffer.from(p.stick);
       await p.press('Check'); const check = p.words; await p.press('Check the card', 'break'); const again = p.words;
-      try { judge({ was, now, mask, heal, check, again, broken: BLOCKS.filter(b => !fits(now, b)).map(b => b[0]) }); } catch (e) { wrong.push(`${name}, damage ${mask}: ${e.message.split('\n')[0]} | ${heal} || ${check}`); }
+      try { judge({ was, now, mask, heal, titles, check, again, broken: BLOCKS.filter(b => !fits(now, b)).map(b => b[0]) }); } catch (e) { wrong.push(`${name}, damage ${mask}: ${e.message.split('\n')[0]} | ${heal} || ${check}`); }
     }
   };
   await Promise.all([...Array(40)].map(one));
@@ -188,6 +191,18 @@ const tests = {
       assert.strictEqual(check, again, 'the same in act 3 and act 4'); assert(check.startsWith('All four keys fit | '), 'the keys');
       assert.strictEqual(/This card is healthy/.test(check), !other.length, 'healthy, or not');
       for (const k of other) if (a[k] && b[k]) assert(check.includes(`${a[k]} is ${b[k]} now`), `it forgets ${k}`); else assert(/profile is missing|new profile/.test(check) && /Before: .*Now: /.test(check), `it forgets ${k}`);
+    });
+  },
+  async 'after Heal: what is broken, why the board stops, and what the box can do'() {
+    await everyDamage(({ was, now, mask, heal, titles, broken }) => {
+      const has = (at, no) => fits(now, BLOCKS[no]) && two(now, at) > 0, amd = has(846, 3), intel = fits(now, BLOCKS[0]) && has(709, 1) && fits(now, BLOCKS[2]), box = JSON.stringify(numbers(was)) === JSON.stringify(numbers(CARD));
+      assert(!/No complete copy/.test(heal) || !amd && !intel, 'a whole copy is left');
+      assert.strictEqual(/AMD\u2019s copy is whole/.test(heal), broken.length > 0 && amd, 'is AMD\u2019s copy whole?');
+      assert.strictEqual(/ box /.test(heal), broken.length > 0 && box, 'the box has the numbers of the stage card only');
+      if (broken.join() === 'XMP header') assert(/Intel\u2019s Profile 1 is empty/.test(heal), 'why only the header stays');
+      if (/second profile/.test(heal)) assert(broken.includes('Profile 2'), 'the second profile');
+      if (/copy repairs/.test(titles)) assert(Object.keys(numbers(now)).some(k => mask >> (k.startsWith('AMD') ? 3 : +k.split(' ')[1]) & 1), `nothing was copied: ${titles}`);
+      if (/names were lost/.test(heal)) assert(was.subarray(640, 704).some(Boolean), 'an empty header had no names');
     });
   },
   async 'the same card again, and then another one'() {

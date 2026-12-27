@@ -389,25 +389,34 @@ function healthy(next, diff) {
   const fine = differ(704, 960);
   return ['The card is healthy again', fine ? `${fine} byte${fine > 1 ? 's' : ''} differ${fine > 1 ? '' : 's'} from the original, but every key fits: this maker chose some finer values by itself.` : differ(640, 704) ? 'The profiles have all their old bytes.' : 'Every byte is the same as before the damage.'];
 }
-/* True for every mix of blocks: a twin can be damaged too, or it was never there. And the header and EXPO need all the profiles. */
-const stillBroken = left => `${names(left)} ${left & left - 1 ? 'are' : 'is'} still broken. No complete copy of the numbers is left, so the board doesn\u2019t guess. The numbers on the box can bring them back.`;
+/* What a heal has left, and why (core/src/heal.rs). A key that fits is not enough: an empty block has one too. */
+function stillBroken(left, next) {
+  const has = i => fits(next, PLACES[i].block) && numbers(next, PLACES[i]), amd = has(2) ? 'AMD\u2019s copy is whole, but ' : '';
+  const why = amd && left & 4 ? `${amd}without a second profile. ${left & 1 ? 'So nobody can say if there was one here, and the board doesn\u2019t guess.' : 'So the board can\u2019t rebuild this one.'}`
+    : left === 1 ? `${amd}Intel\u2019s Profile 1 is empty, and the board makes the header from that one.`
+    : (left & 5) === 5 && has(0) ? 'Profile 1 is whole, but nobody can say if there was a second one, so the board doesn\u2019t guess.'
+    : 'No complete copy of the numbers is left, so the board doesn\u2019t guess.';
+  // The box is the one of card 1. It gives the numbers back only if this card had them.
+  return `${names(left)} ${left & left - 1 ? 'are' : 'is'} still broken. ${why}` + (origin && stick === 1 && thumbs[1] && !compare(thumbs[1], origin) ? ' The numbers on the box can bring them back.' : '');
+}
 async function showHeal(a) {
   if (act !== 'heal') go('heal');
   const next = await fetchCard();
   if (!a.broken) { const d = origin && compare(origin, next); say('Nothing to repair', d ? `${d.title}. ${d.text}` : 'Every key fits. Break something first.'); return; }
   if (a.healed && thumbs[9]) thumbs[9].set([a.broken, a.healed, a.left, 1], (a.repairs - 1) % 256 * 4); // the entry that the board has just made in its repair log
   if (a.healed) {
-    say(a.healed & 8 && a.healed !== 15 ? 'Intel\u2019s copy repairs AMD\u2019s' : a.healed & 6 ? 'AMD\u2019s copy repairs Intel\u2019s' : 'The profiles repair the header', 'Every gold number is copied from the healthy twin. Then the board writes a new checksum.');
+    if (a.healed > 1 && !PLACES.some(p => a.healed >> BLOCKS.indexOf(p.block) & 1 && numbers(next, p))) say('An empty part is empty again', 'There was no profile, so no number is copied.');
+    else say(a.healed & 8 && a.healed !== 15 ? 'Intel\u2019s copy repairs AMD\u2019s' : a.healed & 6 ? 'AMD\u2019s copy repairs Intel\u2019s' : 'The profiles repair the header', 'Every gold number is copied from the healthy twin. Then the board writes a new checksum.');
     tell(''); verdict = 0; kd = -600; drawLock();
     await flights(next, a.healed);
     for (let q = 640; q < 960; q++) if (card[q] !== next[q]) { card[q] = next[q]; paint(q, 'new'); if (q % 4 === 0) await wait(10); }
     const list = BLOCKS.filter((_, i) => a.healed >> i & 1), all = list.reduce((s, b) => s + b.len, 0), same = list.reduce((s, b) => { for (let q = b.at; q < b.at + b.len; q++) s += next[q] === origin?.[q]; return s; }, 0), diff = origin && compare(origin, next);
     await wait(350); const c = await send('check'); await showCheck(c);
     tell(origin ? `${same} of ${all} bytes are back` : '');
-    const [title, text] = a.left ? [`Repaired: ${names(a.healed)}`, stillBroken(a.left) + (diff ? ` ${diff.text}${diff.from}` : '')] : healthy(next, diff);
-    say(title, text + (a.names ? ' The profile names were lost with the header, so they are new.' : ''));
+    const [title, text] = a.left ? [`Repaired: ${names(a.healed)}`, stillBroken(a.left, next) + (diff ? ` ${diff.text}${diff.from}` : '')] : healthy(next, diff);
+    say(title, text + (a.names && !(origin && !origin.subarray(640, 704).some(Boolean)) ? ' The profile names were lost with the header, so they are new.' : ''));
     if (!a.left && !origin) { ref = next.slice(); rowsPaint(); }
-  } else { card = next; say('The board can\u2019t repair this', stillBroken(a.left)); }
+  } else { card = next; say('The board can\u2019t repair this', stillBroken(a.left, next)); }
 }
 /* Is this file the one of the box? A script can write another one while the page shows Heal. Then act 5 shows it. */
 const bare = t => t.split('\n').map(l => ascii(l).trim()).filter(l => l && l[0] !== '#').join('\n'), isBox = () => bare(sent) === bare(KW_BOX);
