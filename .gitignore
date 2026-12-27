@@ -6,3 +6,7 @@ firmware/cards.h
 *.bin
 *.map
 console/cards-private.js
+# The laptop tests of the firmware, and the pictures of the screen that they draw.
+*_test
+*_test.exe
+oled-*.pbm

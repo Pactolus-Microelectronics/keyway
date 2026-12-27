@@ -27,7 +27,9 @@ void uart_init(void) {
 }
 void USART2_IRQHandler(void) {
     uart_interrupts++;
-    if (USART2_SR & 1u << 5) ring[head++] = (uint8_t)USART2_DR;
+    uint32_t sr = USART2_SR;
+    uint8_t c = (uint8_t)USART2_DR;                       /* always read it: that also clears an overrun, which would call us forever */
+    if (sr & 1u << 5) ring[head++] = c;
 }
 void uart_put(char c) {
     while (!(USART2_SR & 1u << 7)) { }
@@ -37,7 +39,7 @@ int uart_line(char *to, int cap) {
     static int n;
     while (tail != head) {
         char c = (char)ring[tail++];
-        if (c == '\r') continue;
+        if (c == '\r' || c == 0) continue;                   /* 0: the wire was low for a moment, for example at power-up */
         if (c == '\n') { to[n < cap ? n : cap - 1] = 0; n = 0; return 1; }
         if (n < cap - 1) to[n++] = c;
     }

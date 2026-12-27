@@ -31,18 +31,33 @@ Keep the first window open and run the other commands in a second one.
 | --- | --- |
 | `core/` | The Rust core that heals cards. It uses the crate `open-fast-profile`. No heap, no unsafe code |
 | `ffi/` | Its C interface, described in `firmware/keyway.h` |
-| `firmware/` | `main.c` (the acts), `uart.c` (USART2 with interrupts), `board.h`, `board_emu.c` |
+| `firmware/` | `main.c` (the acts), `uart.c` (USART2 with interrupts), `board.h`, and behind it `board_emu.c` or `board_hw.c` |
 | `console/` | The page. `core.js` is the same Rust core, compiled for the browser |
 | `keyway.py` | Connects the board, the page and the terminal |
 | `make_cards.py` | Puts the cards into the firmware and the page |
 | `tests/` | `compare.py`: does the chip answer exactly like the page? |
 
-## What is left for the real board
+## Build the firmware
 
-Write `firmware/board_hw.c` with the functions of `board.h`, and link it in place of
-`board_emu.c`. Start with `fram_id`, `fram_read` and `fram_write` over SPI2. `main.c`, `uart.c` and
-the Rust core stay the same. `board_real` returns the syllabus weeks whose hardware is real,
-for example `"[3,5,6,8,11,12]"`; the page then shows them as real.
+Keyway uses the crate of Open Fast Profile, so clone both repositories **side by side**:
+
+```sh
+git clone https://github.com/Pactolus-Microelectronics/open-fast-profile
+git clone https://github.com/Pactolus-Microelectronics/keyway
+```
+
+You need Rust with the target `thumbv7em-none-eabihf`, and `arm-none-eabi-gcc`. On Windows, use Git Bash.
+
+| What | Command |
+| --- | --- |
+| Build for the emulator | `bash build.sh` |
+| Build for the STM32F407 Discovery | `bash build-hw.sh` |
+| Build and write it on the board | `bash flash.sh`, or double-click `flash.bat` |
+
+`firmware/board_hw.c` starts the real board. The F-RAM is still 16 KB of ordinary memory there, and the
+lights, sound, button, voltage, screen and stick are empty functions. A driver file that defines the
+same function replaces the empty one. `board_real` returns the syllabus weeks whose hardware is real,
+now `"[5,8,11,12]"`, and the page shows them as real.
 
 ## The text protocol (115200 baud, one line each)
 
@@ -63,13 +78,21 @@ for example `"[3,5,6,8,11,12]"`; the page then shows them as real.
 
 Lines that start with `~` show the work: F-RAM access, checksums, lights, tones, interrupts.
 
+The blue button works without a laptop. A short press puts the next card on the stick, a press of one
+second breaks it, and the next long press heals it. The board then announces each command itself, for
+example with `~press check`: everything up to and including the next JSON line belongs to the button,
+and isn't the answer to a command from the laptop.
+
+The cards are written to the F-RAM only at the first start. Hold the button while the board gets power
+to write them again.
+
 ## Tested, and not tested
 
 - `core/`: 8 tests on x86-64 Linux with rustc 1.97.1. Every possible change of a single byte in
   the 320 bytes is noticed in the right block, and 20,000 randomly damaged cards never cause a crash.
-- Firmware: 1,358 commands on QEMU's Cortex-M4 gave the same 6,055 lines as the browser version,
-  apart from the processor's own ID.
-- **Not tested:** the real STM32F407, the F-RAM, the level shifter, any wire, Windows, the `.bat`
+- Firmware: 1,360 commands on QEMU's Cortex-M4 gave the same 6,061 lines as the browser version,
+  apart from the processor's own ID. Repeated on Windows 11.
+- **Not tested:** the real STM32F407, the F-RAM, the level shifter, any wire, the `.bat`
   files, and a real serial port. No PC has started with a card made here.
 - In the emulator the F-RAM is ordinary memory, and the lights and the piezo do nothing.
 

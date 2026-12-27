@@ -1,0 +1,189 @@
+/* What happens in main.c when somebody pulls the cable or presses the blue button?
+   The real main.c runs here on a laptop. The board around it is made of memory, and
+   the power can fail after any single byte that goes to the F-RAM.
+
+   gcc -std=c11 -g -O1 -Wall -Wextra -Werror -Ifirmware tests/main_test.c -o main_test
+   It needs firmware/cards.h: run build.sh once. */
+#include <setjmp.h>
+#include <stdio.h>
+#include <string.h>
+#define main firmware
+#include "../firmware/main.c"
+#undef main
+
+static long checks, failed;
+#define CHECK(x) do { checks++; if (!(x) && failed++ < 10) printf("line %d: %s\n", __LINE__, #x); } while (0)
+
+/* ---- the board ---- */
+enum { SIZE = 16 * 1024, FOREVER = 1 << 30 };
+static uint8_t fram[SIZE], good[SIZE], old[SIZE];
+static long power, written;           /* bytes until the power fails; bytes that arrived */
+static int held, idle;
+static const char *lines[8];          /* what the laptop sends */
+static int presses[8], next_line, next_press;
+static char said[1 << 16], top[32], big[32];
+static uint32_t said_n, light, mv, now;
+static jmp_buf off;
+volatile uint32_t uart_interrupts;
+
+void board_init(void) { }
+const char *board_real(void) { return "[]"; }
+uint32_t fram_id(void) { return 0; }
+void fram_read(uint32_t at, uint8_t *to, uint32_t n) { memcpy(to, fram + at, n); }
+void fram_write(uint32_t at, const uint8_t *data, uint32_t n) {
+    while (n--) { if (!power) longjmp(off, 1); power--; written++; fram[at++] = *data++; }
+}
+void lights(uint32_t mask) { light = mask; }
+void tone(uint32_t hz) { (void)hz; }
+uint32_t millis(void) { return now; }
+int button(void) { return next_press < 8 ? presses[next_press++] : 0; }
+int button_held(void) { return held; }
+uint32_t rail_mv(void) { return mv; }
+void screen(const char *a, const char *b) { snprintf(top, sizeof top, "%s", a); snprintf(big, sizeof big, "%s", b); }
+void board_idle(void) { now += 600; if (++idle > 12) longjmp(off, 2); }   /* nothing left to do: the test is over */
+void uart_init(void) { }
+void uart_put(char c) { if (said_n < sizeof said - 1) said[said_n++] = c; said[said_n] = 0; }
+int uart_line(char *to, int cap) {
+    if (next_line == 8 || !lines[next_line]) return 0;
+    snprintf(to, (size_t)cap, "%s", lines[next_line++]);
+    return 1;
+}
+
+/* ---- the Rust core, as simple as the test needs it ---- */
+static uint8_t whole[1024];           /* the healthy card that heal brings back */
+static uint32_t no_twin;              /* blocks that have no other format to heal from */
+static const uint16_t block[4][2] = { { 640, 64 }, { 704, 64 }, { 768, 64 }, { 832, 128 } };
+uint32_t kw_check(const uint8_t *c, uint16_t out[8]) {
+    uint32_t ok = 0;
+    for (int i = 0; i < 4; i++) {
+        uint16_t crc = 0;
+        int end = block[i][0] + block[i][1] - 2;
+        for (int j = block[i][0]; j < end; j++) {
+            crc ^= (uint16_t)(c[j] << 8);
+            for (int b = 0; b < 8; b++) crc = (uint16_t)(crc & 0x8000 ? crc << 1 ^ 0x1021 : crc << 1);
+        }
+        out[2 * i] = crc; out[2 * i + 1] = (uint16_t)(c[end] | c[end + 1] << 8);
+        ok |= (uint32_t)(out[2 * i] == out[2 * i + 1]) << i;
+    }
+    return ok;
+}
+uint32_t kw_heal(uint8_t *c) {
+    uint16_t k[8];
+    uint32_t broken = ~kw_check(c, k) & 15, left = broken & no_twin;
+    for (int i = 0; i < 4; i++) if ((broken & ~left) >> i & 1) memcpy(c + block[i][0], whole + block[i][0], block[i][1]);
+    return broken | (broken & ~left) << 4 | left << 8;
+}
+size_t kw_file(const uint8_t *c, uint8_t *out, size_t cap) { (void)c; return (size_t)snprintf((char *)out, cap, "ofp = \"0.1\"\n\n[[profile]]\nname = \"speed = 1\"\nspeed = 6000\ncl = 38\n"); }
+size_t kw_read(const uint8_t *c, uint8_t *out, size_t cap) { (void)c; (void)out; (void)cap; return 0; }
+uint32_t kw_write(uint8_t *c, const char *t, size_t n, uint8_t from_[320]) { (void)t; (void)n; memset(from_, 1, 320); c[100] = 77; return 0; }
+uint32_t kw_unbrand(uint8_t *c, const uint8_t *name, size_t n) { memset(c + 521, 0, 30); memcpy(c + 521, name, n); return 0; }
+
+/* Power on. Runs until the power fails (1) or until there is nothing left to do (2). */
+static int start_up(long bytes) {
+    power = bytes; written = 0; idle = 0; now = 0; next_line = next_press = 0; said_n = 0; said[0] = 0; top[0] = big[0] = 0;
+    repairs = 0; file_len = 0; plugged = 1; news = 1;                     /* the RAM of a chip that just got power */
+    int how = setjmp(off);
+    if (!how) firmware();
+    return how;
+}
+static void laptop(const char *a, const char *b, const char *c) { memset(lines, 0, sizeof lines); lines[0] = a; lines[1] = a ? b : 0; lines[2] = b ? c : 0; }
+static void press_on(int a, int b, int c) { memset(presses, 0, sizeof presses); presses[0] = a; presses[1] = b; presses[2] = c; }
+static void noise(uint32_t seed) { for (int i = 0; i < SIZE; i++) { seed = seed * 1103515245 + 12345; fram[i] = (uint8_t)(seed >> 16); } }
+static int times(const char *what) { int n = 0; for (const char *p = said; (p = strstr(p, what)); p++) n++; return n; }
+
+int main(void) {
+    /* What the F-RAM holds after the first start: the mark, the cards, the first one on the stick, and nothing else. */
+    memcpy(good, "KEYWAY1", 7); good[7] = CARDS;
+    memcpy(good + 1024, cards, sizeof cards);
+    memcpy(good + SLOT(STICK), cards[0], 1024);
+    enum { USED = 10 * 1024 };
+
+    for (int was = 0; was < 3; was++) {                           /* a new F-RAM can hold anything */
+        if (was < 2) memset(fram, was ? 0xFF : 0, SIZE); else noise(7);
+        CHECK(start_up(FOREVER) == 2);
+        CHECK(!memcmp(fram, good, USED));
+    }
+
+    /* A second start changes nothing, and writes nothing. */
+    CHECK(start_up(FOREVER) == 2 && written == 0 && !memcmp(fram, good, USED));
+
+    /* A card made on stage survives, and so does the list of repairs. */
+    laptop("make", 0, 0); CHECK(start_up(FOREVER) == 2);
+    CHECK(!strcmp((char *)fram + SLOT(MADE) + 521, "KEYWAY-DEMO") && fram[SLOT(STICK) + 100] == 77);
+    memcpy(whole, fram + SLOT(STICK), 1024);
+    laptop("poke 850 00", "heal", 0); CHECK(start_up(FOREVER) == 2 && strstr(said, "\"repairs\":1}"));
+    memcpy(old, fram, SIZE);
+    laptop(0, 0, 0); CHECK(start_up(FOREVER) == 2 && written == 0 && !memcmp(fram, old, SIZE));
+    laptop("poke 850 00", "heal", 0); CHECK(start_up(FOREVER) == 2 && strstr(said, "\"repairs\":2}"));
+    CHECK(fram[SLOT(LOG) + 3] == 1 && fram[SLOT(LOG) + 7] == 1 && fram[SLOT(LOG) + 11] == 0);
+
+    /* The button held at power-up brings the first cards back. So does a firmware with another number of cards. */
+    laptop(0, 0, 0);
+    held = 1; CHECK(start_up(FOREVER) == 2 && !memcmp(fram, good, USED)); held = 0;
+    fram[7]++; fram[2000]++; CHECK(start_up(FOREVER) == 2 && !memcmp(fram, good, USED));
+
+    /* The cable is pulled after any single byte of the start. The next start must put it right. */
+    long all = written;
+    CHECK(all > 9 * 1024);
+    for (long n = 0; n < all; n++) {
+        noise((uint32_t)n);
+        CHECK(start_up(n) == 1);
+        CHECK(start_up(FOREVER) == 2 && !memcmp(fram, good, USED));
+    }
+    /* The same while the button is held, over cards that were used. */
+    memcpy(old, good, SIZE); memset(old + SLOT(MADE), 0xA5, 1024); old[SLOT(LOG) + 3] = 1;
+    for (long n = 0; n < all; n++) {
+        memcpy(fram, old, SIZE);
+        held = 1; CHECK(start_up(n) == 1); held = 0;
+        CHECK(start_up(FOREVER) == 2);
+        CHECK(!memcmp(fram, memcmp(fram, old, USED) ? good : old, USED));   /* all of the old ones or all of the new ones */
+        CHECK(n == 0 || !memcmp(fram, good, USED));
+    }
+    /* The cable is pulled while a card goes on the stick: all other places stay as they were. */
+    for (long n = 0; n < 1024; n++) {
+        memcpy(fram, good, SIZE);
+        laptop("plug 2", 0, 0); CHECK(start_up(n) == 1);
+        laptop(0, 0, 0); CHECK(start_up(FOREVER) == 2 && written == 0 && !memcmp(fram, good, SLOT(STICK)));
+    }
+
+    /* The blue button. Short: the next card, and after the last one the first. */
+    memcpy(fram, good, SIZE); memcpy(whole, cards[0], 1024);
+    press_on(1, 0, 0); CHECK(start_up(FOREVER) == 2);
+    CHECK(!memcmp(fram + SLOT(STICK), cards[CARDS > 1], 1024));
+    CHECK(strstr(said, CARDS > 1 ? "~press plug 2\n" : "~press plug 1\n") && strstr(said, "~press check\n"));
+    char last[] = "plug 0"; last[5] = (char)('0' + CARDS);
+    laptop(last, 0, 0); CHECK(start_up(FOREVER) == 2 && strstr(said, "~press plug 1\n") && !memcmp(fram + SLOT(STICK), cards[0], 1024));
+    laptop("plug 7", 0, 0); CHECK(start_up(FOREVER) == 2 && strstr(said, "~press plug 1\n"));   /* from a place that isn't a card */
+
+    /* Long: break it. Long again: heal it. */
+    laptop(0, 0, 0);
+    press_on(2, 0, 0); CHECK(start_up(FOREVER) == 2 && times("~press poke 717 ") == 1 && times("~press check\n") == 1 && light == 13);
+    CHECK(memcmp(fram + SLOT(STICK), cards[0], 1024));
+    CHECK(start_up(FOREVER) == 2 && times("~press heal\n") == 1 && times("~press check\n") == 1 && light == 15);
+    CHECK(!memcmp(fram + SLOT(STICK), cards[0], 1024));
+    no_twin = 1 | 2 | 4;                                          /* only XMP is there: damage EXPO, because that can be healed */
+    CHECK(start_up(FOREVER) == 2 && times("~press poke 848 ") == 1 && light == 7);
+    CHECK(start_up(FOREVER) == 2 && !memcmp(fram + SLOT(STICK), cards[0], 1024));
+    no_twin = 0;
+
+    /* The laptop must be able to tell the answers apart: each command of the button has its ~press line, and only the
+       laptop's own commands end with ~irq. */
+    laptop("check", "plug 1", 0); press_on(1, 2, 2); CHECK(start_up(FOREVER) == 2);
+    CHECK(times("~irq ") == 2 && times("~press ") == 6 && times("\n{\"r\":") == 2 + 6);   /* boot is the very first line */
+
+    /* The screen: the speed of a healthy card, the name of a broken block, or the supply when it is wrong. */
+    memcpy(fram, good, SIZE); laptop(0, 0, 0); press_on(0, 0, 0);
+    CHECK(start_up(FOREVER) == 2 && !strcmp(big, "6000") && !strncmp(top, (const char *)cards[0] + 521, 10) && strlen(top) <= 10);
+    press_on(2, 0, 0); CHECK(start_up(FOREVER) == 2 && !strcmp(top, "BROKEN") && !strcmp(big, "P1"));
+    press_on(2, 0, 0); CHECK(start_up(FOREVER) == 2 && !strcmp(big, "6000"));
+    laptop("poke 850 00", 0, 0); press_on(0, 0, 0);
+    CHECK(start_up(FOREVER) == 2 && !strcmp(big, "6000"));                     /* a poke alone doesn't give it away: that is what check is for */
+    laptop("poke 850 00", "check", 0); CHECK(start_up(FOREVER) == 2 && !strcmp(big, "EXPO"));
+    laptop(0, 0, 0);
+    mv = 1709; CHECK(start_up(FOREVER) == 2 && !strcmp(top, "SUPPLY mV") && !strcmp(big, "1709"));
+    mv = 1891; CHECK(start_up(FOREVER) == 2 && !strcmp(big, "1891"));
+    mv = 1800; CHECK(start_up(FOREVER) == 2 && strcmp(top, "SUPPLY mV"));
+
+    printf("main: %ld checks, %ld failed\n", checks, failed);
+    return failed != 0;
+}
