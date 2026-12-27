@@ -1,7 +1,7 @@
 cards/teamgroup-6000.spd is a dump of a TEAMGROUP T-Create Expert DDR5-6000 kit that
 https://github.com/ubihazard/ddr5-spd-recovery published under the MIT License. We cleared the serial
-number (bytes 517 to 520) and bytes 576 to 581, and changed nothing else. Builds of the firmware and
-of the page contain it too.
+number (bytes 517 to 520) and bytes 576 to 581, and changed nothing else. console/cards.js holds
+the same bytes as base64, and builds of the firmware contain them too.
 
 Everything else here is under the Apache License 2.0, see LICENSE. This is the licence of that card:
 
