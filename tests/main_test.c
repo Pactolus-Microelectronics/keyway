@@ -193,6 +193,10 @@ int main(void) {
     laptop("check", "plug 1", 0); press_on(1, 2, 2); CHECK(start_up(FOREVER) == 2);
     CHECK(times("~irq ") == 2 && times("~press ") == 6 && times("\n{\"r\":") == 2 + 6);   /* boot is the very first line */
 
+    /* Whatever a card has for a name, the answer to map stays one line of JSON. sim.js gives the same text. */
+    memcpy(fram, good, SIZE); memset(fram + SLOT(2) + 521, ' ', 30); memcpy(fram + SLOT(2) + 521, "A  \"B\\\xFF\x01 \x7F", 10);
+    laptop("map", 0, 0); press_on(0, 0, 0); CHECK(start_up(FOREVER) == 2 && strstr(said, ",[2,\"A  ?B??? ?\"]"));
+
     /* The screen: the speed of a healthy card, the name of a broken block, or the supply when it is wrong. */
     memcpy(fram, good, SIZE); laptop(0, 0, 0); press_on(0, 0, 0);
     CHECK(start_up(FOREVER) == 2 && !strcmp(big, "6000") && !strncmp(top, (const char *)cards[0] + 521, 10) && strlen(top) <= 10);

@@ -126,7 +126,9 @@ static void run(const char *p) {
             fram_read(SLOT(s) + 521, n, 30);
             if (!n[0]) continue;
             put(some++ ? ",[" : "["); num(s); put(",\"");
-            for (int i = 0; i < 30 && n[i]; i++) if (n[i] != ' ' || (i < 29 && n[i + 1] > ' ')) uart_put((char)n[i]);
+            int end = 0;                                          /* the name without the spaces at its end */
+            for (int i = 0; i < 30 && n[i]; i++) if (n[i] != ' ') end = i + 1;
+            for (int i = 0; i < end; i++) uart_put(n[i] < 32 || n[i] > 126 || n[i] == '"' || n[i] == '\\' ? '?' : (char)n[i]);
             put("\"]");
         }
         put("]}\n");

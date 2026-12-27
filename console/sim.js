@@ -27,7 +27,7 @@ class PracticeBoard {
     if (cmd === 'hello') say('{"r":"hello","fw":"keyway 0.1","cpu":"00000000","fram":"00000000","mv":0,"real":[]}');
     else if (cmd === 'map') {
       const s = [];
-      for (let i = 1; i <= 8; i++) { const n = String.fromCharCode(...fram.subarray(i * 1024 + 521, i * 1024 + 551)).split('\0')[0]; if (n) s.push(`[${i},"${n.trimEnd()}"]`); }
+      for (let i = 1; i <= 8; i++) { const n = String.fromCharCode(...fram.subarray(i * 1024 + 521, i * 1024 + 551)).split('\0')[0]; if (n) s.push(`[${i},"${n.replace(/ +$/, "").replace(/[^ !#-\[\]-~]/g, "?")}"]`); }
       say(`{"r":"map","slots":[${s}]}`);
     } else if (cmd === 'dump') { load(arg * 1024, 1024); say(`{"r":"dump","s":${arg},"hex":"${Array.from(card, b => hx(b, 2)).join('')}"}`); }
     else if (cmd === 'plug') { load(arg * 1024, 1024); save(STICK, 0, 1024); say(`{"r":"plug","s":${arg}}`); }
