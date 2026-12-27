@@ -89,12 +89,12 @@ async function sendFile(text, command) {
   text.split('\n').forEach((l, i) => { const t = ascii(l).trim(); if (t && t[0] !== '#') { lines.push('src ' + t); no.push(i + 1); } });
   const a = await send([...lines, command].join('\n').slice(0, 9e4)); // far more than the board takes, and it says so
   if (a.r === 'err') return say('The board said no', a.m);
-  sent = text; lineNo = no; await play(command, a);
+  sent = text; lineNo = no; await play(command, a, true);
 }
 const fileCmd = (text, line) => queueUp(() => sendFile(text, line));
 let chain = Promise.resolve(), busy = 0;
 const queueUp = f => { busy++; tools(); return chain = chain.then(f).catch(e => { console.error(e); if ($('link').className !== 'lost') say('Something went wrong', String(e.message || e)); }).finally(() => { busy--; tools(); }); };
-const cmd = line => queueUp(async () => { const a = await send(line); if (a.r === 'err') return say('The board said no', a.m); await play(line, a); });
+const cmd = line => queueUp(async () => { const a = await send(line); if (a.r === 'err') return say('The board said no', a.m); await play(line, a, true); });
 const fetchCard = async (slot = 8) => Uint8Array.from((await send('dump ' + slot)).hex.match(/../g), h => parseInt(h, 16));
 
 /* ------------------------------------------------ behind the scenes */
@@ -438,7 +438,15 @@ const refused = a => { const n = lineNo[a.line] || 0; markLine(n); say(n ? `Line
 const SOURCES = [['Your file', 1], ['Open half of card', 2], ['The standard', 3], ['Fixed marks', 4], ['Checksums', 6], ['Empty', 0], ['Unexplained in public', 5]];
 const FINER = ['trrd_l_ps', 'tccd_l_ps', 'tccd_l_wr_ps', 'tccd_l_wr2_ps', 'tfaw_ps', 'tccd_l_wtr_ps', 'tccd_s_wtr_ps', 'trtp_ps'], FINER_X = [31, 46, 34, 37, 52, 40, 43, 49];
 const TIMES = ['taa_ps', 'trcd_ps', 'trp_ps', 'tras_ps', 'trc_ps', 'twr_ps', 'trfc1_ns', 'trfc2_ns', 'trfcsb_ns'], TICKS = { cl: 0, trcd: 1, trp: 2, tras: 3 };
-let fileText = KW_BOX;
+/* fileText is always what the box shows, and what "Write both formats" sends. loaded: the last text that the page itself put there.
+   If they differ, a person has typed, and then only that person's own buttons (mine) replace the text. Returns false if it stays. */
+let fileText = KW_BOX, loaded = KW_BOX;
+const STAYS = ' The card on the board is another one now. The text that you typed stays.';
+function setFile(text, mine) {
+  if (!mine && fileText !== loaded) return false;
+  fileText = loaded = text; const t = $('ofp'); if (t && t.value !== text) t.value = text;
+  return true;
+}
 /* Which bytes does a line of the file decide? Intel's and AMD's places. */
 function bytesOf(key, n) {
   const X = 704 + 64 * n, E = 842 + 40 * n, two = a => [a, a + 1], time = i => [two(X + 13 + 2 * i), two(E + 6 + 2 * i)];
@@ -449,9 +457,9 @@ function bytesOf(key, n) {
   if (f >= 0) return [two(X + FINER_X[f]), two(E + 24 + 2 * f)];
   return { speed: [two(X + 5), two(E + 4)], tck_ps: [two(X + 5), two(E + 4)], vdd_mv: [[X + 1, X + 2], [E, E + 1]], vddq_mv: [[X + 2], [E + 1]], vpp_mv: [[X], [E + 2]], vmc_mv: [[X + 4], []], name: [[...Array(16)].map((_, j) => 654 + 16 * n + j), []], boost: [[X + 59], []], command_rate: [[X + 60], []], cl_list: [[7, 8, 9, 10, 11].map(j => X + j), []], pmic: [[645, 646], []], revision: [[], [836]] }[key] || [[], []];
 }
-const fileLines = () => { let n = -1; return fileText.split('\n').map((t, i) => { if (/^\s*\[\[profile/.test(t)) n++; const m = /^\s*(\w+)\s*=\s*("[^"]*"|[^#]*)/.exec(t); return { i, n: Math.max(0, n), key: m?.[1], v: m?.[2].trim() }; }); };
+const fileLines = (text = fileText) => { let n = -1; return text.split('\n').map((t, i) => { if (/^\s*\[\[profile/.test(t)) n++; const m = /^\s*(\w+)\s*=\s*("[^"]*"|[^#]*)/.exec(t); return { i, n: Math.max(0, n), key: m?.[1], v: m?.[2].trim() }; }); };
 function markLine(no) {
-  const t = $('ofp'); if (!t || !no) return;
+  const t = $('ofp'); if (!t || !no || fileText !== sent) return; // the numbers of the lines are those of the file that was sent
   const l = fileText.split('\n'), at = l.slice(0, no - 1).join('\n').length + (no > 1 ? 1 : 0);
   if (matchMedia('(pointer:fine)').matches) t.focus({ preventScroll: true });
   t.setSelectionRange(at, at + l[no - 1].length); t.scrollTop = Math.max(0, (no - 4) * parseFloat(getComputedStyle(t).lineHeight));
@@ -470,15 +478,16 @@ function explain() {
 const tally = done => document.querySelectorAll('.from b').forEach(b => { b.textContent = orig ? done.reduce((s, a) => s + (orig[a - 640] === +b.dataset.o), 0) : '\u2013'; });
 const ALL = [...Array(320)].map((_, i) => 640 + i);
 function viewFile() {
-  const w = el('div', 'onefile'), top = el('div', 'pair'), t = el('textarea'), r = el('div', 'from'), ol = el('ul');
-  t.id = 'ofp'; t.value = fileText; t.spellcheck = false; t.wrap = 'off'; t.setAttribute('aria-label', 'The Open Fast Profile file'); t.autocapitalize = 'off'; t.autocomplete = 'off';
+  const w = el('div', 'onefile'), top = el('div', 'pair'), old = $('ofp'), t = old || el('textarea'), r = el('div', 'from'), ol = el('ul');
+  const at = old && [document.activeElement === t, t.scrollTop]; // the same box again keeps the cursor of the person who types in it
+  t.id = 'ofp'; if (!old) t.value = fileText; t.spellcheck = false; t.wrap = 'off'; t.setAttribute('aria-label', 'The Open Fast Profile file'); t.autocapitalize = 'off'; t.autocomplete = 'off';
   t.oninput = () => { fileText = t.value; explain(); }; t.onclick = t.onkeyup = explain;
   ol.append(...SOURCES.map(([n, o]) => { const li = el('li'), b = el('b', '', '\u2013'); b.dataset.o = o; const i = el('i'); i.dataset.o = o; li.append(i, b, el('span', '', n)); return li; }));
   const how = el('p', 'math'); how.id = 'how'; how.style.whiteSpace = 'pre-line'; const tl = el('p', 'match'); tl.id = 'match'; tl.setAttribute('aria-live', 'polite');
-  r.append(tl, ol, how); top.append(t, r); w.append(top, rowsBuild()); L = null; $('view').replaceChildren(w); rowsPaint(); tally(ALL); explain();
+  r.append(tl, ol, how); top.append(t, r); w.append(top, rowsBuild()); L = null; $('view').replaceChildren(w); if (at) { if (at[0]) t.focus({ preventScroll: true }); t.scrollTop = at[1]; } rowsPaint(); tally(ALL); explain();
 }
-async function showWrite(a) {
-  if (sent) fileText = sent;
+async function showWrite(a, mine) {
+  const lines = fileLines(sent || fileText), stays = sent && !setFile(sent) && !mine ? STAYS : '';
   go('file');
   if (a.err) return refused(a);
   if (stick < 7 && !thumbs[stick]) thumbs[stick] = await fetchCard(stick);
@@ -489,7 +498,7 @@ async function showWrite(a) {
   const calm = () => cells.forEach(c => c.classList.remove('hit'));
   say('One line of the file, two places on the card', 'Each number goes into Intel\u2019s format and into AMD\u2019s format at the same time.');
   let note = 0;
-  for (const l of fileLines()) {
+  for (const l of lines) {
     if (!l.key) continue;
     const put = bytesOf(l.key, l.n).flat().filter(x => orig[x - 640] === 1); if (l.key === 'cl') for (let j = 0; j < 5; j++) { const x = 711 + 64 * l.n + j; if (orig[x - 640] === 1) put.push(x); }
     if (!put.length) continue;
@@ -505,14 +514,14 @@ async function showWrite(a) {
   for (let k = 0; k < 4; k++) { state[k] = c.ok >> k & 1 ? 1 : 2; lampPaint(); tone(BLOCKS[k].hz); await wait(200); }
   const same = factory ? ALL.reduce((s, x) => s + (next[x] === factory[x]), 0) : 0, used = orig.filter(o => o === 5).length;
   $('match').textContent = factory ? `${same} of 320 bytes match the factory` : 'All four keys fit';
-  say(factory && same === 320 ? 'One open file, both formats' : 'Both formats are written, and all four keys fit', factory && same === 320 ? `Byte for byte as the factory wrote them. ${used ? `Only ${used} of them ${used > 1 ? 'have' : 'has'} no public explanation.` : ''}` : factory ? `${320 - same} bytes differ from the factory card, because the file says something else.` : 'This card didn\u2019t exist before.');
+  say(factory && same === 320 ? 'One open file, both formats' : 'Both formats are written, and all four keys fit', (factory && same === 320 ? `Byte for byte as the factory wrote them. ${used ? `Only ${used} of them ${used > 1 ? 'have' : 'has'} no public explanation.` : ''}` : factory ? `${320 - same} bytes differ from the factory card, because the file says something else.` : 'This card didn\u2019t exist before.') + stays);
   busy--; explain(); busy++;
 }
-async function showFile(a) {
+async function showFile(a, mine) {
   if (!a.text) { go('file'); return say('No file from this card', 'It has no fast profile, or a block is damaged. Heal it first.'); }
-  fileText = a.text; orig = null; go('file');
+  const stays = !setFile(a.text, mine); orig = null; go('file');
   const n = a.text.split('\n').filter(Boolean).length, u = (a.text.split('[[unknown]]').slice(1).join('').match(/0x/g) || []).length;
-  say(`This card in ${n} lines`, u ? `${u} byte${u > 1 ? 's' : ''} of 320 had no key that describes them, so the file lists them openly as unknown.` : 'Plain numbers that anyone can read, change and share.');
+  say(`This card in ${n} lines`, (u ? `${u} byte${u > 1 ? 's' : ''} of 320 had no key that describes them, so the file lists them openly as unknown.` : 'Plain numbers that anyone can read, change and share.') + (stays ? ' The box still shows the text that you typed.' : ''));
 }
 
 /* ------------------------------------------------ act 6: make */
@@ -539,18 +548,18 @@ const label = text => { const of = k => (new RegExp(`^\\s*${k}\\s*=\\s*"?([^"\\n
 async function showMake(a) {
   if (act !== 'make') go('make');
   if (a.err) return refused(a);
-  const written = label(sent); made = null; fileText = sent;
+  const written = label(sent), stays = !setFile(sent); made = null;
   const next = await fetchCard(); say('Writing a card that never existed', 'Your numbers become bytes, in Intel\u2019s and in AMD\u2019s order.');
   let i = 640; await tween(1500, p => { const m = 640 + Math.round(p * 320); for (; i < m; i++) { card[i] = next[i]; ref[i] = next[i]; paint(i, 'new'); if (i % 32 === 0) tone(280 + (i - 640), .04, 'square'); } });
   ref = next.slice(); card = next; another(next); made = written; drawStick(); stick = 7; slots[7] = 'KEYWAY-DEMO'; thumbs[7] = next;
   const c = await send('check');
   if (!a.stays && real.length) await send('hello'); // the answer to make says where the new card is; if not in the F-RAM, what is left?
   for (let k = 0; k < 4; k++) { state[k] = c.ok >> k & 1 ? 1 : 2; lampPaint(); tone(BLOCKS[k].hz); await wait(230); }
-  say(`${made.name} exists`, (a.stays ? 'It is in the F-RAM now, and it stays there without power.' : 'It is only in ordinary memory, so it is gone without power. With the real F-RAM it would stay.') + ' The first half is copied from a real stick; this fast part is new.');
+  say(`${made.name} exists`, (a.stays ? 'It is in the F-RAM now, and it stays there without power.' : 'It is only in ordinary memory, so it is gone without power. With the real F-RAM it would stay.') + ' The first half is copied from a real stick; this fast part is new.' + (stays ? ' The text that you typed in act 5 stays.' : ''));
 }
 
 /* ------------------------------------------------ playing the answers */
-async function play(line, a) {
+async function play(line, a, mine) { // mine: a person pressed a button of this page
   const c = line.split(' ')[0];
   if (a.r === 'err') return;
   if (!connected && c !== 'hello' && c !== 'map') { const m = await send('map'); slots = Object.fromEntries(m.slots); connected = true; sweep = 1; await take(await fetchCard()); if (c === 'poke') { ref[a.a] = parseInt(a.was, 16); another(ref); } if (c === 'heal' && a.broken) origin = null; }
@@ -558,10 +567,10 @@ async function play(line, a) {
   else if (c === 'check' && (act === 'file' || act === 'make')) { state = BLOCKS.map((_, k) => a.ok >> k & 1 ? 1 : 2); lampPaint(); }
   else if (c === 'check') { const bad = await showCheck(a); say(bad ? `${names(bad)} ${bad & bad - 1 ? 'are' : 'is'} damaged` : 'All four keys fit', bad ? 'The key is calculated from the bytes. One wrong byte is enough to spoil it.' : remember()); }
   else if (c === 'heal') await showHeal(a);
-  else if (c === 'write') await (act === 'heal' && (a.err || isBox()) ? showLabel(a) : showWrite(a));
-  else if (c === 'file') await showFile(a);
+  else if (c === 'write') await (act === 'heal' && (a.err || isBox()) ? showLabel(a) : showWrite(a, mine));
+  else if (c === 'file') await showFile(a, mine);
   else if (c === 'make') await showMake(a);
-  else if (c === 'plug') { stick = +line.split(' ')[1]; made = null; fileText = KW_BOX; await take(await fetchCard()); if (act === 'connect') { library(); drawChip(); } else if (act === 'decode') { opened = 0; facts = []; factList(); drawDecode(); } say(`${slots[stick] || 'The card'} is on the stick`, 'Decode it to see what it says.'); }
+  else if (c === 'plug') { stick = +line.split(' ')[1]; made = null; const stays = !setFile(KW_BOX); await take(await fetchCard()); if (act === 'connect') { library(); drawChip(); } else if (act === 'decode') { opened = 0; facts = []; factList(); drawDecode(); } say(`${slots[stick] || 'The card'} is on the stick`, 'Decode it to see what it says.' + (stays ? STAYS : '')); }
 }
 
 /* ------------------------------------------------ acts and buttons */
@@ -587,7 +596,7 @@ function tools() {
       T.replaceChildren(b('Break 5 bytes', () => breakSome(+s.value, 5), 'go'), s, b('Check the card', () => cmd('check')), b('Next: heal it', () => go('heal')), code('python keyway.py break'));
     }
     if (act === 'heal') T.replaceChildren(b('Heal', () => cmd('heal'), 'go'), b('Wreck both copies', () => { breakSome(1, 6); breakSome(2, 6); breakSome(3, 10); }), b('Rebuild from the box', () => fileCmd(KW_BOX, 'write')), b('Check', () => cmd('check')), code('python keyway.py heal'));
-    if (act === 'file') T.replaceChildren(b('Write both formats', () => fileCmd(fileText, 'write'), 'go'), b('Read card as a file', () => cmd('file')), b('Start over', () => { fileText = KW_BOX; orig = null; viewFile(); }), b('Next: make', () => go('make')));
+    if (act === 'file') T.replaceChildren(b('Write both formats', () => fileCmd($('ofp').value, 'write'), 'go'), b('Read card as a file', () => cmd('file')), b('Start over', () => { setFile(KW_BOX, true); orig = null; viewFile(); }), b('Next: make', () => go('make')));
     if (act === 'make') {
       const l = el('label', '', 'Name'), n = el('input'), m = el('label', '', 'Speed'), s = el('select'); n.id = 'nm'; n.maxLength = 16; n.size = 13; n.value = 'HOCAM-6000'; n.autocomplete = 'off'; s.id = 'sp'; Object.keys(SPEEDS).forEach(k => { const o = el('option', '', 'DDR5-' + k); o.value = k; s.append(o); }); s.value = 6000;
       n.oninput = s.onchange = () => { made = null; drawStick(); }; l.append(n); m.append(s);

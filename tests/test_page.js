@@ -223,6 +223,27 @@ const tests = {
     assert.match(await s.page.eval(`document.getElementById('ofp').value`), /^ofp = "0.1"[^]*speed = 6000[^]*speed = 5600/); await s.click('Write both'); assert.doesNotMatch(await s.words(), /refused/); assert.strictEqual(await s.honest(), 0);
     return s;
   },
+  /* The box in act 5 shows what "Write both formats" sends. What a person has typed there goes only when that person wants it. */
+  async 'nobody takes away what a person has typed'(b) {
+    const s = await Show.start(b), box = () => s.page.eval(`document.getElementById('ofp').value`), other = 'The card on the board is another one now. The text that you typed stays.';
+    const type = (from, to) => s.page.eval(`{ const t = document.getElementById('ofp'); t.focus(); t.value = t.value.replace(${JSON.stringify(from)}, ${JSON.stringify(to)}); t.setSelectionRange(5, 5); t.oninput(); } 0`);
+    const cl = async () => { const c = await s.stick(); return Math.round(c.readUInt16LE(717) / c.readUInt16LE(709)); }, heard = async t => { await until(async () => (await s.words()).includes(t), t); await s.idle(); };
+    const file = path.join(os.tmpdir(), `keyway-other-${process.pid}.toml`); fs.writeFileSync(file, fs.readFileSync(ROOT + '/cards/teamgroup-6000.ofp.toml', 'utf8').replace('cl = 38', 'cl = 44'));
+    const write = async () => { const [code, said] = await s.script('write', file); assert.strictEqual(code, 0, said); };
+    await s.click('Connect'); await s.act(5); await write(); await heard('all four keys fit'); assert.match(await box(), /^cl = 44/m); // nobody has typed, so the box follows the board
+    await s.hand('press plug 1'); await heard('is on the stick'); assert.match(await box(), /^cl = 38/m); assert(!(await s.words()).includes('stays'));
+    await type('cl = 38', 'cl = 40'); const mine = await box(); assert.match(mine, /^cl = 40/m);
+    await s.hand('press plug 1'); await heard(other); assert.strictEqual(await box(), mine);
+    await s.click('Write both'); assert.strictEqual(await box(), mine); assert.strictEqual(await cl(), 40); assert(!(await s.words()).includes('stays'));
+    await s.page.eval(`document.getElementById('ofp').setSelectionRange(5, 5)`); await write(); await heard(other); assert.strictEqual(await box(), mine); assert.strictEqual(await cl(), 44);
+    assert.deepStrictEqual(await s.page.eval(`(t => [document.activeElement === t, t.selectionStart, t.selectionEnd])(document.getElementById('ofp'))`), [true, 5, 5], 'the cursor stays, too');
+    await s.post('file'); await sleep(300); await s.idle(); assert.strictEqual(await box(), mine);
+    await s.act(6); await s.click('Make it'); assert((await s.words()).includes('The text that you typed in act 5 stays.')); await s.act(5); assert.strictEqual(await box(), mine);
+    await s.press('Write both'); await sleep(200); await type('cl = 40', 'cl = 42'); await s.idle(); assert.match(await box(), /^cl = 42/m); assert.strictEqual(await cl(), 40); // typed while the page still shows the writing
+    await s.click('Write both'); assert.strictEqual(await cl(), 42);
+    await s.click('Read card'); assert.match(await box(), /^cl = 42/m); assert.notStrictEqual(await box(), mine); await s.click('Start over'); assert.match(await box(), /^cl = 38/m); // the person's own buttons
+    fs.rmSync(file); return s;
+  },
   async 'a file that the board refuses'(b) {
     const s = await Show.start(b); await s.click('Connect'); await s.act(5);
     const type = t => s.page.eval(`(t => { t.value = ${JSON.stringify(t)}; t.oninput(); })(document.getElementById('ofp'))`);
