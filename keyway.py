@@ -201,7 +201,8 @@ class Wire:
         self.over = False
         self.link = connect()
         greet(self.link)
-        threading.Thread(target=self.listen, daemon=True).start()
+        self.listener = threading.Thread(target=self.listen, daemon=True)
+        self.listener.start()
 
     @property
     def name(self):
@@ -245,6 +246,7 @@ class Wire:
     def close(self):
         self.over = True
         self.link.close()
+        self.listener.join(3)  # it may be opening the port again just now
 
     def again(self):
         self.link.close()
@@ -256,6 +258,8 @@ class Wire:
                 self.why = str(e)
                 time.sleep(0.5)
                 continue
+            if self.over:
+                return link.close()
             self.link, self.why = link, None
             return self.hub.back(self.name, self.count)
 
@@ -618,17 +622,153 @@ def do_make(a):
     show_check(a)
 
 
+# ------------------------------------------------------------ the rehearsal
+class Wrong(Exception):
+    """The show went on, but this answer was wrong."""
+
+
+class Interrupted(Exception):
+    """The cable was pulled, or the board restarted. The hub counts these."""
+
+
+def show(ask):
+    """The six acts once, with the commands of the page and the scripts. Every result is compared with what it must be."""
+    card, dice = (HERE / "cards" / "teamgroup-6000.spd").read_bytes(), random.Random()
+
+    def need(true, what):
+        if not true:
+            raise Wrong(what)
+
+    def dump(place):
+        return bytes.fromhex(ask(f"dump {place}")["hex"])
+
+    def spoil(*blocks):
+        """Flips one bit in each of 5 bytes. A CRC with an even polynomial, like this one, notices every odd number
+        of flipped bits. With 5 random bytes, one try in 65,536 would keep its checksum and look like an error."""
+        stick = dump(8)
+        for low, high in blocks:
+            for at in dice.sample(range(low, high + 1), 5):
+                ask(f"poke {at} {stick[at] ^ 1 << dice.randrange(8):02X}")
+
+    def file(text):
+        ask("src")
+        for line in text.splitlines():
+            if line:
+                ask("src " + line)
+
+    # 1 connect
+    ask("hello")
+    ask("plug 1")
+    need(dict(ask("map")["slots"]).get(8), "map: the stick is empty")
+    for place in 0, 1, 2, 3, 4, 5, 6, 7, 9:
+        dump(place)
+    need(dump(8) == card, "dump: the stick isn't the public card")
+    # 2 decode
+    need("TG-6000-38-38-78" in ask("read")["text"], "read: the name of the profile is missing")
+    # 3 break
+    spoil(BLOCKS["expo"])
+    need(ask("check")["ok"] == 7, "check: the broken EXPO block wasn't noticed")
+    # 4 heal, then wreck both copies
+    r = ask("heal")
+    need((r["broken"], r["healed"], r["left"]) == (8, 8, 0), "heal: EXPO wasn't healed")
+    need(ask("check")["ok"] == 15, "check: a key doesn't fit after healing")
+    spoil(BLOCKS["xmp1"], BLOCKS["xmp2"], BLOCKS["expo"])
+    need(ask("heal")["left"] == 14, "heal: without a healthy twin, nothing can be healed")
+    # 5 one file
+    file(BOX.read_text("utf-8"))
+    need(ask("write")["err"] == 0, "write: the file was refused")
+    need(dump(8)[640:960] == card[640:960], "write: not all 320 bytes are the factory's")
+    need(ask("file")["text"].startswith('ofp = "0.1"'), "file: the card didn't turn into a file")
+    # 6 make
+    file(BOX.read_text("utf-8").replace("TG-6000-38-38-78", "REHEARSAL"))
+    need(ask("make")["err"] == 0, "make: the file was refused")
+    need(ask("check")["ok"] == 15, "check: a key of the new card doesn't fit")
+    need(dump(7) == dump(8), "make: the stick and the new card differ")
+
+
+def rehearse(a):
+    """The show again and again, through the same site and hub as on stage."""
+    hub, server = opened(a)
+    if hub.board.kind == "practice":
+        server.server_close()
+        sys.exit("A rehearsal needs a board: plug it in, or use --emu.")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    place = "EMULATOR, not the board" if hub.board.kind == "emulated" else hub.board.name
+    shows = errors = commands = 0
+    slowest, slow = 0.0, "-"
+    begin = tick = time.monotonic()
+    end = begin + a.minutes * 60
+
+    def ask(line):
+        nonlocal commands, slowest, slow
+        start = time.monotonic()
+        try:
+            answer = post(a, line)
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            raise Wrong(f"{line.split(' ')[0]}: Keyway itself didn't answer ({type(e).__name__})") from None
+        commands += 1
+        if answer.get("lost"):
+            raise Interrupted
+        if answer["r"] == "err":
+            raise Wrong(f"{line.split(' ')[0]}: {answer['m']}")
+        if time.monotonic() - start > slowest:
+            slowest, slow = time.monotonic() - start, line.split(" ")[0]
+        return answer
+
+    def status():
+        return f"{shows} shows | {commands} commands | {errors} errors | {hub.counts['reconnects']} reconnects | {hub.counts['restarts']} restarts"
+
+    print(f"Rehearsal on {place} for {a.minutes:g} minutes. Stop earlier with Ctrl+C.\n", flush=True)
+    try:
+        while time.monotonic() < end:
+            try:
+                show(ask)
+                shows += 1
+            except Interrupted:
+                pass
+            except (Wrong, KeyError, TypeError, ValueError, AttributeError) as e:
+                errors += 1
+                if errors <= 20:
+                    print(f"{datetime.datetime.now():%H:%M:%S}  Error {errors}: {e if isinstance(e, Wrong) else 'an answer without the right fields'}", flush=True)
+                time.sleep(0.2)
+            while hub.board.why and time.monotonic() < end:
+                time.sleep(0.1)
+            if time.monotonic() - tick >= 60:
+                tick += 60
+                print(f"{datetime.datetime.now():%H:%M:%S}  {status()}", flush=True)
+    except KeyboardInterrupt:
+        print("\nStopped early.")
+    if hub.board.why:
+        errors += 1
+        print(f"The board isn't back. {hub.board.why}")
+    if hub.counts["reconnects"]:
+        print("If nobody pulled the cable, look for a loose one.")
+    if hub.counts["restarts"]:
+        print("If nobody pressed reset or pulled the board's own cable, look at its supply.")
+    hub.board.close()
+    server.shutdown()
+    server.server_close()
+    print(f"\nCopy this line:\n\nKeyway rehearsal | {datetime.datetime.now():%Y-%m-%d %H:%M} | {place} | {(time.monotonic() - begin) / 60:.1f} minutes | "
+          f"{status()} | slowest answer {slowest * 1000:.0f} ms ({slow})")
+    return 1 if errors or not shows else 0
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--http", type=int, default=8765, help="port of the local page (8765)")
     s = p.add_subparsers(dest="what", required=True, metavar="command")
     x = s.add_parser("start", help="start the console")
-    where = x.add_mutually_exclusive_group()
-    where.add_argument("--port", help="serial port of the real board, such as COM5; without it, Keyway looks for the CP2102")
-    where.add_argument("--emu", action="store_true", help="run the firmware on an emulated ARM chip")
-    where.add_argument("--practice", action="store_true", help="the page plays the board, even if one is plugged in")
     x.add_argument("--quiet", action="store_true", help="don't open the browser")
     x.set_defaults(go=start)
+    y = s.add_parser("rehearse", help="the whole show again and again, counting errors")
+    y.add_argument("--minutes", type=float, default=30, help="how long (30)")
+    y.set_defaults(go=rehearse, practice=False)
+    for x in x, y:
+        where = x.add_mutually_exclusive_group()
+        where.add_argument("--port", help="serial port of the real board, such as COM5; without it, Keyway looks for the CP2102")
+        where.add_argument("--emu", action="store_true", help="run the firmware on an emulated ARM chip")
+        if x is not y:
+            where.add_argument("--practice", action="store_true", help="the page plays the board, even if one is plugged in")
     x = s.add_parser("break", help="break random bytes")
     x.add_argument("--block", choices=BLOCKS, default="expo")
     x.add_argument("--count", type=int, default=5)
@@ -655,8 +795,9 @@ def main():
         x.add_argument("--http", type=int, default=argparse.SUPPRESS, help=argparse.SUPPRESS)  # also after the command
     a = p.parse_args()
     sys.stdout.reconfigure(errors="replace")  # an old code page can't stop the show
-    a.go(a)
+    result = a.go(a)
+    return result if a.what == "rehearse" else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

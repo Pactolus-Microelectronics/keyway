@@ -278,6 +278,68 @@ class Practice(Bench):
         self.assertEqual(page.heard, [{"cmd": "check", "from": "script"}, {"do": "check"}])
 
 
+class Rehearsal(Bench):
+    def rehearse(self, seconds=4, plan=(), disguise=None, during=None):
+        """Returns the exit code, the counts of the last line, and the whole text."""
+        serial.world.__init__(LAPTOP)
+        begin, said = serial.Board.__init__, io.StringIO()
+
+        def with_faults(board):
+            begin(board)
+            board.plan = list(plan)
+            board.disguise.update(disguise or {})
+        a = argparse.Namespace(port=None, emu=False, practice=False, http=free_port(), minutes=seconds / 60)
+        if during:
+            threading.Thread(target=during, daemon=True).start()
+        with mock.patch.object(serial.Board, "__init__", with_faults), contextlib.redirect_stdout(said):
+            code = keyway.rehearse(a)
+        text = said.getvalue()
+        counts = {k: int(n) for n, k in re.findall(r"(\d+) (shows|errors|reconnects|restarts)", text.splitlines()[-1])}
+        return code, counts, text
+
+    def test_a_good_day(self):
+        code, n, text = self.rehearse(3)
+        self.assertGreater(n.pop("shows"), 0)
+        self.assertEqual((code, n), (0, {"errors": 0, "reconnects": 0, "restarts": 0}), text)
+        self.assertRegex(text.splitlines()[-1], r"^Keyway rehearsal \| .* \| COM5 \| 0\.\d minutes \| \d+ shows \| \d+ commands \| .* \| slowest answer \d+ ms \(\w+\)$")
+        self.assertEqual(serial.world.open, {})
+
+    def test_a_pulled_cable_counts_as_a_reconnect(self):
+        def hand():
+            soon(lambda: "COM5" not in serial.world.ports, 20)
+            time.sleep(0.5)
+            serial.world.ports["COM5"] = "cp2102"
+        code, n, text = self.rehearse(8, plan=[(b'{"r":"heal"', "pull")], during=hand)
+        self.assertGreater(n.pop("shows"), 0)
+        self.assertEqual((code, n), (0, {"errors": 0, "reconnects": 1, "restarts": 0}), text)
+
+    def test_a_restart_counts_as_a_restart(self):
+        code, n, text = self.rehearse(6, plan=[(b"~crc 3", "restart")])
+        self.assertEqual((code, n["errors"], n["reconnects"], n["restarts"]), (0, 0, 0, 1), text)
+
+    def test_a_broken_line_is_an_error(self):
+        code, n, text = self.rehearse(3, plan=[(b'{"r":"heal",', b"\n")])
+        self.assertEqual((code, n["errors"], n["reconnects"], n["restarts"]), (1, 1, 0, 0), text)
+
+    def test_a_wrong_result_is_an_error(self):
+        """The board says that all is well, but one byte of the card isn't."""
+        code, n, text = self.rehearse(2, disguise={b'"hex":"' + CARD[:1].hex().upper().encode(): b'"hex":"FF'})
+        self.assertEqual((code, n["shows"]), (1, 0))
+        self.assertGreater(n["errors"], 0)
+        self.assertLess(len(text.splitlines()), 40)  # and it doesn't fill the window
+
+    def test_a_cable_that_stays_out_is_not_a_good_day(self):
+        code, n, text = self.rehearse(3, plan=[(b'{"r":"heal"', "pull")])
+        self.assertEqual((code, n["errors"], n["reconnects"]), (1, 1, 0), text)
+        self.assertIn("The board isn't back", text)
+
+    def test_without_a_board(self):
+        with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(io.StringIO()):
+            serial.world.__init__("COM3=bluetooth")
+            keyway.rehearse(argparse.Namespace(port=None, emu=False, practice=False, http=free_port(), minutes=1))
+        self.assertIn("A rehearsal needs a board", str(e.exception))
+
+
 class Web(Bench):
     def request(self, method, path, body=None, **headers):
         c = http.client.HTTPConnection("127.0.0.1", self.a.http, timeout=5)
@@ -335,5 +397,16 @@ class Web(Bench):
             self.assertIsNone(re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function|srcdoc", text), name)
 
 
+def side_by_side():
+    """Each class in its own process, because most of the time goes into waiting. Returns the number of classes that failed."""
+    parts = [subprocess.Popen([sys.executable, __file__, c.__name__], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+             for c in (Finding, Practice, Faults, Rehearsal, Web)]
+    for p in parts:
+        print(p.args[-1] + ": " + p.communicate()[0].strip("-.\n"))
+    return sum(p.returncode != 0 for p in parts)
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        sys.exit(side_by_side())
     unittest.main(warnings="ignore")
