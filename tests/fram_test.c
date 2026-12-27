@@ -292,6 +292,18 @@ static void test_half_copy(void) {
     CHECK(!left);
     check_stand_in();
 }
+/* The chip goes away in the middle of a read. The caller still gets the right card. */
+static void test_lost_in_a_read(void) {
+    uint8_t b[1024];
+    for (int cut = 0; cut < 1060; cut += 53) {       /* 9 bytes for the ID, 4 for the command, 1,024 of the card, 9 for the ID */
+        fresh(1);
+        fram_start();
+        chip.cut = cut;
+        fram_read(3 * 1024, b, sizeof b);
+        CHECK(!memcmp(b, cells + 3 * 1024, sizeof b));
+        CHECK(fram_real() == (cut >= 9 + 4 + 1024 + 9) && !chip.broken);
+    }
+}
 /* One wrong bit while the cards are copied at the start, for example from a level shifter that is
    too slow. main.c would not see its mark and write all cards anew, also over a card that somebody
    made. So the board must not use the F-RAM then, and what is in it stays as it is. */
@@ -364,6 +376,7 @@ int main(void) {
     test_loose_wire();
     test_half_copy();
     test_wrong_bit();
+    test_lost_in_a_read();
     test_reboot();
     test_lost(1800, 0x00);
     test_lost(1891, 0x80);
