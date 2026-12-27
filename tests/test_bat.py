@@ -119,6 +119,23 @@ class DoubleClick(unittest.TestCase):
         code, said = self.click("check.bat", f"--http {self.port}", path=[PYTHON, STORE])
         self.assertIn("Keyway isn't running", said)
 
+    def test_a_python_that_is_a_bat_file(self):
+        """pyenv-win puts a python.bat first on the path. Without call, cmd never comes back from another .bat file."""
+        shim = self.temp / "shims"
+        shim.mkdir()
+        (shim / "python.bat").write_text(f'@echo off\n"{sys.executable}" %*\n')
+        for name in "Keyway", "100% Keyway", "a^b", "c & d (1)", "wow! it's {new}":
+            folder = self.temp / ("shim " + name)
+            folder.mkdir()
+            for bat in "keyway.bat", "heal.bat":
+                shutil.copy(self.folder / bat, folder)
+            (folder / "keyway.py").write_text("import sys; print('here:', *sys.argv[1:]); sys.exit(3)")
+            with self.subTest(name):
+                code, said = self.click(f"../{folder.name}/heal.bat", "--http 1234", path=[str(shim), STORE])
+                self.assertIn("here: heal --http 1234", said)
+                self.assertRegex(said, r"(?s)here: .*\n.+")  # the window waits: pause has its line after ours
+                self.assertEqual(code, 3, said)
+
     def test_only_the_store(self):
         start = time.monotonic()
         code, said = self.click("check.bat", path=[STORE])
