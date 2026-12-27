@@ -33,6 +33,9 @@ $PY make_cards.py
 (cd ffi && cargo rustc --release --target thumbv7em-none-eabihf --crate-type staticlib $KW_STD)
 F="-mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16"
 arm-none-eabi-gcc $F -Os -Wall -Wextra -Werror -ffunction-sections -fno-builtin $SUPPLY -nostdlib -nostartfiles -T firmware/link.ld -Wl,--gc-sections,-z,noexecstack \
-  firmware/startup.s firmware/main.c firmware/uart.c firmware/board_hw.c firmware/fram.c firmware/rail.c ffi/target/thumbv7em-none-eabihf/release/libkw.a -lgcc -o firmware/keyway-hw.elf
+  firmware/startup.s firmware/main.c firmware/uart.c firmware/board_hw.c firmware/fram.c firmware/rail.c ffi/target/thumbv7em-none-eabihf/release/libkw.a -lgcc -o firmware/keyway-hw.elf || {
+  [ -z "$SUPPLY" ] || echo "If you read \"multiple definition of rail_mv\" above: this firmware measures the supply itself. Leave --i-measured-1v8 out."
+  exit 1
+}
 arm-none-eabi-size firmware/keyway-hw.elf
 [ -z "$SUPPLY" ] || echo "ATTENTION: this firmware drives the F-RAM's pins without measuring. You say that a multimeter showed 1.71 to 1.89 V."

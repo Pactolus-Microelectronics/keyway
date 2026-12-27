@@ -22,7 +22,8 @@ static int real;
 /* THE RULE FOR THE SUPPLY. Only a measured 1,710 to 1,890 mV opens the pins (rail.h).
    rail_mv() says 0 when nothing measures it. Then only a person with a multimeter
    can know, and says so with: bash flash.sh --i-measured-1v8
-   A wrong value always means no, also in that build. */
+   A wrong value always means no, also in that build. And when a driver measures the
+   supply, that build doesn't link any more: see rail_mv() in board_hw.c. */
 static int supply_ok(void) {
     uint32_t mv = rail_mv();
 #ifdef FRAM_SUPPLY_BY_HAND
