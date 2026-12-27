@@ -29,6 +29,7 @@ static struct {
     int forgets, power;              /* does it forget the write enable after a write? */
     int cut;                         /* so many more bytes arrive, then the power goes */
     int good_bytes, loose_bytes;     /* so many more bytes arrive, then the data wire is loose for so many */
+    int flip;                        /* so many more bytes come out right, then one has a wrong bit. 0: all are right */
     int pins, selected, enabled;
     uint32_t n, at;                  /* bytes in this conversation; the next cell */
     uint8_t op;
@@ -75,6 +76,7 @@ uint8_t fram_swap(uint8_t out) {
     else if (chip.n <= 3) chip.at = (chip.at << 8 | out) % SIZE;                       /* A23 to A21 don't count */
     else {
         if (chip.op == 0x03) in = cells[chip.at];
+        if (chip.op == 0x03 && chip.flip && !--chip.flip) in ^= 0x10;
         if (chip.op == 0x02 && chip.enabled) cells[chip.at] = out;
         chip.at = (chip.at + 1) % SIZE;                                                /* pages 47 and 58 */
     }
@@ -290,6 +292,29 @@ static void test_half_copy(void) {
     CHECK(!left);
     check_stand_in();
 }
+/* One wrong bit while the cards are copied at the start, for example from a level shifter that is
+   too slow. main.c would not see its mark and write all cards anew, also over a card that somebody
+   made. So the board must not use the F-RAM then, and what is in it stays as it is. */
+static void test_wrong_bit(void) {
+    static uint8_t before[SIZE], b[16 * 1024];
+    static const int place[] = { 1, 8, 1024, 9999, 16 * 1024, 16 * 1024 + 1, 20000, 32 * 1024 };
+    for (unsigned i = 0; i < sizeof place / sizeof *place; i++) {
+        int left = 0;
+        fresh(1);
+        memcpy(before, cells, SIZE);
+        chip.flip = place[i];
+        fram_start();
+        CHECK(!chip.flip);                           /* it really happened */
+        CHECK(!fram_real() && !chip.pins);
+        fram_read(0, b, sizeof b);
+        for (unsigned k = 0; k < sizeof b; k++) left += b[k] != 0;
+        CHECK(!left);                                /* so main.c finds no mark, and fills normal memory */
+        check_stand_in();
+        CHECK(!memcmp(before, cells, SIZE));
+        reboot();
+        CHECK(fram_real());                          /* the next start is a new chance */
+    }
+}
 /* The data is in the chip and not only in our copy, and it survives the cable. */
 static void test_reboot(void) {
     uint8_t a[64], b[64];
@@ -338,6 +363,7 @@ int main(void) {
     test_wrap();
     test_loose_wire();
     test_half_copy();
+    test_wrong_bit();
     test_reboot();
     test_lost(1800, 0x00);
     test_lost(1891, 0x80);

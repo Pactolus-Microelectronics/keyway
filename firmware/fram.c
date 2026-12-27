@@ -63,6 +63,15 @@ static void begin(uint8_t what, uint32_t at) {
     fram_swap((uint8_t)at);
 }
 
+/* Does the chip hold these bytes? It never says that something went wrong on the way. So we look. */
+static int holds(uint32_t at, const uint8_t *what, uint32_t n) {
+    int same = 1;
+    begin(READ, at);                            /* no waiting clocks here either: page 20 */
+    for (uint32_t i = 0; i < n; i++) same &= fram_swap(0) == what[i];
+    fram_select(0);
+    return same;
+}
+
 void fram_start(void) {
     uint32_t t = millis(), wait = 10;           /* ms for the supply to rise */
     real = 0;
@@ -78,6 +87,9 @@ void fram_start(void) {
     }
     if (real) {
         fram_read(0, memory, sizeof memory);
+        /* Two different answers mean a bad wire. Then main.c must not look for its mark in
+           the F-RAM: it could miss it, and write over a card that somebody made. */
+        if (real && !holds(0, memory, sizeof memory)) give_up();
         if (!real) for (uint32_t i = 0; i < sizeof memory; i++) memory[i] = 0;   /* half a copy is worse than none */
     } else fram_pins(0);
 }
@@ -86,7 +98,7 @@ uint32_t fram_id(void) { ready(); return id; }
 
 void fram_read(uint32_t at, uint8_t *to, uint32_t n) {
     if (ready()) {
-        begin(READ, at);                        /* no waiting clocks here either: page 20 */
+        begin(READ, at);
         for (uint32_t i = 0; i < n; i++) to[i] = fram_swap(0);
         fram_select(0);
         if (ready()) return;                    /* it was there until the end */
@@ -96,17 +108,13 @@ void fram_read(uint32_t at, uint8_t *to, uint32_t n) {
 
 void fram_write(uint32_t at, const uint8_t *from, uint32_t n) {
     if (ready()) {
-        int same = 1;
         fram_select(1);                         /* before every write, and in a command of its own (page 32) */
         fram_swap(WREN);
         fram_select(0);
         begin(WRITE, at);
         for (uint32_t i = 0; i < n; i++) fram_swap(from[i]);
         fram_select(0);
-        begin(READ, at);                        /* the chip never says that a write went wrong. So we look */
-        for (uint32_t i = 0; i < n; i++) same &= fram_swap(0) == from[i];
-        fram_select(0);
-        if (same) {
+        if (holds(at, from, n)) {
             for (uint32_t i = 0; i < n; i++) if ((at + i) % CHIP_SIZE < sizeof memory) memory[(at + i) % CHIP_SIZE] = from[i];
             return;
         }

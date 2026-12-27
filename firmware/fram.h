@@ -12,7 +12,7 @@
    So a mark that is written last never stands over wrong data. */
 
 /* Once, after millis() runs and before the first fram_read. Takes at most 30 ms
-   without an F-RAM, and about 0.2 s with one, because it copies the cards. */
+   without an F-RAM, and about 0.4 s with one, because it reads the cards twice. */
 void fram_start(void);
 int fram_real(void);             /* 1: the F-RAM holds the cards. 0: normal memory does */
 
