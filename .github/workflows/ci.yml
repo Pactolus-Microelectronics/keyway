@@ -60,20 +60,29 @@ jobs:
           python3 tests/compare.py | tee ../compare.txt
           grep -q "different 1$" ../compare.txt
       - run: python3 tests/hil.py --emu --quick
-      - name: Every other test in tests/, also one that nobody has added here
+      - name: Every other test in tests/. A file that no job runs is an error
         run: |
-          for file in tests/test_*; do
+          for file in $(git ls-files tests); do
             case $file in
-              tests/test_keyway.py | tests/test_hil.py | tests/test_bat.py | tests/test_page.js) echo "$file: see the job windows" ;;
-              *.py) echo "== $file"; python3 "$file" ;;
-              *.js) echo "== $file"; node "$file" ;;
-              *) echo "I don't know how to run $file"; exit 1 ;;
+              tests/*_test.c) echo "$file: the job laptop runs all of these"; continue ;;
+              tests/fake/* | tests/compare.js | tests/pins_model.h | tests/side_by_side.py | tests/stop_main.c)
+                echo "$file: a part of other tests"; continue ;;
             esac
+            if grep -Eq "^[^#]*(python3?|node) $file( |,|]|$)" .github/workflows/ci.yml; then
+              echo "$file: this workflow names it"; continue
+            fi
+            case $file in
+              tests/test_*.py) with=python3 ;;
+              tests/test_*.js) with=node ;;
+              *) echo "No job runs $file"; exit 1 ;;
+            esac
+            echo "== $with $file"
+            $with "$file" 2>&1 | tee ../said.txt
+            if grep skipped ../said.txt; then echo "$file has left a test out"; exit 1; fi
           done
-      - run: bash build-hw.sh
-      - name: Build with a measured voltage, and the test of the wires. 1.95 V must be refused
-        if: hashFiles('keyway/firmware/h6.c') != ''
+      - name: Builds for the real board. A measured voltage outside 1.71 to 1.89 V must be refused
         run: |
+          bash build-hw.sh
           bash build-hw.sh --i-measured 1.80
           bash build-hw.sh --h6
           if said=$(bash build-hw.sh --i-measured 1.95); then echo "It took 1.95 V, and that can destroy the F-RAM"; exit 1; fi
