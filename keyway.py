@@ -67,11 +67,21 @@ class Practice:
         pass
 
     def send(self, line):
-        self.hub.tell({"do": line})
+        for page in self.hub.pages[-1:]:  # only the newest: with two answers, the second one would go to the next command
+            page.put({"do": line})
 
 
 class Trouble(Exception):
     """Something that the user can fix, in one plain sentence."""
+
+
+class NoPort(Trouble):
+    """The CP2102 itself is out."""
+
+
+def pip(python):
+    """PowerShell takes a program in quotes for a text, so there are quotes only where the path has a space."""
+    return (f'"{python}"' if " " in python else python) + " -m pip install pyserial"
 
 
 PULLED = "The cable is out: plug it in again, and Keyway goes on by itself."
@@ -79,7 +89,7 @@ SILENT = "The board is silent: is it on, is the firmware flashed, and do PA2 to 
 RUBBISH = "Something answers, but it is rubbish: is the speed 115200 baud, and is ground connected?"
 STRANGER = "Something answers, but it isn't Keyway: is this the right port?"
 RESTART = "The board restarted: try that again."
-PYSERIAL = f'The real board needs pyserial. Please run this once: "{sys.executable}" -m pip install pyserial'
+PYSERIAL = f"The real board needs pyserial. Please run this once: {pip(sys.executable)}"
 
 
 def cp2102():
@@ -106,7 +116,7 @@ class Port:
             if "PermissionError" in str(e):
                 raise Trouble(f"{name} is busy: close the other Keyway window, or any other program that uses this port.") from None
             if "FileNotFoundError" in str(e):
-                raise Trouble(f"{name} isn't there: is the CP2102 plugged in, and is this the right number?") from None
+                raise NoPort(f"{name} isn't there: is the CP2102 plugged in, and is this the right number?") from None
             raise Trouble(f"{name} doesn't open: {e}") from None
 
     def read(self):
@@ -175,10 +185,12 @@ class Emulator:
 
 def greet(link):
     """Is Keyway at the other end? Returns the answer to hello, or closes the link and raises Trouble.
-    The empty line comes first: it ends a half line that an earlier program left in the board."""
-    seen = got = b""
+    The empty line comes first: it ends a half line that an earlier program left in the board.
+    hello goes out up to three times, because one letter of noise must not end the show.
+    link.booted says if the board told us meanwhile that it has just started."""
+    seen = b""
     try:
-        for line in b"\n", b"hello\n":
+        for line in b"\n", b"hello\n", b"hello\n", b"hello\n":
             link.write(line)
             got, quiet, end = b"", time.monotonic() + 1.5, time.monotonic() + 4
             while time.monotonic() < min(quiet, end) and not got.endswith(b"\n~irq 6\n"):  # hello has 6 letters with its line end
@@ -186,13 +198,16 @@ def greet(link):
                 if more:
                     got, quiet = got + more, time.monotonic() + 0.3  # 0.3 s without a byte is the end
             seen += got
+            link.booted = b'{"r":"boot"}' in seen
+            for answer in got.splitlines():
+                if answer.startswith(b'{"r":"hello"') and answer.isascii():
+                    with contextlib.suppress(ValueError):
+                        return json.loads(answer)
+            if line != b"\n" and not got:
+                break
     except OSError:
         link.close()
-        raise Trouble(PULLED) from None
-    for line in got.splitlines():
-        if line.startswith(b'{"r":"hello"'):
-            with contextlib.suppress(ValueError):
-                return json.loads(line)
+        raise NoPort(PULLED) from None
     link.close()
     if not seen.strip():
         raise Trouble(SILENT)
@@ -224,7 +239,8 @@ class Wire:
             self.drop(PULLED, "reconnects")
 
     def drop(self, why, count=None):
-        """The link can't be used any more. Whoever waits for an answer hears it at once."""
+        """The link can't be used any more. Whoever waits for an answer hears it at once. count is the counter that
+        goes up when the board is back. After silence we don't know the reason yet: again() finds it."""
         if not self.why:
             self.why, self.count = why, count
             self.hub.lost(why, count)
@@ -265,10 +281,14 @@ class Wire:
                 greet(link)
             except Trouble as e:
                 self.why = str(e)
+                if not self.count and isinstance(e, NoPort):
+                    self.count = "reconnects"
                 time.sleep(0.5)
                 continue
             if self.over:
                 return link.close()
+            if not self.count and self.kind == "real" and link.booted:
+                self.count = "restarts"
             self.link, self.why = link, None
             return self.hub.back(self.name, self.count)
 
@@ -276,9 +296,24 @@ class Wire:
 class Hub:
     """Passes lines between the board, the page and the commands."""
 
-    def __init__(self):
-        self.pages, self.answers, self.lock, self.board = [], queue.Queue(), threading.Lock(), None
+    def __init__(self, port):
+        self.port, self.pages, self.answers, self.lock, self.board = port, [], queue.Queue(), threading.Lock(), None
         self.counts = {"reconnects": 0, "restarts": 0}
+        self.pressed = False  # the next JSON line belongs to the blue button
+        self.window = queue.Queue()
+        threading.Thread(target=self.print_all, daemon=True).start()
+
+    def say(self, text):
+        """Prints a line in the window, but never waits for it: in the old Windows console, a click into the window
+        stops every print until the selection ends. The board and the page must go on."""
+        self.window.put(text)
+
+    def print_all(self):
+        while True:
+            text = self.window.get()
+            with contextlib.suppress(OSError, ValueError):  # the window is gone
+                print(text, flush=True)
+            self.window.task_done()
 
     def tell(self, message):
         for q in list(self.pages):
@@ -294,18 +329,31 @@ class Hub:
             return False
 
     def heard(self, line):
-        """The board sends plain ASCII. The page never sees a line with anything else, or half an answer."""
+        """The board sends plain ASCII. The page never sees a line with anything else, or half an answer.
+        ~press: somebody pressed the blue button, and the board runs a command by itself. Everything up to the next
+        JSON line belongs to that. The pages hear it, but it isn't the answer that ask() waits for."""
         clean = line if line.isprintable() and line.isascii() else ""
-        if self.answered(clean) if line[:1] == "{" else clean:
-            self.tell({"line": line})
+        if line.startswith("~press "):
+            self.pressed = True
+        if line[:1] == "{" and self.pressed:
+            self.pressed = False
+            try:
+                json.loads(clean)
+            except (ValueError, RecursionError):
+                clean = '{"r":"err","m":"noise"}'  # the page waits for the end of the press, so it gets one
+        elif line[:1] == "{" and not self.answered(clean):
+            return
+        if clean:
+            self.tell({"line": clean})
 
     def lost(self, why, count):
-        print(f"{datetime.datetime.now():%H:%M:%S}  {why}", flush=True)
+        self.pressed = False
+        self.say(f"{datetime.datetime.now():%H:%M:%S}  {why}")
         self.tell({"lost": True, "why": why})
         self.answers.put({"r": "err", "m": why, "lost": count})
 
     def back(self, name, count):
-        print(f"{datetime.datetime.now():%H:%M:%S}  The board is back on {name}.", flush=True)
+        self.say(f"{datetime.datetime.now():%H:%M:%S}  The board is back on {name}.")
         if count:
             self.counts[count] += 1
         self.tell(None)  # ends the stream to each page. The page opens a new one by itself, and shows the board again
@@ -317,7 +365,7 @@ class Hub:
             while not self.answers.empty():
                 self.answers.get()
             if self.board.kind == "practice" and not self.pages:
-                return {"r": "err", "m": "open http://localhost first: without a board, the page plays the board"}
+                return {"r": "err", "m": f"Please open http://localhost:{self.port} first: without a board, the page plays the board.", "lost": None}
             if self.board.why:
                 return {"r": "err", "m": self.board.why, "lost": self.board.count}
             self.tell({"cmd": line, "from": source})
@@ -342,6 +390,10 @@ POLICY = ("default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.go
 class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"  # on Windows, this would let a second Keyway take the same port in silence
 
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], OSError):  # a browser may hang up whenever it likes
+            super().handle_error(request, client_address)
+
 
 def site(hub, port):
     kinds = {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}
@@ -356,8 +408,9 @@ def site(hub, port):
         def local(self):
             """Refuse other websites: only this computer's own page may talk."""
             here = {f"localhost:{port}", f"127.0.0.1:{port}"}
-            return (self.headers.get("Host") in here and self.headers.get("Origin") in {None, *(f"http://{h}" for h in here)}
-                    and self.headers.get("Sec-Fetch-Site") != "cross-site")
+            own = self.headers.get("Sec-Fetch-Site") in (None, "same-origin", "none")  # none: typed in the address bar
+            opening = self.command == "GET" and self.path == "/"  # the page itself, also from a link on another website
+            return self.headers.get("Host") in here and self.headers.get("Origin") in {None, *(f"http://{h}" for h in here)} and (own or opening)
 
         def refuse(self, code=403):
             """Then hang up: the rest of a long body could look like a new request, with any headers it likes."""
@@ -394,7 +447,7 @@ def site(hub, port):
                     self.wfile.write(b"retry: 300\n\n")  # the page comes back 0.3 s after the stream ends
                     while True:
                         try:
-                            message = q.get(timeout=10)
+                            message = q.get(timeout=2)
                             if message is None:
                                 break
                             text = "data: " + json.dumps(message) + "\n\n"
@@ -482,7 +535,7 @@ def find_board(a, hub):
 
 def opened(a):
     """The hub with its board, and the local site."""
-    hub = Hub()
+    hub = Hub(a.http)
     try:
         server = site(hub, a.http)
     except OSError:
@@ -524,7 +577,9 @@ def ask(a, line):
         answer = post(a, line)
     except (OSError, http.client.HTTPException, ValueError):
         sys.exit("Keyway isn't running. Start it first in another window:  python keyway.py start")
-    if answer.get("r") == "err":
+    if not isinstance(answer, dict) or "r" not in answer:
+        sys.exit(f"Another program answers on port {a.http}: start Keyway with another one, for example --http {a.http + 1}")
+    if answer["r"] == "err":
         sys.exit(answer["m"] if "lost" in answer else "The board says: " + answer["m"])
     return answer
 
@@ -610,7 +665,10 @@ def do_file(a):
     if not text:
         sys.exit("This card has no fast profile, or a block is damaged. Try:  python keyway.py heal")
     if a.save:
-        pathlib.Path(a.save).write_text(text, "utf-8")
+        try:
+            pathlib.Path(a.save).write_text(text, "utf-8")
+        except OSError as e:
+            sys.exit(f"I can't save {a.save}: {e.strerror}")
         print(f"Saved as {a.save}")
     else:
         print(text, end="")
@@ -652,7 +710,9 @@ def show(ask):
             raise Wrong(what)
 
     def dump(place):
-        return bytes.fromhex(ask(f"dump {place}")["hex"])
+        got = bytes.fromhex(ask(f"dump {place}")["hex"])
+        need(len(got) == 1024, f"dump: {len(got)} bytes came, and not 1024")
+        return got
 
     def spoil(*blocks):
         """Flips one bit in each of 5 bytes. A CRC with an even polynomial, like this one, notices every odd number
@@ -738,18 +798,19 @@ def rehearse(a):
                 shows += 1
             except Interrupted:
                 pass
-            except (Wrong, KeyError, TypeError, ValueError, AttributeError) as e:
+            except (Wrong, LookupError, TypeError, ValueError, AttributeError) as e:
                 errors += 1
                 if errors <= 20:
-                    print(f"{datetime.datetime.now():%H:%M:%S}  Error {errors}: {e if isinstance(e, Wrong) else 'an answer without the right fields'}", flush=True)
+                    hub.say(f"{datetime.datetime.now():%H:%M:%S}  Error {errors}: {e if isinstance(e, Wrong) else 'an answer without the right fields'}")
                 time.sleep(0.2)
             while hub.board.why and time.monotonic() < end:
                 time.sleep(0.1)
             if time.monotonic() - tick >= 60:
                 tick += 60
-                print(f"{datetime.datetime.now():%H:%M:%S}  {status()}", flush=True)
+                hub.say(f"{datetime.datetime.now():%H:%M:%S}  {status()}")
     except KeyboardInterrupt:
-        print("\nStopped early.")
+        hub.say("\nStopped early.")
+    hub.window.join()  # everything is printed before the last lines
     if hub.board.why:
         errors += 1
         print(f"The board isn't back. {hub.board.why}")
@@ -765,9 +826,15 @@ def rehearse(a):
     return 1 if errors or not shows else 0
 
 
+def page_port(text):
+    if not text.isdecimal() or not 1024 <= int(text) <= 65535:
+        raise argparse.ArgumentTypeError("a number from 1024 to 65535, please")
+    return int(text)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--http", type=int, default=8765, help="port of the local page (8765)")
+    p.add_argument("--http", type=page_port, default=8765, help="port of the local page (8765)")
     s = p.add_subparsers(dest="what", required=True, metavar="command")
     x = s.add_parser("start", help="start the console")
     x.add_argument("--quiet", action="store_true", help="don't open the browser")
@@ -804,7 +871,7 @@ def main():
     x.add_argument("card", type=int, choices=range(1, 7))
     x.set_defaults(go=lambda a: (ask(a, f"plug {a.card}"), show_check(a)))
     for x in s.choices.values():
-        x.add_argument("--http", type=int, default=argparse.SUPPRESS, help=argparse.SUPPRESS)  # also after the command
+        x.add_argument("--http", type=page_port, default=argparse.SUPPRESS, help=argparse.SUPPRESS)  # also after the command
     a = p.parse_args()
     sys.stdout.reconfigure(errors="replace")  # an old code page can't stop the show
     result = a.go(a)
