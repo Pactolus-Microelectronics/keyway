@@ -10,14 +10,15 @@
      2.10.1     a bus error (BERR) can appear without a reason, and the transfer goes on: we ignore it
      2.10.3     after a stop in the wrong place no start may come out: the time limit, then a reset of the unit
      2.10.4     a repeated start can come too early above 88 kHz: we never send one
-     2.10.6     the lines may not be pulled up to 5 V: a screen with pull-ups must get 3 V, not 5 V
+     2.10.6     the lines may not be pulled above (VDD + 0.3 V) / 0.7, at 3 V that is 4.7 V: a screen with its own
+                pull-ups gets 3 V, not 5 V
      2.10.2 and 2.10.5 are about SMBus and target mode: not used here */
 #include "i2c1.h"
 #ifndef REG                                   /* tests/i2c1_test.c puts a model here */
 #define REG(a) (*(volatile uint32_t *)(a))
 /* For moving the pins by hand: 12 rounds of 3 to 5 cycles, so more than 2 us at 16 MHz. The screen needs 2.5 us
-   for a whole clock and 0.6 us before a STOP (SSD1306, rev 1.1, table 13-6, p. 54). In assembler, because the
-   compiler unrolls a C loop and makes it too short. */
+   for a whole clock and 0.6 us before a STOP (SSD1306, rev 1.1, table 13-6, p. 54). In assembler, so that
+   its length doesn't depend on the compiler. */
 #define HALF_CLOCK() __asm volatile ("movs r3, #12\n1: subs r3, #1\n bne 1b" ::: "r3", "cc")
 #endif
 #define RCC_AHB1ENR  REG(0x40023830)

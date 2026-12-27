@@ -69,6 +69,7 @@ static void written(uint32_t a, uint32_t v) {       /* i2c1.c wrote v */
         break;
     case 0x40020400:                                /* the old unit may still hold the clock (p. 844, note 1) */
         if ((v >> 12 & 3) == 2) CHECK(mem[0][8] & 1u << 21);
+        if ((v >> 12 & 3) == 1) CHECK(hand_scl && hand_sda);        /* no pin may pull down when it becomes an output */
         moved = now;
         break;
     case 0x40005400:
@@ -122,7 +123,7 @@ static volatile uint32_t *reg(uint32_t a) {
         if (!absent && last_a != 0x40020418 && last_a != 0x40005410) *cell(last_a) = slot;
         written(last_a, slot);
     }
-    step(a == 0xE000E018 || a == 0x40005414 ? look / 2 : 2);
+    step(a == 0xE000E018 || a == 0x40005414 ? look / 2 : 5);
     last_a = a;
     if (a == 0xE000E018) { slot = mem[3][6]; last_a = 0; return &slot; }
     if (a == 0xE000E014) { slot = 15999; last_a = 0; return &slot; }
@@ -170,6 +171,7 @@ static void all(void) {
     /* the first start. The other bits are SPI2, USART2 and pins of somebody else */
     memset(mem, 0, sizeof mem);
     started = 0; resets = 0;
+    hand_scl = hand_sda = 0;                        /* the output register is 0 after a reset (p. 285) */
     mem[0][0] = 8; mem[0][4] = 1u << 17; mem[1][0] = 0xAA000280; mem[1][1] = 0x8000; mem[1][3] = 0x40000100; mem[1][8] = 5; mem[1][9] = 0x55550000;
     healthy(); worst = 0;
     good(); settings(); CHECK(resets == 1); good(); CHECK(resets == 1);          /* it sets itself up, and only once */
