@@ -3,7 +3,7 @@
 # The same as build.sh, with board_hw.c in place of board_emu.c.
 # That file holds your cards. It stays on this computer; git ignores it.
 set -e
-cd "$(dirname "$0")"
+cd "$(dirname "${BASH_SOURCE[0]}")"   # not $0: flash.sh reads this file too
 
 # need TOOL HINT PLACE...: finds a tool on the PATH, or in the newest PLACE.
 # A double-click on Windows starts without the tools on the PATH.
