@@ -24,26 +24,83 @@
    - It can't decide the last 30 mV at each end of the window. A result from 1,740
      to 1,860 mV is surely inside. Closer to the ends only a multimeter knows.
    - It can't protect by itself. The F-RAM has the voltage before we measure it, we
-     can't switch it off, and we don't see short peaks. The multimeter comes first.
+     can't switch it off, and we don't see short peaks. The multimeter comes first: without
+     a typed voltage, fram.c never opens the pins, however good this measurement is.
+   - A supply that stays closer than about 10 mV to an end is sometimes in and sometimes out,
+     because of noise. Such a supply needs a repair, not a better measurement.
+   - A slow swing of less than RAIL_SPREAD in one millisecond isn't noticed. Whoever asks once
+     knows only this millisecond.
+   - A resistor of 4.7 kOhm in the wire to the pin protects the pin a little, and the leak of
+     1 uA makes 5 mV more error of it.
    - Not in these 26 mV, because the datasheet has no number for it: VREFINT may
-     change a little with the supply. */
+     change a little with the supply.
+
+   And without the wire? An open pin has no voltage of its own, so the ADC could show
+   anything, also 1,800 mV. That's why ui_hw.c pulls the pin to 0 V before each single
+   reading, and lets go of it only for the reading itself. A supply doesn't care:
+   the resistor of 30 to 50 kOhm takes less than 0.1 mA. An open pin stays low. How low?
+   Up to 1 uA leaks into it (DS8626 Rev 12, table 48) for 3.6 us at most, that is 3.6 pC. And
+   the capacitor inside the ADC (4 pF, table 67) still holds the reading before.
+   The 5 pF of the pin (table 48) start at 0.05 V, because the leak also runs through the
+   resistor. This ends at (5 pF * 0.05 V + 3.6 pC + 4 pF * V) / 9 pF = V, so 0.77 V. A wire that
+   hangs on the pin adds capacitance and makes it less. RAIL_OPEN is 0.85 V or more. Only 0.08 V
+   lie between them, but they only decide between 0 and "a wrong voltage". Up to 1,710 mV it's
+   0.9 V more.
+
+   A BAD CONTACT hides a wrong voltage. The pull-down has emptied the pin, and through 47 kOhm it doesn't fill
+   up again in the 1.9 us of a reading: 1.95 V look like 1.88 V. With 100 pF at the pin, 12 kOhm are enough. So
+   ui_hw.c measures twice, first with the pull-down and then with the pull-up. The first reading is
+   too low and the second too high, so the truth lies between them. More than RAIL_PULL apart means no
+   good contact, and the answer is 0. With our 4.7 kOhm and up to 100 pF they are less than 10 mV
+   apart, for 30 and for 50 kOhm in the chip (table 48). tests/ui_hw_test.c tries contacts up to 1 MOhm with up
+   to 1 uF: a voltage that looks good is at most 1.95 V, before the 26 mV from above.
+   The pull-up comes only after a good first result. So it feeds no dead supply (it could give 0.1 mA), and it
+   never lifts the pin above VDDA.
+
+   What still looks good, or bad, and only a person can find:
+   - A missing ground wire between the memory stick and the board, or a bad one. All voltages here count from
+     the board's ground, and the F-RAM's from its own.
+   - The wire is at another point with 1.8 V, and not at the F-RAM's supply pin.
+   - A capacitor of 0.3 to 100 nF at PC1. The pin can't follow the pull resistors: with 10 nF, 2.00 V gave
+     1,852 mV with the pull-down alone. Now that is a 0, but a good supply looks wrong too, and the F-RAM
+     stays off. So: no capacitor at this pin.
+
+   A WIRE WITH 3.3 OR 5 V AT PC1. While the ADC reads the pin, it isn't five-volt tolerant (note 5, page 63). Then its
+   absolute limit is 4.0 V (table 11, page 80), and 3.3 V stay below that. 5 V don't: a direct wire puts them on the
+   pin already in the first measurement, and through a very bad contact the second one can lift the pin to about
+   4.5 V. Only the resistors in the wire limit the current then. ST also wants the pull resistors off above
+   VDD + 0.3 V (note 5, page 117), and we can't know the voltage before we measure. So: never 5 V at this pin. */
 #ifndef RAIL_H
 #define RAIL_H
 #include <stdint.h>
 
 enum {
     RAIL_MIN = 1710, RAIL_MAX = 1890,   /* mV. The F-RAM works between these */
-    RAIL_SAMPLES = 16                   /* readings that are added up, against noise */
+    RAIL_SAMPLES = 16,                  /* readings that are added up, against noise */
+    RAIL_OPEN = 1200,                   /* steps of the ADC, 0.88 V at 3 V and 0.85 V at 2.9 V */
+    RAIL_SPREAD = 150,                  /* steps, 0.11 V at 3 V. A good supply is steadier */
+    RAIL_PULL = 30                      /* mV. With a good wire, the two pull resistors make less difference */
 };
 
-/* One measurement is 2 x 16 readings of about 12 us, so less than 1 ms: main.c
-   may ask at any time.
-   pin, vrefint: the sum of RAIL_SAMPLES readings of 12 bits each. calibration:
+/* The sum of the readings of one pin, or 0. It is 0 if one of them is as low as an open
+   pin: no wire, a loose wire or no voltage, and nobody can tell these apart from here. It is
+   also 0 if they are too far apart: the mean of a supply that swings says nothing. */
+uint32_t rail_sum(const uint16_t reading[RAIL_SAMPLES]);
+
+/* pin, vrefint: the sum of RAIL_SAMPLES readings of 12 bits each. calibration:
    the 16 bits at 0x1FFF7A2A. Returns mV, or 0 if it can't be true: no calibration,
    no answer from the ADC, or a VDDA that this board can't have. When the rail is
    above VDDA the result is VDDA, which is always more than RAIL_MAX. */
 uint32_t rail_from_adc(uint32_t pin, uint32_t vrefint, uint32_t calibration);
 
-/* May we talk to the F-RAM? Not measured (0) means no. */
+/* The same pin, measured with the pull-down and with the pull-up. Returns the higher one, which is nearer to
+   the danger, or 0 if they are more than RAIL_PULL apart: then there is no good contact. */
+uint32_t rail_both(uint32_t down, uint32_t up);
+
+/* The last result of rail_mv(), without a new measurement. ui_hw.c has it, for board_real(). */
+uint32_t rail_last(void);
+
+/* Is this voltage right for the F-RAM? Not measured (0) means no. fram.c asks this for the measured
+   voltage and for the one that a person has typed, and the F-RAM's pins open only after two times yes. */
 int rail_ok(uint32_t mv);
 #endif

@@ -24,7 +24,7 @@ class PracticeBoard {
       return [c, card[at + n - 2] | card[at + n - 1] << 8];
     });
     const [cmd, ...rest] = line.split(' '), arg = +rest[0] & 15;
-    if (cmd === 'hello') say('{"r":"hello","fw":"keyway 0.1","cpu":"00000000","fram":"00000000","mv":0,"real":[]}');
+    if (cmd === 'hello') say('{"r":"hello","fw":"keyway 0.1","cpu":"00000000","fram":"00000000","mv":0,"typed":0,"new":1,"real":[]}');
     else if (cmd === 'map') {
       const s = [];
       for (let i = 1; i <= 8; i++) { const n = String.fromCharCode(...fram.subarray(i * 1024 + 521, i * 1024 + 551)).split('\0')[0]; if (n) s.push(`[${i},"${n.replace(/ +$/, "").replace(/[^ !#-\[\]-~]/g, "?")}"]`); }
@@ -60,8 +60,13 @@ class PracticeBoard {
       const fresh = cmd === 'make', o = +k.OUT.value, from = +k.FROM.value, put = t => { [...t].forEach((c, i) => this.mem[o + i] = c.charCodeAt(0)); return t.length; };
       load(fresh ? 1024 : STICK, 1024);
       const err = fresh && k.kw_unbrand(img, o, put('KEYWAY-DEMO')) || k.kw_write(img, o, put(this.file), from);
-      if (!err) { if (fresh) save(7168, 0, 1024); save(STICK, 0, 1024); }
-      say(`{"r":"${cmd}","err":${err & 255},"line":${err >> 8},"from":"${err ? '' : this.mem.subarray(from, from + 320).join('')}"}`);
+      if (!err) save(STICK, 0, 1024);
+      if (!err && fresh) { // the first letter of the name is 1 until the whole card is there, see main.c
+        const first = card[521];
+        card[521] = 1; save(7168 + 521, 521, 1); save(7168, 0, 1024);
+        card[521] = first; save(7168 + 521, 521, 1);
+      }
+      say(`{"r":"${cmd}","err":${err & 255},"line":${err >> 8},"stays":0,"from":"${err ? '' : this.mem.subarray(from, from + 320).join('')}"}`);
     } else if (cmd === 'file') {
       load(STICK, 1024);
       const o = +k.OUT.value, n = k.kw_file(img, o, 2048);
@@ -70,7 +75,8 @@ class PracticeBoard {
       const a = +rest[0], v = parseInt(rest[1], 16) & 255;
       if (!(a >= 640 && a <= 959)) say('{"r":"err","m":"poke works on bytes 640 to 959"}');
       else { const was = fram[STICK + a]; fram[STICK + a] = v; say(`~fram w ${hx(STICK + a, 6)} 1`); say(`{"r":"poke","a":${a},"was":"${hx(was, 2)}","now":"${hx(v, 2)}"}`); }
-    } else say('{"r":"err","m":"unknown command"}');
+    } else if (cmd === 'test') say('{"r":"test","seconds":20}');
+    else say('{"r":"err","m":"unknown command"}');
     say(`~irq ${line.length + 1}`);
     return out;
   }
