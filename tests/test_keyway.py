@@ -1027,7 +1027,7 @@ class Voltage(Bench):
         hear = board.heard
         for delay in 0.45, 0.55, 0.7, 1.5:
             soon(lambda: not self.hub.mine, LONG)
-            late = []  # all answers from our question on, until they come together
+            late = []  # all answers from our question on, until they come, one after the other
 
             def slow(data, delay=delay, late=late):
                 if data != b"hello\n" and not late:
@@ -1036,7 +1036,9 @@ class Voltage(Bench):
                 if len(late) == 1:
                     def come():
                         board.heard = hear
-                        self.world.open["COM5"].push(b"".join(late))
+                        for answer in late:
+                            self.world.open["COM5"].push(answer)
+                            time.sleep(0.05)
                     threading.Timer(delay, come).start()
                 return b"", None
             board.heard = slow
