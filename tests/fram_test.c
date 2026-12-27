@@ -429,7 +429,7 @@ static void test_noise(void) {
 }
 /* The supply really goes away for a moment, and comes back. A dead chip answers with all 0 or all 1,
    twice the same. Nobody may take that for a card, or think that a write has worked. */
-static int kept, lost;
+static int stayed, gave_up;
 static void one_dip(int what, uint32_t at, uint32_t length, uint32_t again) {
     enum { AT = 2048, N = 8, MARK = 0 };
     static const uint8_t mark = 0xA5;
@@ -448,7 +448,7 @@ static void one_dip(int what, uint32_t at, uint32_t length, uint32_t again) {
     fram_write(MARK, &mark, 1);
     CHECK(cells[MARK] != mark || !memcmp(cells + AT, a, N));
     CHECK(!chip.broken);
-    if (fram_real()) { kept++; CHECK(cells[MARK] == mark); } else lost++;
+    if (fram_real()) { stayed++; CHECK(cells[MARK] == mark); } else gave_up++;
     if (failed) printf("   what %d, dip of %u us after %u us, again after %u, idle %d, seen %d\n", what, (unsigned)length, (unsigned)at, (unsigned)again, chip.idle, chip.dip_seen);
 }
 static void test_dip(int seen, int idle) {
@@ -456,16 +456,16 @@ static void test_dip(int seen, int idle) {
     fresh(1);
     chip.idle = (uint8_t)idle; chip.dip_seen = seen;
     fram_start();
-    kept = lost = 0;
+    stayed = gave_up = 0;
     for (int what = 0; what < 4 && !failed; what++)
         for (unsigned l = 0; l < sizeof length / sizeof *length; l++) for (uint32_t at = 0; at < 3000 && !failed; at += 23) one_dip(what, at, length[l], 0);
-    CHECK(kept > 300 && lost > 30);
+    CHECK(stayed > 300 && gave_up > 30);
     /* Somebody wiggles the stick: two gaps. The first one spoils the first pass and is seen,
        the second one comes right after we took the pins again. */
-    kept = lost = 0;
+    stayed = gave_up = 0;
     for (int what = 0; what < 4 && !failed; what += 1 + !!what)
         for (uint32_t again = 3000; again < 14000 && !failed; again += 80) one_dip(what ? idle ? 3 : 2 : 0, 1050, 1300, again);
-    CHECK(lost > 5);
+    CHECK(gave_up > 5);
 }
 /* Nobody uses the F-RAM, and somebody pulls the stick. main.c has nothing to do and calls fram_idle()
    again and again. It switches off, and nothing more: the next access decides how it goes on. */

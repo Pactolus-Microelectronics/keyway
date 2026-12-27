@@ -15,8 +15,9 @@
    One bad measurement of the supply is no reason to stop. The pins let go at once, and
    the F-RAM comes back after two good measurements in a row, out of 5. */
 
-/* Once, after millis() runs and before the first fram_read. Takes at most 50 ms
-   without an F-RAM, and about 0.4 s with one, because it reads the cards twice. */
+/* Once, after millis() runs and before the first fram_read. Without a good
+   supply it takes at most 50 ms, and with one but no F-RAM at most 120 ms. With an F-RAM
+   it takes about 0.4 s, because it reads the cards twice. */
 void fram_start(void);
 /* From board_idle(), as often as you like. Every 100 ms it measures the supply once, and switches the
    level shifter off if the value is bad. So nobody drives the F-RAM for long after its supply is gone.
