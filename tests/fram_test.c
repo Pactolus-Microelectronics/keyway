@@ -7,6 +7,7 @@
    the model can also forget it. fram.c has to work with both. */
 #include "board.h"
 #include "fram.h"
+#include <setjmp.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -31,6 +32,7 @@ static struct {
     int good_bytes, loose_bytes;     /* so many more bytes arrive, then the data wire is loose for so many */
     int flip;                        /* so many more bytes come out right, then one has a wrong bit. 0: all are right */
     int bad_read;                    /* so many reads (03h) from now, one arrives as a write (02h): one wrong bit. 0: none */
+    int reset;                       /* so many more steps on the wire, then only the STM32 starts anew. 0: never */
     int pins, selected, enabled;
     uint32_t n, at;                  /* bytes in this conversation; the next cell */
     uint8_t op;
@@ -43,6 +45,20 @@ uint32_t millis(void) { return now++; }
 static int supply_fine(void) { return (chip.mv >= 1710 && chip.mv <= 1890) || (BY_HAND && !chip.mv); }
 uint32_t rail_mv(void) { if (!chip.good && supply_fine()) chip.good = now; return chip.mv; }
 
+/* The reset button of the STM32, in the middle of whatever it did. */
+static jmp_buf reset_button;
+static void step(void) { if (chip.reset && !--chip.reset) longjmp(reset_button, 1); }
+
+/* The select line goes high, and the chip looks at what it got. 0: that was no whole command. */
+static int select_up(void) {
+    int whole = 1;
+    if (!chip.power) return 1;
+    if (chip.op == 0x06) { if (chip.n == 1) chip.enabled = 1; else whole = 0; }      /* page 32 */
+    if (chip.op == 0x04) { if (chip.n == 1) chip.enabled = 0; else whole = 0; }      /* page 33 */
+    if (chip.op == 0x02 && chip.forgets) chip.enabled = 0;
+    if (chip.op == 0x9F && chip.n > 9) whole = 0;                                    /* undefined data, page 80 */
+    return whole;
+}
 void fram_pins(int on) {
     if (on && !supply_fine()) chip.broken++;
     if (chip.selected) chip.broken++;
@@ -50,18 +66,16 @@ void fram_pins(int on) {
     chip.pins = on;
 }
 void fram_select(int on) {
+    step();
     if (!chip.pins || on == chip.selected) chip.broken++;
     chip.selected = on;
-    if (on) { chip.n = 0; return; }
-    if (!chip.power) return;
-    if (chip.op == 0x06) { if (chip.n == 1) chip.enabled = 1; else chip.broken++; }   /* page 32 */
-    if (chip.op == 0x04) { if (chip.n == 1) chip.enabled = 0; else chip.broken++; }   /* page 33 */
-    if (chip.op == 0x02 && chip.forgets) chip.enabled = 0;
-    if (chip.op == 0x9F && chip.n > 9) chip.broken++;                                 /* undefined data, page 80 */
+    if (on) chip.n = 0;
+    else if (!select_up()) chip.broken++;
 }
 uint8_t fram_swap(uint8_t out) {
     uint8_t in = chip.idle;
     int loose = 0;
+    step();
     if (!chip.pins || !chip.selected || !supply_fine()) chip.broken++;
     if (now - chip.good < 2) chip.broken++;     /* silence for 450 us (pages 14 and 107). Only 2 ticks are surely 1 ms */
     chip.bytes++;
@@ -99,10 +113,18 @@ static void fresh(int forgets) {
     chip.power = 1; chip.cut = NEVER; chip.mv = 1800; chip.idle = 0xFF; chip.forgets = forgets;
     fill(cells, SIZE);
 }
-/* The cable out and in again: the cells stay, everything else starts anew. */
-static void reboot(void) {
-    chip.power = 1; chip.cut = NEVER; chip.enabled = chip.pins = chip.selected = 0; chip.good = 0;
+/* Only the STM32 starts anew: its reset button, or the USB cable out and in. The memory stick feeds the
+   F-RAM all the time, so the chip forgets nothing, also not that it is write enabled. The level shifter
+   goes off, and a resistor at the F-RAM pulls the select line up. */
+static void restart(void) {
+    if (chip.selected) select_up();
+    chip.pins = chip.selected = 0; chip.good = 0;
     fram_start();
+}
+/* The supply of the F-RAM was gone too: the cells stay, everything else starts anew. */
+static void reboot(void) {
+    chip.power = 1; chip.cut = NEVER; chip.enabled = chip.selected = 0;
+    restart();
 }
 /* The board works, on normal memory, and leaves the chip alone. */
 static void check_stand_in(void) {
@@ -252,6 +274,51 @@ static void test_power_cut(int forgets) {
     }
     CHECK(cuts > N && half > N / 2);
 }
+/* The same, but only the STM32 starts anew, after every possible step. The chip may still be
+   write enabled then. So the first command after the start must lock it: otherwise one wrong
+   bit in the first read of the cards turns it into a write, and that erases a card. */
+static uint8_t new_card[100];
+static void save_card(void) {
+    static const uint8_t mark = 0xA5;
+    fram_write(2048, new_card, sizeof new_card);
+    fram_write(0, &mark, 1);
+}
+static int reset_during(void (*work)(void), int steps) {
+    chip.reset = steps;
+    if (setjmp(reset_button)) return 1;
+    work();
+    chip.reset = 0;
+    return 0;
+}
+static void test_only_the_stm32_restarts(int forgets) {
+    enum { AT = 2048, N = sizeof new_card };
+    static uint8_t old[SIZE];
+    int half = 0, unlocked = 0, steps = 1, again = 1;
+    fresh(forgets);
+    cells[0] = 0;
+    memcpy(old, cells, SIZE);
+    fill(new_card, N);
+    for (; again; steps++) {
+        uint32_t done = 0;
+        memcpy(cells, old, 4096);
+        reboot();
+        again = reset_during(save_card, steps);
+        unlocked += chip.enabled;
+        chip.bad_read = 1 + steps % 2;               /* the worst that can come now */
+        restart();
+        CHECK(!chip.bad_read && !chip.enabled && !chip.broken);
+        while (done < N && cells[AT + done] == new_card[done]) done++;
+        half += done && done < N;
+        CHECK(!memcmp(cells + AT + done, old + AT + done, N - done));
+        CHECK(cells[0] != 0xA5 || done == N);
+        cells[0] = 0; memcpy(cells + AT, old + AT, N);
+        CHECK(!memcmp(cells, old, 32 * 1024));
+        restart();
+        CHECK(fram_real());
+        if (failed) return;
+    }
+    CHECK(steps > 2 * N && half > N / 2 && unlocked > N);
+}
 /* The data wire to the chip is loose for a moment, at every possible byte. A mark that
    is written last must never stand over wrong data. main.c trusts this at its start. */
 static void test_loose_wire(void) {
@@ -385,9 +452,11 @@ static void test_reboot(void) {
     a[5] ^= 0xFF;
     fram_read(7 * 1024, b, sizeof b);
     CHECK(!memcmp(a, b, sizeof a));
-    reboot();
-    fram_read(7 * 1024, b, sizeof b);
-    CHECK(fram_real() && !memcmp(a, b, sizeof a));
+    for (int i = 0; i < 2; i++) {
+        if (i) reboot(); else restart();
+        fram_read(7 * 1024, b, sizeof b);
+        CHECK(fram_real() && !memcmp(a, b, sizeof a));
+    }
 }
 /* A wire comes loose, or the supply leaves its window, in the middle of the show. */
 static void test_lost(uint32_t mv, uint8_t id) {
@@ -417,7 +486,7 @@ int main(void) {
     test_supply();
     test_id();
     test_late_start();
-    for (int forgets = 0; forgets < 2; forgets++) { test_blocks(forgets); test_power_cut(forgets); }
+    for (int forgets = 0; forgets < 2; forgets++) { test_blocks(forgets); test_power_cut(forgets); test_only_the_stm32_restarts(forgets); }
     test_wrap();
     test_loose_wire();
     test_half_copy();
