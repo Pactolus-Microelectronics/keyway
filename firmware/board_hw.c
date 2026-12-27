@@ -1,6 +1,8 @@
 /* The real board: an STM32F407G Discovery. This file starts it, counts the
-   milliseconds and blinks the green light. The F-RAM is still 16 KB of normal
-   memory, so the whole show runs before anybody has soldered a wire.
+   milliseconds, blinks the green light and holds the four wires of the F-RAM.
+   What goes over these wires, and when, is in fram.c. Without an F-RAM, 16 KB of
+   normal memory take its place, so the whole show runs before anybody has
+   soldered a wire.
 
    Sources, all public, from ST:
      addresses  stm32f407xx.h in cmsis-device-f4 v2.6.12
@@ -12,11 +14,19 @@
    The chip starts at 16 MHz from its internal clock, with 0 wait states for the
    flash (RM0090, page 81). We leave both as they are: uart.c counts on 16 MHz. */
 #include "board.h"
+#include "fram.h"
 #define REG(a) (*(volatile uint32_t *)(a))
 #define RCC_AHB1ENR REG(0x40023830)
+#define RCC_APB1ENR REG(0x40023840)
 #define GPIOA_PUPDR REG(0x4002000C)
+#define GPIOB_MODER REG(0x40020400)
+#define GPIOB_BSRR  REG(0x40020418)
+#define GPIOB_AFRH  REG(0x40020424)
 #define GPIOD_MODER REG(0x40020C00)
 #define GPIOD_BSRR  REG(0x40020C18)
+#define SPI2_CR1    REG(0x40003800)
+#define SPI2_SR     REG(0x40003808)
+#define SPI2_DR     REG(0x4000380C)
 #define STK_CTRL    REG(0xE000E010)
 #define STK_LOAD    REG(0xE000E014)
 #define STK_VAL     REG(0xE000E018)
@@ -26,7 +36,6 @@
    the linker takes that one, and nobody has to change this file. */
 #define STUB __attribute__((weak))
 
-static uint8_t memory[16 * 1024];
 static volatile uint32_t ms;
 
 /* Until the driver of the lights is there, the green light blinks once a second.
@@ -56,6 +65,9 @@ void board_init(void) {
     STK_LOAD = 16000 - 1;                     /* 16,000 cycles at 16 MHz are 1 ms (PM0214, 4.5.2) */
     STK_VAL = 0;
     STK_CTRL = 7;                             /* processor clock, interrupt, on (PM0214, 4.5.1) */
+
+    /* A driver that measures the supply must start here, before the F-RAM: fram_start() asks rail_mv(). */
+    fram_start();                             /* needs millis(), so it comes after SysTick */
 }
 
 /* Every millisecond. */
@@ -72,7 +84,7 @@ uint32_t millis(void) { return ms; }
       3 I/O          an access to the F-RAM, or a light       not yet
       4 Button       the blue button on PA0                   not yet
       5 USART        USART2 to the laptop                     real
-      6 SPI, I2C     the F-RAM on SPI2                        not yet: normal memory
+      6 SPI, I2C     the F-RAM on SPI2                        real when the F-RAM gives its ID
       7 ADC          the 1.8 V monitor                        not yet
       8 Interrupts   the receive interrupt of USART2          real
       9 Timers       TIM4 for the lights, TIM3 for the piezo  not yet
@@ -80,13 +92,47 @@ uint32_t millis(void) { return ms; }
      11 ARM Cortex   the processor                            real
      12 GPIO         PA2 and PA3 given to USART2              real
      13 PWM on ARM   the same lights and piezo                not yet
-   The blinking light alone doesn't make week 3 real: the page would then say
-   that the F-RAM is real too. */
-const char *board_real(void) { return "[5,8,11,12]"; }
+   Week 3 stays out, also with a real F-RAM and a blinking light: the page would
+   then say that the four lights of the show are real too. */
+const char *board_real(void) { return fram_real() ? "[5,6,8,11,12]" : "[5,8,11,12]"; }
 
-uint32_t fram_id(void) { return 0; }          /* no F-RAM */
-void fram_read(uint32_t at, uint8_t *to, uint32_t n) { while (n--) *to++ = memory[at++ % sizeof memory]; }
-void fram_write(uint32_t at, const uint8_t *from, uint32_t n) { while (n--) memory[at++ % sizeof memory] = *from++; }
+/* ---- the four wires of the F-RAM: PB12 select, PB13 clock, PB14 in, PB15 out ----
+   After a reset they are inputs that drive nothing, and they stay so until fram.c
+   knows that the supply is right. The chip works up to 1.89 V and can break above
+   2.4 V, and nobody can trust a level shifter whose 1.8 V side has no power.
+   Port B also holds PB3 and PB4, two pins of the programmer, and the wires of the
+   audio chip. So only our own bits change. There are no pull resistors here,
+   because they would work against some kinds of level shifters. */
+void fram_pins(int on) {
+    if (!on) {
+        GPIOB_MODER &= ~(0xFFu << 24);        /* four inputs first, then the SPI off */
+        SPI2_CR1 = 0;
+        return;
+    }
+    RCC_AHB1ENR |= 1u << 1;                   /* clock for port B */
+    RCC_APB1ENR |= 1u << 14;                  /* clock for SPI2 (RM0090, page 186) */
+    (void)RCC_APB1ENR;                        /* wait until both have arrived (ES0182, 2.2.13) */
+
+    GPIOB_BSRR = 1u << 12;                    /* select is high BEFORE it becomes an output: no false command */
+    GPIOB_MODER = (GPIOB_MODER & ~(3u << 24)) | 1u << 24;
+
+    /* RM0090, pages 912 and 913: we are the master (bit 2), the clock is 16 MHz / 16 = 1 MHz
+       (bits 3 to 5 = 3), our own select pin (8, 9), on (6). Bits 0 and 1 stay 0: mode 0. */
+    SPI2_CR1 = 1u << 9 | 1u << 8 | 1u << 6 | 3u << 3 | 1u << 2;
+    GPIOB_AFRH = (GPIOB_AFRH & ~(0xFFFu << 20)) | 0x555u << 20;   /* 5 = SPI2 (DS8626 rev 12, table 9, page 65) */
+    GPIOB_MODER = (GPIOB_MODER & ~(0x3Fu << 26)) | 0x2Au << 26;   /* and now the SPI gets its three pins */
+}
+void fram_select(int on) {
+    /* The last bit is still on the wire when its byte has arrived (RM0090, page 888). */
+    for (uint32_t tries = 1000; SPI2_SR & 1u << 7 && tries; tries--) { }
+    GPIOB_BSRR = on ? 1u << (12 + 16) : 1u << 12;
+}
+/* A byte takes 8 us. The limit is only there so that nothing can stop the board. */
+uint8_t fram_swap(uint8_t out) {
+    SPI2_DR = out;
+    for (uint32_t tries = 1000; !(SPI2_SR & 1) && tries; tries--) { }
+    return (uint8_t)SPI2_DR;
+}
 
 STUB void lights(uint32_t mask) { (void)mask; }
 STUB void tone(uint32_t hz) { (void)hz; }

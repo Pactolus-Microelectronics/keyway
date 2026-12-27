@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the firmware for the real board and writes it into the chip, over the
 # USB cable in the ST-LINK socket. On Windows you can double-click flash.bat.
+# It takes the same option as build-hw.sh.
 set -e
 cd "$(dirname "$0")"
 . ./build-hw.sh   # read with a dot, so that "need" and the tools it found are known here
