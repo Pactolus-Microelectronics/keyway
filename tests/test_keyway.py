@@ -607,6 +607,12 @@ class Together(Bench):
 
 
 class Sentences(unittest.TestCase):
+    def test_the_whole_command_runs_every_class(self):
+        """The classes stand by hand in the last line, the slowest ones first. One that is missing there would never run, and nobody would see it."""
+        listed = re.findall(r"\w+", pathlib.Path(__file__).read_text("utf-8").rstrip().rsplit("main(__file__", 1)[1])
+        tests = {name for name, c in globals().items() if isinstance(c, type) and issubclass(c, unittest.TestCase) and any(x.startswith("test_") for x in dir(c))}
+        self.assertEqual(sorted(listed), sorted(tests))
+
     """Commands of the second window that can't work: one sentence, and no traceback."""
 
     def run_keyway(self, *args):
@@ -843,7 +849,7 @@ class Minutes(Rehearsing):
         self.counted(text)
 
 
-class Voltage(Bench):
+class Supplied(Bench):
     """The F-RAM needs 1,710 to 1,890 mV. A loose contact can make a real 2,600 mV look like 1,409, so a low number proves nothing."""
 
     def start(self, mv, every=0.2, quiet=0.05):
@@ -869,6 +875,10 @@ class Voltage(Bench):
     def press(self):
         """A person presses "I measured there". Did it work?"""
         return json.loads(self.request("POST", "/api/measured", "", **self.me)[2])["r"] == "measured"
+
+
+class Voltage(Supplied):
+    """What the pages hear about the voltage, and who can end the alarm."""
 
     def test_no_reading_ends_the_alarm_and_a_person_does(self):
         self.start(2600)
@@ -952,6 +962,27 @@ class Voltage(Bench):
         soon(lambda: board.commands.count("hello") > 4, LONG)
         self.assertEqual([(m["supply"], m["mv"]) for m in self.page.supply], [("unknown", 0)])
         self.assertEqual(self.page.heard, [])  # nothing for the log, and nothing for the picture of the wires
+
+    def test_the_alarm_begins_just_when_a_page_opens(self):
+        self.start(1800, every=99)
+        self.shows("in range", 1800)
+        message, threads = self.hub.supply.message, []
+
+        def slow():
+            now = message()
+            if not threads:
+                threads.append(threading.Thread(target=self.hub.supply.reading, args=({"r": "hello", "mv": 2600},)))
+                threads[0].start()
+                threads[0].join(0.5)
+            return now
+        self.hub.supply.message = slow
+        page = Page(self.a.http)
+        soon(lambda: len(page.supply) == 2, LONG)
+        self.assertEqual([m["supply"] for m in page.supply], ["in range", "high"])
+
+
+class Question(Supplied):
+    """keyway.py asks the board by itself. Nobody may notice it, whatever happens to the question."""
 
     def test_the_question_never_mixes_with_anybody(self):
         """Questions without a pause, two scripts, and the blue button: every answer finds the one who waits for it."""
@@ -1069,23 +1100,6 @@ class Voltage(Bench):
             self.hub.heard(line)
         self.hub.looks = 0
         self.hub.lost("a test", None)
-
-    def test_the_alarm_begins_just_when_a_page_opens(self):
-        self.start(1800, every=99)
-        self.shows("in range", 1800)
-        message, threads = self.hub.supply.message, []
-
-        def slow():
-            now = message()
-            if not threads:
-                threads.append(threading.Thread(target=self.hub.supply.reading, args=({"r": "hello", "mv": 2600},)))
-                threads[0].start()
-                threads[0].join(0.5)
-            return now
-        self.hub.supply.message = slow
-        page = Page(self.a.http)
-        soon(lambda: len(page.supply) == 2, LONG)
-        self.assertEqual([m["supply"] for m in page.supply], ["in range", "high"])
 
     def restarts(self):
         return [m["why"] for m in self.page.heard if "lost" in m].count(keyway.RESTART)
@@ -1220,4 +1234,4 @@ class Web(Bench):
 
 
 if __name__ == "__main__":
-    main(__file__, Noise, Rehearsal, Minutes, Faults, Driver, Finding, Web, Together, Button, Emulated, Sentences, Practice)
+    main(__file__, Noise, Question, Rehearsal, Voltage, Minutes, Faults, Driver, Finding, Web, Together, Button, Emulated, Sentences, Practice)
