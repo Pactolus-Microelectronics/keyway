@@ -18,7 +18,7 @@
    point the same way: 26 mV around 1,800 mV. That is for 5 to 55 C and a VDDA of 2.9 to
    3.1 V (the board's supply is called "3 V" in UM1472 Rev 9, section 7.4, without
    a tolerance). tests/rail_test.c tries all the corners. We count with 30 mV:
-   - It's good enough to keep the F-RAM away from its absolute maximum of 2.4 V
+   - With a good wire and no capacitor, it's good enough to keep the F-RAM away from its absolute maximum of 2.4 V
      (CY15V116QSN, Infineon 002-36628 Rev. **, page 95). That is 510 mV above our
      limit, 17 times the error.
    - It can't decide the last 30 mV at each end of the window. A result from 1,740
@@ -53,7 +53,8 @@
    too low and the second too high, so the truth lies between them. More than RAIL_PULL apart means no
    good contact, and the answer is 0. With our 4.7 kOhm and up to 100 pF they are less than 10 mV
    apart, for 30 and for 50 kOhm in the chip (table 48). tests/ui_hw_test.c tries contacts up to 1 MOhm with up
-   to 1 uF: a voltage that looks good is at most 1.95 V, before the 26 mV from above.
+   to 100 nF, also five measurements in a row, as fram.c makes them: a voltage that looks good is at most 1.95 V, before
+   the 26 mV from above. With a larger capacitor that is not true, see below.
    The pull-up comes only after a good first result. So it feeds no dead supply (it could give 0.1 mA), and it
    never lifts the pin above VDDA.
 
@@ -61,9 +62,13 @@
    - A missing ground wire between the memory stick and the board, or a bad one. All voltages here count from
      the board's ground, and the F-RAM's from its own.
    - The wire is at another point with 1.8 V, and not at the F-RAM's supply pin.
-   - A capacitor of 0.3 to 100 nF at PC1. The pin can't follow the pull resistors: with 10 nF, 2.00 V gave
-     1,852 mV with the pull-down alone. Now that is a 0, but a good supply looks wrong too, and the F-RAM
-     stays off. So: no capacitor at this pin.
+   - A capacitor at PC1. NONE MAY SIT THERE, also not a small one against noise, because the pin can't follow the
+     pull resistors then. With 0.3 to 100 nF the two readings are too far apart. So a good supply looks wrong, and the
+     F-RAM stays off. More than 100 nF are dangerous together with a bad contact: the capacitor keeps its charge
+     from one measurement to the next, the pin creeps through the window, and two values in a row look good. Two
+     models of the pin say how much too high the voltage can be then: up to 2.6 and 3.3 V look good with 200 nF
+     and 100 kOhm, 3.1 and 2.9 V with 300 nF, and 4.4 V in one of them with 110 nF and 470 kOhm. So the board
+     can't protect the F-RAM from that. The multimeter can, at the F-RAM's own contacts.
 
    A WIRE WITH 3.3 OR 5 V AT PC1. While the ADC reads the pin, it isn't five-volt tolerant (note 5, page 63). Then its
    absolute limit is 4.0 V (table 11, page 80), and 3.3 V stay below that. 5 V don't: a direct wire puts them on the
