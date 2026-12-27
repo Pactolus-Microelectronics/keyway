@@ -509,7 +509,8 @@ async function showLabel(a) {
 }
 
 /* ------------------------------------------------ act 5: one open file, two formats */
-const REASON = { 1: 'the public half of this card is damaged', 2: 'the file must start with ofp = "0.1"', 3: 'this line has a form that OFP doesn\u2019t know', 4: 'OFP doesn\u2019t know this word here', 5: 'this is in the file twice', 6: 'this value isn\u2019t allowed', 7: 'something is missing here', 8: 'a file needs one or two profiles, and one in each format' };
+const REASON = { 1: 'the public half of this card is damaged', 2: 'the file must start with ofp = "0.1"', 3: 'this line has a form that OFP doesn\u2019t know', 4: 'OFP doesn\u2019t know this word here', 5: 'this is in the file twice', 6: 'this value isn\u2019t allowed', 7: 'something is missing here', 8: 'a file needs one or two profiles, and one in each format',
+  12: 'this [[unknown]] writes a byte that it must leave alone, for example a voltage', 14: 'its EXPO bytes would also be an XMP profile. That can happen by chance, and then another tras_ps in [profile.expo] helps, for example 1 more' };
 const refused = a => { const n = lineNo[a.line] || 0; markLine(n); say(n ? `Line ${n} was refused` : 'The board refused this file', `The board says: ${REASON[a.err] || 'error ' + a.err}. The card wasn\u2019t changed.`); };
 const SOURCES = [['Your file', 1], ['Open half of card', 2], ['The standard', 3], ['Fixed marks', 4], ['Checksums', 6], ['Empty', 0], ['Unexplained in public', 5]];
 const FINER = ['trrd_l_ps', 'tccd_l_ps', 'tccd_l_wr_ps', 'tccd_l_wr2_ps', 'tfaw_ps', 'tccd_l_wtr_ps', 'tccd_s_wtr_ps', 'trtp_ps'], FINER_X = [31, 46, 34, 37, 52, 40, 43, 49];

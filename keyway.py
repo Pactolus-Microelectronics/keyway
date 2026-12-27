@@ -49,7 +49,9 @@ SPEEDS = {5600: (40, 40, 40, 84, 1200), 6000: (38, 38, 38, 78, 1250), 8000: (38,
 BOX = HERE / "cards" / "teamgroup-6000.ofp.toml"
 WHY = {1: "the public half of this card is damaged", 2: 'the file must start with ofp = "0.1"', 3: "OFP doesn't know this form",
        4: "OFP doesn't know this word here", 5: "this is in the file twice", 6: "this value isn't allowed", 7: "something is missing here",
-       8: "a file needs one or two profiles, and one in each format"}
+       8: "a file needs one or two profiles, and one in each format",
+       12: "this [[unknown]] writes a byte that it must leave alone, for example a voltage",
+       14: "its EXPO bytes would also be an XMP profile. That can happen by chance, and then another tras_ps in [profile.expo] helps, for example 1 more"}
 
 
 # ---------------------------------------------------------------- the board
