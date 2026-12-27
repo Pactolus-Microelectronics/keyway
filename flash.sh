@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the firmware for the real board and writes it into the chip, over the
 # USB cable in the ST-LINK socket. On Windows you can double-click flash.bat.
-# It takes the same option as build-hw.sh.
+# It takes the same options as build-hw.sh.
 set -e
 cd "$(dirname "$0")"
 . ./build-hw.sh   # read with a dot, so that "need" and the tools it found are known here
@@ -15,13 +15,20 @@ need STM32_Programmer_CLI "Install STM32CubeProgrammer from st.com. It is also a
 # it prints after it has read the firmware back from the chip.
 set -o pipefail
 log=$(mktemp); trap 'rm -f "$log"' EXIT
-STM32_Programmer_CLI -c port=SWD mode=UR -w firmware/keyway-hw.elf -v -rst 2>&1 | tee "$log" &&
+STM32_Programmer_CLI -c port=SWD mode=UR -w $ELF -v -rst 2>&1 | tee "$log" &&
   grep -q "Download verified successfully" "$log" || {
   echo
   echo "The firmware is not on the board. Is the USB cable in the ST-LINK socket, and is every other program that uses the ST-LINK closed?"
   exit 1
 }
 echo
+if [ $ELF = firmware/h6.elf ]; then
+  echo "This is the H6 wire test, NOT the show. The F-RAM must not be in its place."
+  echo "Now look at the board: the green and the blue light shine, and they don't blink. That is step 0."
+  echo "Press the blue button for the next step. The serial port (115200 baud) says what the multimeter must show."
+  echo "Back to the show: bash flash.sh"
+  exit
+fi
 echo "Now look at the board: ONLY the green light LD4 blinks, once a second."
 echo "If all four lights blink, the old demo program is still in the chip."
 echo "If no light blinks, press the black button once."
