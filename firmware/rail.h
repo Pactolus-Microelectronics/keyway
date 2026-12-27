@@ -58,6 +58,9 @@ uint32_t rail_sum(const uint16_t reading[RAIL_SAMPLES]);
    above VDDA the result is VDDA, which is always more than RAIL_MAX. */
 uint32_t rail_from_adc(uint32_t pin, uint32_t vrefint, uint32_t calibration);
 
+/* The last result of rail_mv(), without a new measurement. ui_hw.c has it, for board_real(). */
+uint32_t rail_last(void);
+
 /* May we talk to the F-RAM? Not measured (0) means no. */
 int rail_ok(uint32_t mv);
 #endif
