@@ -128,6 +128,20 @@ const tests = {
     assert.match(await s.words(), /changed, and the page shows it now/); assert.strictEqual(await s.honest(made), 1);
     return s;
   },
+  async 'somebody heals the card just when the page looks at it again'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(3); await s.click('Break 5');
+    await s.hand('pull'); await s.hand('alone poke 900 11'); await s.hand('after dump 8|heal'); await s.hand('plug');
+    await until(async () => /healthy again/.test(await s.words()), 'the page shows the healing'); await s.idle();
+    assert.match(await s.words(), /Every byte is the same as before the damage/); assert.strictEqual(await s.red(), 0); assert.strictEqual(await s.honest(), 0);
+    return s;
+  },
+  async 'somebody breaks the card just when the page looks at it again'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(6); await s.click('Make it'); await s.act(3);
+    await s.hand('after dump 8|poke 900 11'); await s.hand('restart');
+    await until(async () => /^Byte 900 is broken/.test(await s.words()), 'the page shows the broken byte'); await s.idle();
+    assert.strictEqual(await s.red(), 1); assert.strictEqual(await s.honest(), 1);
+    return s;
+  },
   async 'the board comes back before anybody pressed Connect'(b) {
     const s = await Show.start(b); await s.hand('pull'); await until(async () => (await s.words()).startsWith('Connection lost'), 'lost'); await s.hand('plug'); await s.back();
     assert.strictEqual(await s.text('#link'), 'Real board'); await s.click('Connect'); assert.match(await s.words(), /places are in use/);
@@ -169,13 +183,13 @@ const tests = {
   },
   async 'without the F-RAM, the page says so'(b) {
     const s = await Show.start(b); assert.match(await s.words(), /^Connect to the board/); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/);
-    await s.click('Connect'); assert.match(await s.words(), /The board holds 1 real RAM card, /); assert.doesNotMatch(await s.words(), /F-RAM holds/);
+    assert.match(await s.text('#sub'), /^The F-RAM is one chip/); await s.click('Connect'); assert.match(await s.words(), /^6 places are in use \| The board holds 1 real RAM card, /); assert.doesNotMatch(await s.words(), /F-RAM holds/);
     await s.act(6); await s.click('Make it'); await sleep(300);
     assert.deepStrictEqual(await s.dark(), [5, 8, 11, 12]); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/);
     return s;
   },
   async 'with the F-RAM, and then it is gone'(b) {
-    const s = await Show.start(b, { real: ALL }); await s.click('Connect'); assert.match(await s.words(), /The F-RAM holds 1 real RAM card, /);
+    const s = await Show.start(b, { real: ALL }); await s.click('Connect'); assert.match(await s.words(), /^6 of 2,048 places are in use \| The F-RAM holds 1 real RAM card, /);
     await sleep(300); assert.match(await s.text('#wk'), /10 of 11 weeks run on the real chip/); assert((await s.dark()).includes(6));
     await s.hand('gone make'); await s.act(6); await s.click('Make it'); assert.match(await s.words(), /exists.*With the real F-RAM it would stay/);
     await sleep(300); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/); assert.deepStrictEqual((await s.dark()).filter(w => ![5, 8, 11, 12].includes(w)), []);

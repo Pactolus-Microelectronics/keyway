@@ -6,6 +6,7 @@
   pull, plug          the cable of the CP2102 goes out, or in again
   press COMMAND       somebody presses the blue button, and the board runs this command
   alone COMMAND       the same while the cable is out, so nobody hears it
+  after THIS|COMMAND  the same, once, right after the answer to THIS: nothing can come between them
   restart             the board starts again, and its memory is new
 """
 import os
@@ -21,7 +22,11 @@ import keyway  # noqa: E402
 import serial  # noqa: E402
 
 assert pathlib.Path(serial.__file__).parent == HERE / "serial", "this must never open a real port"
-begin, state = serial.Board.__init__, {"real": b"", "gone at": None}
+begin, state = serial.Board.__init__, {"real": b"", "gone at": None, "after": None}
+
+
+def pressed(run, command):
+    return b"~press " + command + b"\n" + b"".join(x + b"\n" for x in run(command).split(b"\n") if x and not x.startswith(b"~irq"))
 
 
 def disguised(board):
@@ -31,7 +36,11 @@ def disguised(board):
     def answer(line):
         if state["gone at"] and line.startswith(state["gone at"]):  # the F-RAM stops answering just now
             state["real"], state["gone at"] = b"5,8,11,12", None
-        return run(line).replace(b'"real":[]', b'"real":[%s]' % state["real"])
+        out = run(line).replace(b'"real":[]', b'"real":[%s]' % state["real"])
+        if state["after"] and line == state["after"][0]:
+            command, state["after"] = state["after"][1], None
+            out += pressed(run, command)
+        return out
     board.run = answer
 
 
@@ -50,6 +59,8 @@ def hands():
             state["real"] = rest
         elif word == "gone":
             state["gone at"] = rest
+        elif word == "after":
+            state["after"] = rest.split(b"|")
         elif word == "plan":
             before, fault = rest.split(b"|")
             world.board.plan.append((before, fault.decode()))
@@ -58,7 +69,7 @@ def hands():
         elif word == "plug":
             world.ports["COM5"] = "cp2102"
         elif word in ("press", "alone"):
-            answer = b"~press " + rest + b"\n" + b"".join(x + b"\n" for x in world.board.run(rest).split(b"\n") if x and not x.startswith(b"~irq"))
+            answer = pressed(world.board.run, rest)
             if word == "press":
                 port().push(answer)
         elif word == "restart":

@@ -51,19 +51,20 @@ async function findBridge() {
 }
 /* Who is there, and what does it hold? After a restart, the board can hold another card than the page shows. After a pulled
    cable too: the board does its command to the end, and only the answer is lost. This waits in the queue behind the act that
-   is still running. A script or the blue button can come between these questions, but then its answer is drawn after them. */
+   is still running. A script or the blue button can come between these questions, but then its answer is drawn after them.
+   So the health comes from the same bytes as the picture: a check of its own could already see the card after a healing. */
+const fits = (c, { at, len }) => { let k = 0; for (let j = at; j < at + len - 2; j++) { k ^= c[j] << 8; for (let b = 0; b < 8; b++) k = (k & 0x8000 ? k << 1 ^ 0x1021 : k << 1) & 0xffff; } return k === (c[at + len - 2] | c[at + len - 1] << 8); };
 async function look(lost) {
   if (kind === 'practice') return lost && say('The board is back', 'Do the last step again.'); // the page itself is the board
   await send('hello'); if (!lost) return;
   if (!connected) return say('The board is back', 'Now connect to it.');
-  const now = await fetchCard(), { ok } = await send('check'), far = c => c.reduce((n, v, i) => n + (v !== now[i]), 0), old = thumbs[7]; // far: how many bytes differ
+  const now = await fetchCard(), marks = BLOCKS.map(b => fits(now, b) ? 1 : 2), far = c => c.reduce((n, v, i) => n + (v !== now[i]), 0), old = thumbs[7]; // far: how many bytes differ
   slots = Object.fromEntries((await send('map')).slots); for (const i of [7, 9]) thumbs[i] = await fetchCard(i);
-  const marks = BLOCKS.map((_, i) => ok >> i & 1 ? 1 : 2);
   if (!far(card)) { state = marks; lampPaint(); library(); drawChip(); return say('The board is back', 'Do the last step again.'); }
   let at = 8; // where in the library is this card? Its open half tells. 8: nowhere
   for (const i of [stick, 1, 2, 3, 4, 5, 6, 7]) if (at === 8 && slots[i] && i < 8) { thumbs[i] ||= await fetchCard(i); if (thumbs[i].every((v, a) => a >= 640 || v === now[a])) at = i; }
   if (at !== 7) made = null; else if (!made || !old || far(old)) { const { text } = await send('file'); made = text ? label(text) : null; }
-  stick = at; ref = (ok === 15 ? now : [ref, thumbs[at]].filter(Boolean).sort((a, b) => far(a) - far(b))[0]).slice(); // the healthy card that is nearest
+  stick = at; ref = (!marks.includes(2) ? now : [ref, thumbs[at]].filter(Boolean).sort((a, b) => far(a) - far(b))[0]).slice(); // the healthy card that is nearest
   await take(now, true); state = marks; go(act);
   say('The board is back', 'The card on its stick has changed, and the page shows it now.');
 }
@@ -183,7 +184,7 @@ const connect = () => queueUp(async () => {
   for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 9]) { thumbs[i] = await fetchCard(i); drawChip(); await wait(90); }
   await take(await fetchCard()); drawChip();
   const real = Object.keys(slots).filter(i => i < 7).length;
-  say(`${real + (slots[7] ? 6 : 5)} of 2,048 places are in use`, `The ${realFram() ? 'F-RAM' : 'board'} holds ${real} real RAM card${real > 1 ? 's' : ''},${slots[7] ? ' a card made here,' : ''} the card that is on the stick now, a repair log, a list with a second copy, and a test pattern.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : '') + (realFram() ? '' : ' Ordinary memory stands in for the F-RAM here, so nothing stays without power.')
+  say(`${real + (slots[7] ? 6 : 5)}${realFram() ? ' of 2,048' : ''} places are in use`, `The ${realFram() ? 'F-RAM' : 'board'} holds ${real} real RAM card${real > 1 ? 's' : ''},${slots[7] ? ' a card made here,' : ''} the card that is on the stick now, a repair log, a list with a second copy, and a test pattern.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : '') + (realFram() ? '' : ' Ordinary memory stands in for the F-RAM here, so nothing stays without power.')
     + (!h.mv ? '' : h.mv < 1710 || h.mv > 1890 ? ` The F-RAM's supply is ${big(h.mv)} mV, but it needs 1,710 to 1,890.` : ` The board measures ${big(h.mv)} mV for the F-RAM.`));
 });
 async function take(c, keep) { card = c; orig = null; if (!keep) ref = c.slice(); state = [0, 0, 0, 0]; if (document.querySelector('.rows')) rowsPaint(); }
@@ -477,7 +478,7 @@ async function play(line, a) {
 
 /* ------------------------------------------------ acts and buttons */
 const ACTS = {
-  connect: [viewConnect, 'Connect to the board', 'One chip, 2 MB. Every small square can hold a whole RAM card.'],
+  connect: [viewConnect, 'Connect to the board', 'The F-RAM is one chip with 2 MB. Every small square can hold a whole RAM card.'],
   decode: [viewDecode, 'What does this card say?', '1,024 bytes. The dark ones are the fast profile, in two formats.'],
   break: [viewBench, 'Break it', 'Four blocks, and each one has its own lock. Click any square, use the buttons, or run the script.'],
   heal: [viewBench, 'Heal it', 'RAM stores its fast settings twice, once for Intel and once for AMD. A healthy copy can repair the other.'],
