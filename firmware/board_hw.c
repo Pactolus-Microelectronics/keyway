@@ -46,8 +46,10 @@ void board_init(void) {
 }
 
 /* Every millisecond. The light blinks from here, once a second, so it never
-   holds up main.c. It says "no crash": a fault stops this interrupt, and the
-   light stands still. BSRR changes one pin and leaves the other lights alone. */
+   holds up main.c. So it only says that the chip runs and had no fault: a fault
+   stops this interrupt, and the light stands still. When main.c hangs, or Rust
+   panics, the light goes on blinking. Only an answer to "hello" proves that
+   main.c is alive. BSRR changes one pin and leaves the other lights alone. */
 void SysTick_Handler(void) {
     uint32_t t = ms + 1;
     ms = t;
