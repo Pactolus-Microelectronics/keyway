@@ -111,11 +111,10 @@ fn other_makers_print_how_close_they_get() {
     let mut noise = Noise(5);
     for n in ALL {
         let Some(b) = card(n) else { continue };
-        for i in 1..4 {
+        for (i, &(at, len)) in BLOCKS.iter().enumerate().skip(1) {
             let mut c = b.clone();
             noise.wreck(&mut c, i);
             let r = heal(&mut c);
-            let (at, len) = BLOCKS[i];
             let same = (at..at + len).filter(|&a| c[a] == b[a]).count();
             println!("{n:15} block {i}: {same:3} of {len}, still broken {:04b}", r.left);
         }

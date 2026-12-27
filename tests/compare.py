@@ -19,11 +19,14 @@ for r in range(60):
     cmds+=['file']
     if r%4==0: cmds+=src(BOX)+['write','file','check','dump 8']
     if r%5==0: cmds+=src(BOX.replace('speed = 6000',f'speed = {R.choice([5600,6000,8000,600])}',1).replace('cl = 38',f'cl = {R.choice([36,38,37,40])}',1).replace('1250',str(R.choice([1250,1230,1400])),1).replace('TG-6000',f'HOCAM {r}',1))+['make','dump 7','dump 8','map','file']
-cmds+=['test','poke 5 00','nonsense','src','make','write','src hello','write']+['src '+'x'*400]*7+['write','src','dump 0','dump 9','dump 13','dump 14']
+cmds+=['test','poke 5 00','poke 639 00','poke 640 00','poke 959 00','poke 960 00','nonsense','src','make','write','src hello','write']+['src '+'x'*400]*7+['write','src','dump 0','dump 9','dump 13','dump 14']
 out=[]
 t=time.time()
 for c in cmds:
-    s.sendall(c.encode()+b'\n')
+    line=c.encode()+b'\n'
+    for i in range(0,len(line),100):  # QEMU has no baud rate, so a long line would overrun the 256 bytes in uart.c. A real cable needs 9 ms for 100 bytes
+        if i: time.sleep(.009)
+        s.sendall(line[i:i+100])
     while True:
         l=f.readline().decode().strip(); out.append(l)
         if l.startswith('~irq'): break

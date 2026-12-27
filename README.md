@@ -53,7 +53,7 @@ git clone https://github.com/Pactolus-Microelectronics/open-fast-profile
 git clone https://github.com/Pactolus-Microelectronics/keyway
 ```
 
-You need Rust with the target `thumbv7em-none-eabihf`, and `arm-none-eabi-gcc`. On Windows, use Git Bash.
+You need Rust 1.88 or newer with the target `thumbv7em-none-eabihf`, and `arm-none-eabi-gcc`. On Windows, use Git Bash.
 
 | What | Command |
 | --- | --- |
@@ -108,8 +108,8 @@ list of repairs.
 
 - `core/`: 8 tests on x86-64 Linux with rustc 1.97.1. Every possible change of a single byte in
   the 320 bytes is noticed in the right block, and 20,000 randomly damaged cards never cause a crash.
-- Firmware: 1,363 commands on QEMU's Cortex-M4 gave the same 6,038 lines as the browser version, apart from the
-  processor's own ID. With five more cards, which we may not publish, it is 6,071 lines. Repeated on Windows 11.
+- Firmware: 1,367 commands on QEMU's Cortex-M4 gave the same 6,048 lines as the browser version, apart from the
+  processor's own ID. With five more cards, which we may not publish, it is 6,081 lines. Repeated on Windows 11.
 - The drivers for the F-RAM, lights, sound, button, voltage and screen (`firmware/*.c`): only on a laptop, with the
   C tests in `tests/`. They run against models of the registers and of the F-RAM, which we wrote from the datasheets.
   A model can have the same mistake as the driver, so only the real board can prove them.

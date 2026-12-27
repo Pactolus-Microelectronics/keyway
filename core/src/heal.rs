@@ -169,36 +169,36 @@ pub fn heal(image: &mut [u8]) -> Healed {
     let now = check(image);
     let first = Shared::from_xmp(block(image, 1)).filter(|_| now & PROFILE_1 != 0);
     let second = Shared::from_xmp(block(image, 2)).filter(|_| now & PROFILE_2 != 0 && two);
-    if let (false, Some(a)) = (good(EXPO_BLOCK), first) {
-        if !two || second.is_some() {
-            let e = &mut image[EXPO..EXPO + 128];
-            e.fill(0);
-            e[..7].copy_from_slice(&[b'E', b'X', b'P', b'O', 0x10, if two { 0x33 } else { 0x03 }, if two { 0x11 } else { 0x01 }]);
-            a.write_expo(&mut e[10..50]);
-            if let Some(b) = second {
-                b.write_expo(&mut e[50..90]);
-            }
-            seal(e);
-            out.healed |= EXPO_BLOCK;
+    if let (false, Some(a)) = (good(EXPO_BLOCK), first)
+        && (!two || second.is_some())
+    {
+        let e = &mut image[EXPO..EXPO + 128];
+        e.fill(0);
+        e[..7].copy_from_slice(&[b'E', b'X', b'P', b'O', 0x10, if two { 0x33 } else { 0x03 }, if two { 0x11 } else { 0x01 }]);
+        a.write_expo(&mut e[10..50]);
+        if let Some(b) = second {
+            b.write_expo(&mut e[50..90]);
         }
+        seal(e);
+        out.healed |= EXPO_BLOCK;
     }
-    if let (false, Some(a)) = (good(HEADER), first) {
-        if !two || second.is_some() {
-            let pmic = [image[198], image[199]];
-            let h = &mut image[XMP..XMP + 64];
-            h.fill(0);
-            h[..4].copy_from_slice(&[0x0C, 0x4A, 0x30, if two { 0b11 } else { 0b01 }]);
-            h[5..7].copy_from_slice(&pmic);
-            h[7..10].copy_from_slice(&UNCONFIRMED_HEADER_7_9);
-            h[14..62].fill(b' ');
-            a.write_name(&mut h[14..14 + NAME]);
-            if let Some(b) = second {
-                b.write_name(&mut h[14 + NAME..14 + 2 * NAME]);
-            }
-            seal(h);
-            out.healed |= HEADER;
-            out.names_lost = true;
+    if let (false, Some(a)) = (good(HEADER), first)
+        && (!two || second.is_some())
+    {
+        let pmic = [image[198], image[199]];
+        let h = &mut image[XMP..XMP + 64];
+        h.fill(0);
+        h[..4].copy_from_slice(&[0x0C, 0x4A, 0x30, if two { 0b11 } else { 0b01 }]);
+        h[5..7].copy_from_slice(&pmic);
+        h[7..10].copy_from_slice(&UNCONFIRMED_HEADER_7_9);
+        h[14..62].fill(b' ');
+        a.write_name(&mut h[14..14 + NAME]);
+        if let Some(b) = second {
+            b.write_name(&mut h[14 + NAME..14 + 2 * NAME]);
         }
+        seal(h);
+        out.healed |= HEADER;
+        out.names_lost = true;
     }
     out.left = !check(image) & 0b1111;
     out

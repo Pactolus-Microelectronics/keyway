@@ -2,6 +2,7 @@
 name = "keyway"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 license = "Apache-2.0"
 description = "Repairs the fast-profile part of a DDR5 SPD card: one format from the other. no_std, no heap, no unsafe."
 [dependencies]
