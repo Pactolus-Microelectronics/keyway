@@ -10,9 +10,12 @@
    were read back from there. If not, the F-RAM is out of use until the next start:
    fram_real() is 0, week 6 is missing in "hello", and no later write reaches it.
    So a mark that is written last never stands over wrong data. fram_read reads twice,
-   and two different answers put the F-RAM out of use in the same way. */
+   and two different answers put the F-RAM out of use in the same way.
 
-/* Once, after millis() runs and before the first fram_read. Takes at most 30 ms
+   One bad measurement of the supply is no reason to stop. The pins let go at once, and
+   the F-RAM comes back after two good measurements in a row, out of 5. */
+
+/* Once, after millis() runs and before the first fram_read. Takes at most 50 ms
    without an F-RAM, and about 0.4 s with one, because it reads the cards twice. */
 void fram_start(void);
 int fram_real(void);             /* 1: the F-RAM holds the cards. 0: normal memory does */

@@ -9,6 +9,7 @@
 #include "fram.h"
 #include <setjmp.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int checks, failed;
@@ -33,6 +34,13 @@ static struct {
     int flip;                        /* so many more bytes come out right, then one has a wrong bit. 0: all are right */
     int bad_read;                    /* so many reads (03h) from now, one arrives as a write (02h): one wrong bit. 0: none */
     int reset;                       /* so many more steps on the wire, then only the STM32 starts anew. 0: never */
+    int noise_in, noise_for;         /* so many good measurements, then so many wrong ones. The supply itself is fine */
+    uint32_t noise_mv;
+    int noise_flips;                 /* after that every second one is wrong, for ever */
+    uint32_t us, dip_at, dip_us;     /* the time; the supply really goes away at dip_at, for dip_us. 0: never */
+    uint32_t dip_again;              /* and once more, so long after that. 0: no */
+    int dip_seen;                    /* a measurement that sees only a part of it says: 1 bad, 0 good */
+    int in_a_row, bad_seen;          /* good measurements in a row; was the last one bad? */
     int pins, selected, enabled;
     uint32_t n, at;                  /* bytes in this conversation; the next cell */
     uint8_t op;
@@ -40,10 +48,54 @@ static struct {
     uint32_t opened, bytes;          /* how often the pins opened; all bytes on the wire */
 } chip;
 static uint32_t now = 1;
+static int stands;                   /* the clock stands still, as in board_emu.c */
 
-uint32_t millis(void) { return now++; }
+/* Is the supply away between these two moments, for some time (all = 0) or for the whole time (1)? */
+static int dip(uint32_t from, uint32_t to, uint32_t longer, int all) {
+    uint32_t at = chip.dip_at;
+    for (int i = chip.dip_us ? chip.dip_again ? 2 : 1 : 0; i; i--) {
+        uint32_t end = at + chip.dip_us + longer;
+        if (all ? from >= at && to <= end : to > at && from < end) return 1;
+        at += chip.dip_us + chip.dip_again;
+    }
+    return 0;
+}
+/* Time passes. Without its supply, and 450 us after that (page 107), the chip hears nothing and forgets everything but its cells. */
+static void pass(uint32_t us) {
+    chip.us += us;
+    if (dip(chip.us - us, chip.us, 450, 0)) { chip.enabled = 0; chip.op = 0; chip.n = 1; }
+}
+/* The rule after a bad measurement: let go of the pins, and do nothing before that. */
+static void after_bad(void) { if (chip.bad_seen && chip.pins) chip.broken++; }
+
+uint32_t millis(void) {
+    static uint32_t asked;
+    after_bad();
+    if (stands) {
+        if (++asked > 100000000) { printf("a wait never ends\n"); exit(1); }
+        return now;
+    }
+    pass(1000);
+    return now++;
+}
 static int supply_fine(void) { return (chip.mv >= 1710 && chip.mv <= 1890) || (BY_HAND && !chip.mv); }
-uint32_t rail_mv(void) { if (!chip.good && supply_fine()) chip.good = now; return chip.mv; }
+/* One measurement takes about 1 ms. */
+uint32_t rail_mv(void) {
+    uint32_t from = chip.us, mv = chip.mv;
+    int fine;
+    after_bad();
+    pass(1000);
+    if (dip(from, chip.us, 0, !chip.dip_seen)) mv = 1;
+    if (chip.noise_in) chip.noise_in--;
+    else if (chip.noise_for) { chip.noise_for--; mv = chip.noise_mv; }
+    else if (chip.noise_flips && chip.noise_flips++ % 2) mv = chip.noise_mv;
+    fine = (mv >= 1710 && mv <= 1890) || (BY_HAND && !mv);
+    chip.in_a_row = fine ? chip.in_a_row + 1 : 0;
+    chip.bad_seen = !fine;
+    if (!fine) chip.good = 0;
+    else if (!chip.good) chip.good = now;
+    return mv;
+}
 
 /* The reset button of the STM32, in the middle of whatever it did. */
 static jmp_buf reset_button;
@@ -60,13 +112,15 @@ static int select_up(void) {
     return whole;
 }
 void fram_pins(int on) {
-    if (on && !supply_fine()) chip.broken++;
+    if (on && (!supply_fine() || chip.in_a_row < 2)) chip.broken++;     /* two good measurements in a row, or stay out */
     if (chip.selected) chip.broken++;
     if (on) chip.opened++;
     chip.pins = on;
 }
 void fram_select(int on) {
     step();
+    pass(1);
+    after_bad();
     if (!chip.pins || on == chip.selected) chip.broken++;
     chip.selected = on;
     if (on) chip.n = 0;
@@ -76,8 +130,10 @@ uint8_t fram_swap(uint8_t out) {
     uint8_t in = chip.idle;
     int loose = 0;
     step();
+    pass(8);
+    after_bad();
     if (!chip.pins || !chip.selected || !supply_fine()) chip.broken++;
-    if (now - chip.good < 2) chip.broken++;     /* silence for 450 us (pages 14 and 107). Only 2 ticks are surely 1 ms */
+    if (!stands && now - chip.good < 2) chip.broken++;     /* silence for 450 us (pages 14 and 107). Only 2 ticks are surely 1 ms */
     chip.bytes++;
     if (chip.good_bytes) chip.good_bytes--;
     else if (chip.loose_bytes) { chip.loose_bytes--; loose = 1; out = 0xFF; }
@@ -191,9 +247,9 @@ static void test_id(void) {
 static void test_late_start(void) {
     uint32_t start;
     fresh(1);                                        /* a little late: the first try fails, a later one doesn't */
-    chip.deaf_until = now + 17;
+    chip.deaf_until = now + 22;
     fram_start();
-    CHECK(fram_real());
+    CHECK(fram_real() && chip.opened > 1);
     fresh(1);                                        /* much too late: memory takes over, for good */
     chip.deaf_until = now + 1000;
     start = now;
@@ -318,6 +374,110 @@ static void test_only_the_stm32_restarts(int forgets) {
         if (failed) return;
     }
     CHECK(steps > 2 * N && half > N / 2 && unlocked > N);
+}
+/* One bad measurement, at every possible moment. The supply is fine, so the F-RAM must stay in use. */
+static uint8_t blank[1024];
+static void one_show(int *good) {
+    uint8_t a[64], b[64];
+    fram_start();
+    for (int i = 0; i < 3; i++) {
+        fill(a, sizeof a);
+        fram_write(3000, a, sizeof a);
+        fram_read(3000, b, sizeof b);
+        *good &= !memcmp(a, b, sizeof a);
+        *good &= fram_id() == 0x06805160 && fram_real() && !memcmp(cells + 3000, a, sizeof a);
+    }
+}
+static void test_noise(void) {
+    static const uint32_t wrong[] = { 1950, 900, BY_HAND ? 1 : 0 };
+    int all, good = 1;
+    fresh(1);
+    chip.noise_in = 1000;                            /* how many measurements are there? */
+    one_show(&good);
+    all = 1000 - chip.noise_in;
+    CHECK(good && all > 15);
+    for (int w = 0; w < 3; w++) for (int length = 1; length <= 4; length++) for (int at = 0; at < all; at++) {
+        if (at + length > 3 && at < 2) continue;     /* the start has 5 tries for two good ones in a row, and no more */
+        good = 1;
+        chip.noise_in = at; chip.noise_for = length; chip.noise_mv = wrong[w];
+        one_show(&good);
+        CHECK(good && !chip.noise_for && !chip.broken);
+        if (failed) { printf("   %d bad, %u mV, after %d good ones\n", length, (unsigned)wrong[w], at); return; }
+    }
+    /* Five in a row are no noise any more, and neither is every second one. */
+    for (int flips = 0; flips < 2; flips++) {
+        uint32_t bytes;
+        fram_start();
+        CHECK(fram_real());
+        chip.noise_for = flips ? 0 : 5; chip.noise_flips = flips; chip.noise_mv = 1950;
+        bytes = chip.bytes;
+        fram_read(0, blank, 8);
+        CHECK(!fram_real() && !chip.pins && !chip.broken && chip.bytes == bytes);
+        CHECK(!memcmp(blank, cells, 8));             /* our copy helps out */
+        chip.noise_flips = 0;
+        check_stand_in();                            /* and it is final until the next start */
+        fram_start();
+        CHECK(fram_real());
+        /* The same at the start: no byte, and no pin. */
+        bytes = chip.bytes; chip.opened = 0;
+        chip.noise_for = flips ? 0 : 4; chip.noise_flips = flips;
+        fram_start();
+        CHECK(!fram_real() && !chip.opened && chip.bytes == bytes && !chip.broken);
+        chip.noise_flips = 0;
+    }
+}
+/* The supply really goes away for a moment, and comes back. A dead chip answers with all 0 or all 1,
+   twice the same. Nobody may take that for a card, or think that a write has worked. */
+static int kept, lost;
+static void one_dip(int what, uint32_t at, uint32_t length, uint32_t again) {
+    enum { AT = 2048, N = 8, MARK = 0 };
+    static const uint8_t mark = 0xA5;
+    uint8_t old[N], a[N], b[N];
+    chip.dip_us = 0;
+    if (!fram_real()) fram_start();
+    fill(old, N);
+    cells[MARK] = 0;
+    fram_write(AT, old, N);
+    fill(a, N);
+    if (what > 1) memset(a, what == 2 ? 0 : 0xFF, N);
+    chip.dip_at = chip.us + at; chip.dip_us = length; chip.dip_again = again;
+    if (what) fram_write(AT, a, N); else memcpy(a, old, N);     /* 0: only read. 1: write random bytes. 2: only 0. 3: only 1 */
+    fram_read(AT, b, N);
+    CHECK(!memcmp(a, b, N));
+    fram_write(MARK, &mark, 1);
+    CHECK(cells[MARK] != mark || !memcmp(cells + AT, a, N));
+    CHECK(!chip.broken);
+    if (fram_real()) { kept++; CHECK(cells[MARK] == mark); } else lost++;
+    if (failed) printf("   what %d, dip of %u us after %u us, again after %u, idle %d, seen %d\n", what, (unsigned)length, (unsigned)at, (unsigned)again, chip.idle, chip.dip_seen);
+}
+static void test_dip(int seen, int idle) {
+    static const uint16_t length[] = { 5, 60, 200, 700, 1100, 2500, 5000 };
+    fresh(1);
+    chip.idle = (uint8_t)idle; chip.dip_seen = seen;
+    fram_start();
+    kept = lost = 0;
+    for (int what = 0; what < 4 && !failed; what++)
+        for (unsigned l = 0; l < sizeof length / sizeof *length; l++) for (uint32_t at = 0; at < 3000 && !failed; at += 23) one_dip(what, at, length[l], 0);
+    CHECK(kept > 300 && lost > 30);
+    /* Somebody wiggles the stick: two gaps. The first one spoils the first pass and is seen,
+       the second one comes right after we took the pins again. */
+    kept = lost = 0;
+    for (int what = 0; what < 4 && !failed; what += 1 + !!what)
+        for (uint32_t again = 3000; again < 14000 && !failed; again += 80) one_dip(what ? idle ? 3 : 2 : 0, 1050, 1300, again);
+    CHECK(lost > 5);
+}
+/* A clock that stands still must not stop the board. */
+static void test_no_clock(void) {
+    fresh(1);
+    stands = 1;
+    fram_start();
+    CHECK(fram_real() && !chip.broken);
+    chip.mv = 1950;
+    fram_id();
+    CHECK(!fram_real() && !chip.pins && !chip.broken);
+    fram_start();
+    CHECK(!fram_real() && !chip.pins && !chip.broken);
+    stands = 0;
 }
 /* The data wire to the chip is loose for a moment, at every possible byte. A mark that
    is written last must never stand over wrong data. main.c trusts this at its start. */
@@ -488,6 +648,9 @@ int main(void) {
     test_late_start();
     for (int forgets = 0; forgets < 2; forgets++) { test_blocks(forgets); test_power_cut(forgets); test_only_the_stm32_restarts(forgets); }
     test_wrap();
+    test_noise();
+    for (int i = 0; i < 4; i++) test_dip(i & 1, i & 2 ? 0xFF : 0);
+    test_no_clock();
     test_loose_wire();
     test_half_copy();
     test_wrong_bit();

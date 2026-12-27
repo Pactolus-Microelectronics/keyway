@@ -17,7 +17,9 @@ enum { WREN = 0x06, WRDI = 0x04, WRITE = 0x02, READ = 0x03, RDID = 0x9F };   /* 
 
 static uint8_t memory[16 * 1024];
 static uint32_t id;              /* the last answer, also a wrong one. 0: nobody asked, or nobody answered */
-static int real;
+static int real;                 /* the F-RAM holds the cards */
+static int open;                 /* the pins are ours, and the level shifter is on */
+static uint32_t gaps;            /* how often we had to let go of the pins */
 
 /* THE RULE FOR THE SUPPLY. Only a measured 1,710 to 1,890 mV opens the pins (rail.h).
    rail_mv() says 0 when nothing measures it. Then only a person with a multimeter
@@ -45,21 +47,56 @@ static int answers(void) {
     return (low & ~7u) == CHIP_ID && !high;    /* the last 3 bits are the revision of the chip (page 80) */
 }
 
-/* One failure is final until the next start, because from then on the chip's cards are old. */
-static void give_up(void) { real = 0; fram_pins(0); }
-
-/* Is the supply still right, and is the chip still there? */
-static int ready(void) {
-    if (!real) return 0;
-    if (!supply_ok()) { give_up(); id = 0; }
-    else if (!answers()) give_up();
-    return real;
-}
-
 /* WREN unlocks the chip for writes, WRDI locks it. Each is a command of its own (pages 32 and 33).
    The chip stays unlocked after a write (page 47). Then one wrong bit would turn a read, 03, into a
    write, 02, and erase a card. So we lock it after every write, before anybody reads. */
 static void one(uint8_t what) { fram_select(1); fram_swap(what); fram_select(0); }
+
+/* Waits so many milliseconds, 10 at most. The number of turns is a limit for a clock that stands still:
+   100,000 turns of 5 cycles or more are at least 31 ms at 16 MHz. */
+static void wait(uint32_t time) {
+    uint32_t t = millis();
+    for (uint32_t turns = 100000; millis() - t < time && turns; turns--) { }
+}
+
+static void let_go(void) { fram_pins(0); open = 0; gaps++; }
+
+/* Final until the next start, because from then on the chip's cards are old. */
+static void give_up(void) { let_go(); real = 0; }
+
+/* Two good measurements in a row, 2 ms apart, in 5 tries. The chip needs 0.45 ms after its supply
+   is there (tPU, page 107), so after this it hears us. */
+static int supply_stays(void) {
+    for (int tries = 5, good = 0; tries; tries--) {
+        wait(2);
+        good = supply_ok() ? good + 1 : 0;
+        if (good == 2) return 1;
+    }
+    return 0;
+}
+
+/* Takes the pins and looks who is there. The chip may still be unlocked, from a write that the reset
+   button has cut off, so we lock it first of all. */
+static int hello(void) {
+    fram_pins(1);
+    open = answers();
+    if (open) one(WRDI); else fram_pins(0);
+    return open;
+}
+
+/* Is the supply right, and is the chip there? A bad measurement can be noise, or somebody has pulled
+   the stick. Nobody can tell yet. So the pins let go at once, and we look again. */
+static int ready(void) {
+    if (!real) return 0;
+    if (open && supply_ok()) {
+        if (!answers()) give_up();              /* a loose wire */
+        return real;
+    }
+    let_go();
+    id = 0;
+    if (!supply_stays() || !hello()) give_up();
+    return real;
+}
 
 static void begin(uint8_t what, uint32_t at) {
     fram_select(1);
@@ -79,53 +116,58 @@ static int holds(uint32_t at, const uint8_t *what, uint32_t n) {
 }
 
 void fram_start(void) {
-    uint32_t t = millis(), wait = 10;           /* ms for the supply to rise */
-    fram_pins(0);                               /* from the first moment on, we hold the level shifter off */
+    let_go();                                   /* from the first moment on, we hold the level shifter off */
     real = 0;
     id = 0;
-    while (millis() - t < wait) { }
-    if (!supply_ok()) return;
-    fram_pins(1);
-    while (!real && wait < 20) {                /* the chip needs 450 us (tPU, page 107). Some more tries for a slow one */
-        wait += 2;
-        while (millis() - t < wait) { }
-        if (!supply_ok()) break;
-        real = answers();
+    wait(10);                                   /* for the supply to rise */
+    for (int tries = 3; tries && !real; tries--) {   /* three, for a chip that starts slowly */
+        if (!supply_stays()) return;
+        real = hello();
     }
-    if (real) {
-        one(WRDI);                              /* the reset button may have come in the middle of a write */
-        fram_read(0, memory, sizeof memory);
-        if (!real) for (uint32_t i = 0; i < sizeof memory; i++) memory[i] = 0;   /* half a copy is worse than none */
-    } else fram_pins(0);
+    if (!real) return;
+    fram_read(0, memory, sizeof memory);
+    if (!real) for (uint32_t i = 0; i < sizeof memory; i++) memory[i] = 0;   /* half a copy is worse than none */
 }
 int fram_real(void) { return real; }
 uint32_t fram_id(void) { ready(); return id; }
 
-/* Reads everything twice. Two different answers mean a bad wire, and one wrong bit is
+/* THE RULE FOR EVERY ACCESS: go over the wire, look if the chip is there, go over the wire again.
+   A dead chip answers with all bits 0 or all bits 1, and twice the same. But a gap that spoils a
+   byte both times has also spoiled the look in between, and ready() sees it. If the supply had
+   gone and is back, nothing counts, and we start again. Three times are enough.
+
+   fram_read reads everything twice. Two different answers mean a bad wire, and one wrong bit is
    enough to do harm: main.c would miss its mark, and write over a card that somebody made. */
 void fram_read(uint32_t at, uint8_t *to, uint32_t n) {
-    if (ready()) {
+    for (int tries = 3; tries && ready(); tries--) {
+        uint32_t before = gaps;
         begin(READ, at);
         for (uint32_t i = 0; i < n; i++) to[i] = fram_swap(0);
         fram_select(0);
-        if (!holds(at, to, n)) give_up();
-        else if (ready()) return;               /* it was there until the end */
+        if (!ready()) break;
+        if (gaps != before) continue;
+        if (holds(at, to, n)) return;
+        break;
     }
+    if (real) give_up();
     while (n--) *to++ = memory[at++ % sizeof memory];
 }
 
+/* fram_write writes, and then reads what it wrote. */
 void fram_write(uint32_t at, const uint8_t *from, uint32_t n) {
-    if (ready()) {
+    for (int tries = 3; tries && ready(); tries--) {
+        uint32_t before = gaps;
         one(WREN);                              /* before every write */
         begin(WRITE, at);
         for (uint32_t i = 0; i < n; i++) fram_swap(from[i]);
         fram_select(0);
         one(WRDI);
-        if (holds(at, from, n)) {
-            for (uint32_t i = 0; i < n; i++) if ((at + i) % CHIP_SIZE < sizeof memory) memory[(at + i) % CHIP_SIZE] = from[i];
-            return;
-        }
-        give_up();
+        if (!ready()) break;
+        if (gaps != before) continue;
+        if (!holds(at, from, n)) break;
+        for (uint32_t i = 0; i < n; i++) if ((at + i) % CHIP_SIZE < sizeof memory) memory[(at + i) % CHIP_SIZE] = from[i];
+        return;
     }
+    if (real) give_up();
     while (n--) memory[at++ % sizeof memory] = *from++;
 }
