@@ -78,11 +78,19 @@ now `"[5,8,11,12]"`, and the page shows them as real.
 
 Lines that start with `~` show the work: F-RAM access, checksums, lights, tones, interrupts.
 
+The blue button works without a laptop. A short press puts the next card on the stick, a press of one
+second breaks it, and the next long press heals it. The board then announces each command itself, for
+example with `~press check`: everything up to and including the next JSON line belongs to the button,
+and isn't the answer to a command from the laptop.
+
+The cards are written to the F-RAM only at the first start. Hold the button while the board gets power
+to write them again.
+
 ## Tested, and not tested
 
 - `core/`: 8 tests on x86-64 Linux with rustc 1.97.1. Every possible change of a single byte in
   the 320 bytes is noticed in the right block, and 20,000 randomly damaged cards never cause a crash.
-- Firmware: 1,358 commands on QEMU's Cortex-M4 gave the same 6,055 lines as the browser version,
+- Firmware: 1,360 commands on QEMU's Cortex-M4 gave the same 6,061 lines as the browser version,
   apart from the processor's own ID. Repeated on Windows 11.
 - **Not tested:** the real STM32F407, the F-RAM, the level shifter, any wire, the `.bat`
   files, and a real serial port. No PC has started with a card made here.
