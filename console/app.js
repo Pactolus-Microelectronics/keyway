@@ -85,7 +85,8 @@ async function look(lost) {
   for (const i of [stick, 1, 2, 3, 4, 5, 6, 7]) if (at === 8 && slots[i] && i < 8) { thumbs[i] ||= await fetchCard(i); if (thumbs[i].every((v, a) => a >= 640 || v === now[a])) at = i; }
   if (at !== 7) made = null; else if (!made || !old || far(old)) { const { text } = await send('file'); made = text ? label(text) : null; }
   stick = at; ref = (!marks.includes(2) ? now : [ref, thumbs[at]].filter(Boolean).sort((a, b) => far(a) - far(b))[0]).slice(); // the healthy card that is nearest
-  if (!sameCard(now) || repairs() <= mended) another(now); // healed meanwhile, it is still the old card
+  // Healed meanwhile, it is still the old card. The log has 256 places: if it is full, nobody can say, and the old card stays the measure.
+  if (!sameCard(now) || repairs() <= mended && mended < 256) another(now);
   await take(now, true); state = marks; go(act);
   say('The board is back', 'The card on its stick has changed, and the page shows it now.');
 }

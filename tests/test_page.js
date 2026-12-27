@@ -352,9 +352,12 @@ const tests = {
   },
   async 'somebody heals the card while the adapter is out, and a number has changed'(b) {
     const s = await Show.start(b), was = Buffer.from(CARD); was.writeUInt16LE(36 * 333, 848); was.writeUInt16LE(crc(was, 832, 126), 958); // AMD's copy says CL 36, and Intel's CL 38
-    for (let i = 832; i < 960; i++) if (was[i] !== CARD[i]) await s.hand(`alone poke ${i} ${was[i].toString(16)}`);
-    await s.click('Connect'); await s.post('poke 719 55'); await sleep(100); await s.idle(); await s.hand('pull'); await s.hand('alone heal'); await s.hand('plug'); await s.back();
-    await s.act(4); await s.page.eval(`document.querySelector('#tools .go').disabled = false`); await s.click('Heal'); assert.match(await s.words(), /^Nothing to repair \| Every key fits, but a number has changed\. Intel\u2019s Profile 1: CL 38 is 36 now\./);
+    for (const heals of [0, 260]) { // the repair log has 256 places. Then the oldest ones are written over
+      s.kw.stdin.write('alone poke 900 11\nalone heal\n'.repeat(heals) + 'alone plug 1\n'); for (let i = 832; i < 960; i++) if (was[i] !== CARD[i]) await s.hand(`alone poke ${i} ${was[i].toString(16)}`);
+      await until(async () => (await s.stick()).equals(was), 'the card is ready'); await s.page.close(); await s.open();
+      await s.click('Connect'); await s.post('poke 719 55'); await sleep(100); await s.idle(); await s.hand('pull'); await s.hand('alone heal'); await s.hand('plug'); await s.back();
+      await s.act(4); await s.page.eval(`document.querySelector('#tools .go').disabled = false`); await s.click('Heal'); assert.match(await s.words(), /^Nothing to repair \| Every key fits, but a number has changed\. Intel\u2019s Profile 1: CL 38 is 36 now\./, `after ${heals} healings`);
+    }
     return s;
   },
   async 'after a rebuild from the box, the words are about the box and not about the maker'(b) {
