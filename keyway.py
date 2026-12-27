@@ -276,6 +276,7 @@ class Wire:
     def again(self):
         self.link.close()
         while not self.over:
+            begin = time.monotonic()
             try:
                 link = self.connect()
                 greet(link)
@@ -283,7 +284,7 @@ class Wire:
                 self.why = str(e)
                 if not self.count and isinstance(e, NoPort):
                     self.count = "reconnects"
-                time.sleep(0.5)
+                time.sleep(max(0, 0.5 - (time.monotonic() - begin)))  # a silent board took longer: listen again at once, or we miss its start
                 continue
             if self.over:
                 return link.close()
@@ -300,6 +301,7 @@ class Hub:
         self.port, self.pages, self.answers, self.lock, self.board = port, [], queue.Queue(), threading.Lock(), None
         self.counts = {"reconnects": 0, "restarts": 0}
         self.pressed = False  # the next JSON line belongs to the blue button
+        self.presses = 0  # commands of the blue button. A short press sends two: plug and check
         self.window = queue.Queue()
         threading.Thread(target=self.print_all, daemon=True).start()
 
@@ -335,6 +337,7 @@ class Hub:
         clean = line if line.isprintable() and line.isascii() else ""
         if line.startswith("~press "):
             self.pressed = True
+            self.presses += 1
         if line[:1] == "{" and self.pressed:
             self.pressed = False
             try:
@@ -697,6 +700,10 @@ class Wrong(Exception):
     """The show went on, but this answer was wrong."""
 
 
+class Damaged(Wrong):
+    """There was no good answer at all. Nobody can cause that by changing the card."""
+
+
 class Interrupted(Exception):
     """The cable was pulled, or the board restarted. The hub counts these."""
 
@@ -766,7 +773,7 @@ def rehearse(a):
         sys.exit("A rehearsal needs a board: plug it in, or use --emu.")
     threading.Thread(target=server.serve_forever, daemon=True).start()
     place = "EMULATOR, not the board" if hub.board.kind == "emulated" else hub.board.name
-    shows = errors = commands = 0
+    shows = errors = commands = disturbed = 0
     slowest, slow = 0.0, "-"
     begin = tick = time.monotonic()
     end = begin + a.minutes * 60
@@ -777,12 +784,12 @@ def rehearse(a):
         try:
             answer = post(a, line)
         except (OSError, http.client.HTTPException, ValueError) as e:
-            raise Wrong(f"{line.split(' ')[0]}: Keyway itself didn't answer ({type(e).__name__})") from None
+            raise Damaged(f"{line.split(' ')[0]}: Keyway itself didn't answer ({type(e).__name__})") from None
         commands += 1
         if answer.get("lost"):
             raise Interrupted
         if answer["r"] == "err":
-            raise Wrong(f"{line.split(' ')[0]}: {answer['m']}")
+            raise Damaged(f"{line.split(' ')[0]}: {answer['m']}")
         if time.monotonic() - start > slowest:
             slowest, slow = time.monotonic() - start, line.split(" ")[0]
         return answer
@@ -793,12 +800,16 @@ def rehearse(a):
     print(f"Rehearsal on {place} for {a.minutes:g} minutes. Stop earlier with Ctrl+C.\n", flush=True)
     try:
         while time.monotonic() < end:
+            presses = hub.presses
             try:
                 show(ask)
                 shows += 1
             except Interrupted:
                 pass
             except (Wrong, LookupError, TypeError, ValueError, AttributeError) as e:
+                if type(e) is Wrong and hub.presses > presses:  # the button changed the card in the middle of the show
+                    disturbed += 1
+                    continue
                 errors += 1
                 if errors <= 20:
                     hub.say(f"{datetime.datetime.now():%H:%M:%S}  Error {errors}: {e if isinstance(e, Wrong) else 'an answer without the right fields'}")
@@ -822,7 +833,7 @@ def rehearse(a):
     server.shutdown()
     server.server_close()
     print(f"\nCopy this line:\n\nKeyway rehearsal | {datetime.datetime.now():%Y-%m-%d %H:%M} | {place} | {(time.monotonic() - begin) / 60:.1f} minutes | "
-          f"{status()} | slowest answer {slowest * 1000:.0f} ms ({slow})")
+          f"{status()} | slowest answer {slowest * 1000:.0f} ms ({slow})" + (f" | {disturbed} shows disturbed by the blue button" if hub.presses else ""))
     return 1 if errors or not shows else 0
 
 

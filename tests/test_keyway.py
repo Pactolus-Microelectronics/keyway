@@ -469,7 +469,7 @@ class Practice(Bench):
 
 
 class Rehearsal(Bench):
-    def rehearse(self, seconds=4, plan=(), disguise=None, during=None):
+    def rehearse(self, seconds=4, plan=(), disguise=None, during=None, change=None):
         """Returns the exit code, the counts of the last line, and the whole text."""
         serial.world.__init__(LAPTOP)
         begin, said = serial.Board.__init__, io.StringIO()
@@ -478,6 +478,9 @@ class Rehearsal(Bench):
             begin(board)
             board.plan = list(plan)
             board.disguise.update(disguise or {})
+            if change:
+                run = board.run
+                board.run = lambda line: change(run, line)
         a = argparse.Namespace(port=None, emu=False, practice=False, http=free_port(), minutes=seconds / 60)
         if during:
             threading.Thread(target=during, daemon=True).start()
@@ -506,6 +509,26 @@ class Rehearsal(Bench):
     def test_a_restart_counts_as_a_restart(self):
         code, n, text = self.rehearse(6, plan=[(b"~crc 3", "restart")])
         self.assertEqual((code, n["errors"], n["reconnects"], n["restarts"]), (0, 0, 0, 1), text)
+
+    def test_the_blue_button_is_not_an_error(self):
+        """In every second show, somebody presses the button before the card is read, and the card changes."""
+        reads = []
+
+        def change(run, line):
+            if line == b"read":
+                reads.append(line)
+                if len(reads) % 2:
+                    run(b"poke 780 %02X" % (CARD[780] ^ 0xFF))
+                    return serial.PRESS + run(line)
+            return run(line)
+        code, n, text = self.rehearse(4, change=change)
+        self.assertGreater(n["shows"], 0)
+        self.assertEqual((code, n["errors"], n["reconnects"], n["restarts"]), (0, 0, 0, 0), text)
+        self.assertRegex(text.splitlines()[-1], r" \| [1-9]\d* shows disturbed by the blue button$")
+
+    def test_the_button_does_not_excuse_a_broken_line(self):
+        code, n, text = self.rehearse(3, plan=[(b'{"r":"heal",', serial.PRESS + b"\n")])
+        self.assertEqual((code, n["errors"]), (1, 1), text)
 
     def test_a_broken_line_is_an_error(self):
         code, n, text = self.rehearse(3, plan=[(b'{"r":"heal",', b"\n")])
