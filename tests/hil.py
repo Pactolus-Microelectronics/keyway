@@ -64,7 +64,7 @@ FULL, QUICK = (2000, 320, 500), (300, 64, 100)  # lines, stored bytes, healed bl
 def supply(mv):
     """What a person must do about this voltage at the F-RAM, or "" if it is good. The first order stops the danger: the F-RAM
     gets its power from the 1.8 V stick and not from the board, so the stick goes off first, and USB comes later.
-    A low value, or none, is no proof of a low voltage: through a bad contact, 2.6 V can look like 1.4 V (firmware/rail.h)."""
+    A low value, or none, is no proof of a low voltage: in our model of the pin (ui_hw_test.c), 2.6 V look like 1.4 V through a bad contact."""
     if mv > HIGH:
         return (f"{ORDER}. The board measured {mv} mV, and above 2400 mV the F-RAM can break. Pulling USB doesn't help, "
                 "because the stick feeds the F-RAM. Then unplug USB, set the stick to 1.8 V, and measure it before you use it again")
