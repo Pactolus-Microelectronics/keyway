@@ -7,6 +7,11 @@ const SLOW = +process.env.KW_SLOW || 40; // how many ms a slow browser waits bef
 const until = async (true_, what, ms = 15000) => { for (const t = Date.now(); !await true_(); await sleep(30)) assert(Date.now() - t < ms, 'this never happened: ' + what); };
 const freePort = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
+const BLOCKS = [['XMP header', 640, 64], ['Profile 1', 704, 64], ['Profile 2', 768, 64], ['EXPO', 832, 128]];
+const crc = (c, at, len) => { let k = 0; for (let j = at; j < at + len; j++) { k ^= c[j] << 8; for (let b = 0; b < 8; b++) k = (k & 0x8000 ? k << 1 ^ 0x1021 : k << 1) & 0xffff; } return k; };
+const broken = c => BLOCKS.filter(([, at, len]) => crc(c, at, len - 2) !== c.readUInt16LE(at + len - 2)).map(b => b[0]);
+const speeds = c => [[709, 773], [846, 886]].map(places => places.map(at => c.readUInt16LE(at)).filter(Boolean).map(ps => Math.round(2e4 / ps) * 100)); // Intel's, and AMD's
+
 /* One Keyway with a fake board, and a page in the browser. */
 class Show {
   static async start(browser, { real = BARE, still = true, mv = '0 0' } = {}) {
@@ -55,6 +60,19 @@ class Show {
     await this.open(); await this.click('Connect'); const other = await this.page.eval(cards); await this.page.close(); this.page = old;
     assert(other[1] > 1.2 * other[2], `the test looks at the wrong pixels: ${other}`); // here, place 1 has a card and place 2 hasn't
     assert(mine.every((v, i) => Math.abs(v - other[i]) < .1 * v), `an old picture of the chip: ${mine.map(Math.round)} is not ${other.map(Math.round)}`);
+  }
+  /* After Heal, the words must fit what is on the stick, whatever the core can heal. was: the card before the damage. */
+  async truth(was, damaged, what) {
+    const now = await this.stick(), bad = broken(now), words = await this.words(), and = l => l.length < 2 ? l[0] : l.slice(0, -1).join(', ') + ' and ' + l.at(-1);
+    const say = (true_, why) => assert(true_, `${what}: ${why}: ${words}`), same = JSON.stringify(speeds(now)) === JSON.stringify(speeds(was)), but = (from, to) => now.subarray(from, to).equals(was.subarray(from, to));
+    if (!damaged.length) return say(/^Nothing to repair/.test(words), 'nothing was broken');
+    say(/healthy again/.test(words) === (!bad.length && same), 'healthy is only a card with all its keys and all its profiles');
+    say(!/finer values/.test(words) || same && !bad.length && !but(704, 960), 'only the profiles can have finer values');
+    say(/Every byte is the same/.test(words) === (!bad.length && but(640, 960)), 'every byte');
+    say(!/both copies are broken/.test(words) && !/ has no | have no /.test(words), 'a healthy or a missing copy is not a broken one');
+    if (bad.length) say(words.includes(`${and(bad)} ${bad.length > 1 ? 'are' : 'is'} still broken`), 'it names what is still broken');
+    else if (speeds(now).flat().length < speeds(was).flat().length) say(/^A profile is missing now/.test(words) && speeds(was).flat().every(v => words.includes(v.toLocaleString('en-US'))), 'a profile is gone');
+    else if (!same) say(/^Every key fits, but the profiles are not the same/.test(words), 'a profile is new, or another one');
   }
   dark() { return this.page.eval(`[...document.querySelectorAll('#weeks .real')].map(l => +l.dataset.w)`); }
   async end() { this.kw.kill(); await this.page.close(); }
@@ -245,6 +263,32 @@ const tests = {
     await s.hand('mv 2600 1800'); await s.hand('real 5,7,8,11,12'); await s.hand('plan ~fram w 002384 1\\n|~fram lost\\n'); await s.post('poke 900 11');
     await until(async () => /^Switch the 1\.8 V stick off now/.test(await s.text('#alarm')), 'the board gives the F-RAM up, and the page asks why', 3000);
     return s;
+  },
+  async 'the words after Heal, for every damage and four kinds of cards'(b) {
+    const s = await Show.start(b), KINDS = { 'two and two': '2,2', 'two and one': '2,1', 'one and two': '1,2', 'one and one': '1,1' }, met = new Set(); await s.click('Connect'); // Intel's profiles and AMD's
+    for (const kind in KINDS) {
+      const was = Buffer.from(CARD), [intel, amd] = KINDS[kind].split(','), seal = (at, len) => was.writeUInt16LE(crc(was, at, len - 2), at + len - 2);
+      if (intel < 2) { was[643] = 1; was.fill(0, 768, 832); seal(640, 64); }
+      if (amd < 2) { was[837] = 3; was[838] = 1; was.fill(0, 882, 922); seal(832, 128); }
+      assert.deepStrictEqual([broken(was), '' + speeds(was).map(l => l.length)], [[], KINDS[kind]]);
+      const put = now => { for (let i = 640; i < 960; i++) if (now[i] !== was[i]) s.kw.stdin.write(`alone poke ${i} ${was[i].toString(16)}\n`); };
+      if (kind !== 'two and two') { const now = await s.stick(); await s.hand('pull'); put(now); await s.hand('plug'); await s.back(); } // the page finds this card on the stick, and takes it for the original
+      for (let mask = 1; mask < 16; mask++) {
+        put(await s.stick()); await until(async () => (await s.stick()).equals(was), 'the old card is back'); for (const [i, at] of [655, 719, 783, 852].entries()) if (mask >> i & 1) await s.post(`poke ${at} ${(was[at] ^ 0x55).toString(16)}`);
+        await sleep(20); await s.idle(); await s.act(4);
+        for (const press of ['first', 'second']) { const damaged = broken(await s.stick()); await s.page.eval(`document.querySelector('#tools .go').disabled = false`); await s.click('Heal'); await s.truth(was, damaged, `${kind}, damage ${mask}, ${press} press`); met.add((await s.words()).split(' | ')[0].replace(/:.*/, '')); }
+      }
+    }
+    assert.deepStrictEqual([...met].sort(), ['A profile is missing now', 'Every key fits, but the profiles are not the same', 'Nothing to repair', 'Repaired', 'The board can’t repair this', 'The card is healthy again']);
+    return s;
+  },
+  async 'Heal, when the page never saw the healthy card'(b) {
+    const s = await Show.start(b); await s.post('plug 1'); await s.hand('alone poke 900 11'); await s.click('Connect'); await s.act(4); await s.click('Check'); await s.click('Heal');
+    assert.match(await s.words(), /^Every key fits again \| This page did not see the card before the damage/); assert.strictEqual(await s.red(), 0);
+    await s.end();
+    const t = await Show.start(b); await t.post('plug 1'); await t.hand('alone poke 900 11'); await t.click('Connect'); await t.act(4); await t.click('Check'); await t.click('Rebuild');
+    assert.match(await t.words(), /^Every key fits again \| This page did not see the card before the damage/); assert.strictEqual(await t.red(), 0);
+    return t;
   },
   async 'a name with a line in it'(b) {
     const s = await Show.start(b); await s.click('Connect'); await s.act(6); await s.page.eval(`document.getElementById('nm').value = 'A|B|6000'`); await s.click('Make it');

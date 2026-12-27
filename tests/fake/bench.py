@@ -35,7 +35,11 @@ def pressed(run, command):
 
 def disguised(board):
     begin(board)
-    run = board.run
+    plain, one = board.run, threading.Lock()
+
+    def run(line):  # hands() and the reader of the port use the board at the same time
+        with one:
+            return plain(line)
 
     def answer(line):
         if state["gone at"] and line.startswith(state["gone at"]):  # the F-RAM stops answering just now

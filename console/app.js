@@ -10,7 +10,7 @@ const tween = (ms, f) => new Promise(done => { if (still || document.hidden) { f
 const say = (a, b) => { $('say').textContent = a; if (b != null) $('sub').textContent = b; };
 
 const BLOCKS = [{ n: 'XMP header', at: 640, len: 64, hz: 523 }, { n: 'Profile 1', at: 704, len: 64, hz: 659 }, { n: 'Profile 2', at: 768, len: 64, hz: 784 }, { n: 'EXPO', at: 832, len: 128, hz: 1047 }];
-const names = mask => { const a = BLOCKS.filter((_, i) => mask >> i & 1).map(b => b.n); return a.length < 2 ? a[0] || '' : a.slice(0, -1).join(', ') + ' and ' + a.at(-1); };
+const and = a => a.length < 2 ? a[0] || '' : a.slice(0, -1).join(', ') + ' and ' + a.at(-1), names = mask => and(BLOCKS.filter((_, i) => mask >> i & 1).map(b => b.n));
 const SPEEDS = { 5600: [40, 40, 40, 84, 1200], 6000: [38, 38, 38, 78, 1250], 8000: [38, 48, 48, 84, 1450] };
 const FIELDS = [['Voltage', 1, 0, 1], ['Voltage 2', 2, 1, 1], ['Pump voltage', 0, 2, 1], ['Clock', 5, 4, 2], ...[...Array(9)].map((_, i) => ['Timing', 13 + 2 * i, 6 + 2 * i, 2])];
 
@@ -348,6 +348,20 @@ async function flights(next, healed) {
     f.remove(); for (let j = 0; j < len; j++) { card[to + j] = next[to + j]; paint(to + j, 'new'); } tone(300 + i * 14, .05, 'square');
   }));
 }
+/* The speeds of the profiles in a card: Intel's list, and AMD's. A profile without a clock isn't there. */
+const speeds = c => [[709, 773], [846, 886]].map(l => l.map(q => c[q] | c[q + 1] << 8).filter(Boolean).map(ps => Math.round(2e4 / ps) * 100));
+const speedText = c => speeds(c).map((l, i) => `${i ? 'AMD' : 'Intel'} ${l.length ? and(l.map(big)) + ' MT/s' : 'nothing'}`).join(', ');
+/* Every key fits. Is it the old card, too? Only the bytes can tell: ref is the card before the damage, if this page has seen it. */
+const refKnown = () => BLOCKS.every(b => fits(ref, b));
+function healthy(next) {
+  const differ = (from, to) => { let n = 0; for (let q = from; q < to; q++) n += next[q] !== ref[q]; return n; }, was = speeds(ref), now = speeds(next), fine = differ(704, 960);
+  if (!refKnown()) return ['Every key fits again', 'This page did not see the card before the damage, so it can\u2019t compare them.'];
+  if (was.some((l, i) => l.some((v, k) => now[i][k] !== v)) || '' + was !== '' + now) return [was.flat().length > now.flat().length ? 'A profile is missing now' : 'Every key fits, but the profiles are not the same',
+    `Before the damage: ${speedText(ref)}. Now: ${speedText(next)}. The numbers on the box can bring the old profiles back.`];
+  return ['The card is healthy again', fine ? `${fine} byte${fine > 1 ? 's' : ''} differ${fine > 1 ? '' : 's'} from the original, but every key fits: this maker chose some finer values by itself.` : differ(640, 704) ? 'The profiles have all their old bytes.' : 'Every byte is the same as before the damage.'];
+}
+/* True for every mix of blocks: a twin can be damaged too, or it was never there. And the header and EXPO need all the profiles. */
+const stillBroken = left => `${names(left)} ${left & left - 1 ? 'are' : 'is'} still broken. No complete copy of the numbers is left, so the board doesn\u2019t guess. The numbers on the box can bring them back.`;
 async function showHeal(a) {
   if (act !== 'heal') go('heal');
   const next = await fetchCard();
@@ -360,9 +374,10 @@ async function showHeal(a) {
     const list = BLOCKS.filter((_, i) => a.healed >> i & 1), all = list.reduce((s, b) => s + b.len, 0), same = list.reduce((s, b) => { for (let q = b.at; q < b.at + b.len; q++) s += next[q] === ref[q]; return s; }, 0);
     await wait(350); const c = await send('check'); await showCheck(c);
     tell(`${same} of ${all} bytes are back`);
-    say(a.left ? `Repaired: ${names(a.healed)}` : 'The card is healthy again', (a.left ? `${names(a.left)} has no healthy twin left. Use the numbers on the box.` : same === all ? 'Every byte is the same as before the damage.' : `${all - same} bytes differ from the original, but every key fits: this maker chose some finer values by itself.`) + (a.names ? ' The profile names were lost with the header, so they are new.' : ''));
-    if (same === all && !a.left) ref = card.slice();
-  } else { card = next; say('No healthy twin left', `${names(a.left)}: both copies are broken, so the board doesn\u2019t guess. The numbers on the box can bring them back.`); }
+    const [title, text] = a.left ? [`Repaired: ${names(a.healed)}`, stillBroken(a.left)] : healthy(next);
+    say(title, text + (a.names ? ' The profile names were lost with the header, so they are new.' : ''));
+    if (!a.left && !refKnown()) { ref = next.slice(); rowsPaint(); }
+  } else { card = next; say('The board can\u2019t repair this', stillBroken(a.left)); }
 }
 async function showLabel(a) {
   if (act !== 'heal') go('heal');
@@ -371,7 +386,7 @@ async function showLabel(a) {
   verdict = 0; kd = -600; drawLock(); let ok = 0;
   await tween(1700, p => { const m = Math.round(p * 320); for (; ok < m; ok++) { const q = 640 + ok; card[q] = next[q]; paint(q, 'new'); } let same = 0; for (let q = 640; q < 640 + ok; q++) same += next[q] === ref[q]; tell(`${same} of 320 bytes match`); });
   await wait(300); await showCheck(await send('check')); let same = 0; for (let q = 640; q < 960; q++) same += card[q] === ref[q];
-  tell(`${same} of 320 bytes match`); say(same === 320 ? 'All 320 bytes, from a label' : 'The card is healthy again', same === 320 ? 'The board rebuilt Intel\u2019s and AMD\u2019s blocks exactly as the maker wrote them.' : 'Every key fits.'); ref = card.slice();
+  tell(`${same} of 320 bytes match`); say(...same === 320 ? ['All 320 bytes, from a label', 'The board rebuilt Intel\u2019s and AMD\u2019s blocks exactly as the maker wrote them.'] : healthy(card)); if (same < 320) { ref = card.slice(); rowsPaint(); }
 }
 
 /* ------------------------------------------------ act 5: one open file, two formats */
