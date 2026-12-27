@@ -64,9 +64,10 @@ jobs:
         run: |
           for file in $(git ls-files tests); do
             case $file in
-              tests/*_test.c) echo "$file: the job laptop runs all of these"; continue ;;
               tests/fake/* | tests/compare.js | tests/pins_model.h | tests/side_by_side.py | tests/stop_main.c)
                 echo "$file: a part of other tests"; continue ;;
+              tests/*/*) echo "No job looks into this folder: $file"; exit 1 ;;
+              tests/*_test.c) echo "$file: the job laptop runs all of these"; continue ;;
             esac
             if grep -Eq "^[^#]*(python3?|node) $file( |,|]|$)" .github/workflows/ci.yml; then
               echo "$file: this workflow names it"; continue
