@@ -37,7 +37,7 @@ rows = "".join(f"/* {n} */ {{{','.join(map(str, b))}}},\n" for n, b in public + 
 put("firmware/cards.h", "/* Made by make_cards.py. Never commit it: it can hold private cards. */\n"
     f"#define CARDS {len(public + private)}\nstatic const uint8_t cards[CARDS][1024] = {{\n{rows}}};\n")
 box = json.dumps((HERE / "cards" / "teamgroup-6000.ofp.toml").read_text("utf-8"))
-put("console/cards.js", "/* Made by make_cards.py: the public card, and the numbers on its box as an Open Fast Profile file. */\n"
+put("console/cards.js", "/* Made by make_cards.py: the public card, and the numbers on its box as an Open Fast Profile file.\n   The card's bytes: MIT, copyright Ubihazard, see LICENSES/MIT-ubihazard.txt. */\n"
     f"var KW_CARDS=[\n{page(public)}];\nvar KW_BOX={box};\n")
 extra = HERE / "console" / "cards-private.js"
 if private:
