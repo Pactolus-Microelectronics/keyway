@@ -8,7 +8,7 @@ q=subprocess.Popen(['qemu-system-arm','-M','netduinoplus2','-kernel',str(ROOT/'f
 for _ in range(60):
     try: s=socket.create_connection(('127.0.0.1',port)); break
     except OSError: time.sleep(.25)
-else: print(q.poll(), open(TMP/'q.err').read()); sys.exit()
+else: q.kill(); sys.exit(f"QEMU doesn't answer: {open(TMP/'q.err').read()}")
 f=s.makefile('rb')
 assert b'boot' in f.readline()
 BOX=open(ROOT/'cards'/'teamgroup-6000.ofp.toml').read(); src=lambda t:['src']+['src '+l for l in t.splitlines() if l]
@@ -28,5 +28,6 @@ for c in cmds:
         l=f.readline().decode().strip(); out.append(l)
         if l.startswith('~irq'): break
 print(len(cmds),'commands',round(time.time()-t,1),'s',out[0])
-(TMP/'cmds.json').write_text(json.dumps(cmds)); (TMP/'arm.txt').write_text('\n'.join(out)); q.kill()
+(TMP/'cmds.json').write_text(json.dumps(cmds)); q.kill()
+(TMP/'arm.txt').write_bytes('\n'.join(out).encode())  # bytes, so that Windows keeps the line ends
 sys.exit(subprocess.run(['node',str(ROOT/'tests'/'compare.js'),str(ROOT/'console'),str(TMP)]).returncode)

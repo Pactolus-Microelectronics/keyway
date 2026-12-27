@@ -3,10 +3,12 @@
 # Needs the wasm32-unknown-unknown target, and wasm-opt, wasm2js and terser.
 set -e
 cd "$(dirname "$0")"
+# On Windows, python3 can be a link to the Microsoft Store, so we try it before we use it.
+PY=python3; $PY -c "" 2>/dev/null || PY=python
 (cd ffi && RUSTFLAGS="-Ctarget-cpu=mvp -Cstrip=symbols" cargo rustc --release --target wasm32-unknown-unknown --crate-type cdylib $KW_STD)
 wasm-opt -Oz ffi/target/wasm32-unknown-unknown/release/kw.wasm -o /tmp/kw.wasm
 wasm2js -Oz /tmp/kw.wasm -o /tmp/kw.js
-python3 - <<'P'
+$PY - <<'P'
 s=open('/tmp/kw.js').read(); i=s.index('export var memory')
 open('/tmp/kw2.js','w').write('var KW_CORE=(function(){'+s[:i]+'return retasmFunc;})();')
 P

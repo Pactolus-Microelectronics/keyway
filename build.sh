@@ -3,7 +3,9 @@
 # Needs: rustup target add thumbv7em-none-eabihf, and arm-none-eabi-gcc.
 set -e
 cd "$(dirname "$0")"
-python3 make_cards.py
+# On Windows, python3 can be a link to the Microsoft Store, so we try it before we use it.
+PY=python3; $PY -c "" 2>/dev/null || PY=python
+$PY make_cards.py
 (cd ffi && cargo rustc --release --target thumbv7em-none-eabihf --crate-type staticlib $KW_STD)
 F="-mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16"
 arm-none-eabi-gcc $F -Os -Wall -Wextra -Werror -ffunction-sections -fno-builtin -nostdlib -nostartfiles -T firmware/link.ld -Wl,--gc-sections,-z,noexecstack \
