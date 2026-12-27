@@ -73,4 +73,7 @@ int ui_test_step(void);
 
 /* The voltage for step 5: 0 not measured, 1 good, 2 wrong. */
 void ui_test_supply(int found);
+/* 1: ui_hw.c is linked, so the lights, the piezo's pin and the button are the real ones. For board_real(). A
+   weak function in board_hw.c says 0 without it. Nobody can know here if a piezo is connected. */
+int ui_real(void);
 #endif

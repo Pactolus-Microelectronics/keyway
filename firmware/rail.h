@@ -25,6 +25,10 @@
      to 1,860 mV is surely inside. Closer to the ends only a multimeter knows.
    - It can't protect by itself. The F-RAM has the voltage before we measure it, we
      can't switch it off, and we don't see short peaks. The multimeter comes first.
+   - A supply that stays closer than about 10 mV to an end is sometimes in and sometimes out,
+     because of noise. Such a supply needs a repair, not a better measurement.
+   - A slow swing of less than RAIL_SPREAD in one millisecond isn't noticed. Whoever asks once
+     knows only this millisecond.
    - Not in these 26 mV, because the datasheet has no number for it: VREFINT may
      change a little with the supply.
 
@@ -32,10 +36,12 @@
    anything, also 1,800 mV. That's why ui_hw.c pulls the pin to 0 V before each single
    reading, and lets go of it only for the reading itself. A supply doesn't care:
    the resistor of 30 to 50 kOhm takes less than 0.1 mA. An open pin stays low. How low?
-   Up to 1 uA leaks into it (DS8626 Rev 12, table 48) for 3 us at most, that is 3 pC. And
+   Up to 1 uA leaks into it (DS8626 Rev 12, table 48) for 3.6 us at most, that is 3.6 pC. And
    the capacitor inside the ADC (4 pF, table 67) still holds the reading before.
-   With the 5 pF of the pin (table 48) this ends at (3 pC + 4 pF * V) / 9 pF = V, so
-   0.6 V. A wire that hangs on the pin adds capacitance and makes it less. */
+   With the 5 pF of the pin (table 48) this ends at (3.6 pC + 4 pF * V) / 9 pF = V, so
+   0.72 V. A wire that hangs on the pin adds capacitance and makes it less. RAIL_OPEN is 0.85 V
+   or more, so only 0.13 V lie between them. Try it on the real board before you trust it.
+   One case stays: a bad contact of 100 kOhm or more to a higher voltage can look like 1,800 mV. */
 #ifndef RAIL_H
 #define RAIL_H
 #include <stdint.h>
@@ -43,7 +49,7 @@
 enum {
     RAIL_MIN = 1710, RAIL_MAX = 1890,   /* mV. The F-RAM works between these */
     RAIL_SAMPLES = 16,                  /* readings that are added up, against noise */
-    RAIL_OPEN = 1200,                   /* steps of the ADC, 0.88 V at 3 V. An open pin stays below */
+    RAIL_OPEN = 1200,                   /* steps of the ADC, 0.88 V at 3 V and 0.85 V at 2.9 V */
     RAIL_SPREAD = 150                   /* steps, 0.11 V at 3 V. A good supply is steadier */
 };
 

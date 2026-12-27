@@ -6,6 +6,7 @@
        PC6            the piezo           TIM3, channel 1
        PA0            the blue button     read once per millisecond, high when pressed
        PC1            the F-RAM's supply  ADC1, channel 11
+       PB6, PB9       the small screen    I2C1, in i2c1.c
 
    Sources, all public, from ST:
      addresses  stm32f407xx.h in cmsis-device-f4 v2.6.12
@@ -18,6 +19,7 @@
    timers and the ADC get 16 MHz too (RM0090, 7.2, page 218). Chapter 7 is the one for the
    STM32F407; chapter 6 looks the same, but belongs to the STM32F42x. */
 #include "board.h"
+#include "i2c1.h"
 #include "oled.h"
 #include "rail.h"
 #include "ui.h"
@@ -59,6 +61,7 @@ static void timers(void) {
     REG_SET(TIM4(CCMR2), PWM1 << 8 | PWM1);   /* channels 4 and 3 */
     REG_SET(TIM4(CCER), 0x1111);              /* all four outputs on (18.4.9) */
     REG_SET(TIM3(PSC), 16 - 1);
+    REG_SET(TIM3(ARR), UI_BRIGHT - 1);        /* silence, but short: after a reset it is 65,535, and the first note would wait 65 ms */
     REG_SET(TIM3(CCMR1), PWM1);
     REG_SET(TIM3(CCER), 1);
     REG_SET(TIM4(EGR), 1);                    /* take over all of it before the start (18.3.9) */
@@ -73,16 +76,16 @@ enum { PIN = 11, VREFINT = 17 };              /* channels of ADC1 (DS8626, table
 static void adc_start(void) {
     /* Longer sampling for VREFINT, 112 cycles of 8 MHz are 14 us, because it needs 10 us (DS8626,
        table 72). Short sampling for the pin, 15 cycles are 1.9 us, so that an open one has no time to drift
-       (rail.h). That is long enough for a source of up to 40 kOhm (DS8626, equation 1), and ours is a wire. */
+       (rail.h). That is long enough for a wire, also with a resistor of 1 kOhm in it. */
     REG_SET(ADC1(SMPR1), 5u << 21 | 1u << 3); /* SMP17 and SMP11 (RM0090, 13.13.4) */
     REG_SET(ADC1(CCR), 1u << 23);             /* VREFINT on; the ADC gets 16 MHz / 2 (RM0090, 13.13.16) */
-    REG_SET(ADC1(CR2), 1);                    /* ADON. Ready after 3 us, VREFINT after 10 us (DS8626, tables 67 and
-                                                 72). We need no pause: measure() begins with one of 25 us */
+    REG_SET(ADC1(CR2), 1);                    /* ADON */
+    PAUSE(12);                                /* the ADC is ready after 3 us, VREFINT after 10 us (DS8626, tables 67 and 72) */
 }
 
 /* One reading, or -1 when no answer comes. A conversion of VREFINT takes 124 cycles of 8 MHz, that is
-   15.5 us. One look at SR takes 8 to 14 cycles, so 50 looks are 25 to 44 us: long enough for a real ADC, and
-   shorter than one byte of the UART, 87 us, for one that never answers. */
+   15.5 us. One look at SR takes 8 to 14 cycles, so 50 looks are 25 to 44 us: long enough for a real ADC. For
+   one that never answers, this and one SysTick interrupt (31 us) are still shorter than a byte of the UART, 87 us. */
 static int convert(uint32_t channel) {
     REG_SET(ADC1(SQR3), channel);             /* a sequence of one; SQR1 is 0 */
     REG_SET(ADC1(SR), 0);
@@ -93,25 +96,33 @@ static int convert(uint32_t channel) {
 
 /* In analog mode the pull-down is off (RM0090, 8.3.12). So: input mode, wait until the pull-down has emptied
    the pin, then analog mode and read at once. No interrupt may come between these two, an open pin would
-   drift. That takes about 5 us, and the UART has 87 us for each byte. */
+   drift. That takes about 6 us.
+   Then back to input mode: in analog mode the pin doesn't survive 5 V (8.3.12), and wires get mixed up. */
 static int convert_pin(void) {
-    change(GPIOC(MODER), 3u << 2, 0);
-    PAUSE(25);                                /* 50 kOhm and 100 pF are 5 us, and this is 5 times as long */
+    PAUSE(25);                                /* 50 kOhm and 100 pF are 5 us. More than that is reserve, and it spreads
+                                                 the 16 readings over half a millisecond, so that a swing shows */
     uint32_t was = IRQ_OFF();
     change(GPIOC(MODER), 3u << 2, 3u << 2);
     int r = convert(PIN);
+    change(GPIOC(MODER), 3u << 2, 0);
     IRQ_BACK(was);
     return r;
 }
 
 /* One whole measurement. Returns 0 if the ADC doesn't answer. *mv is 0 if the readings are no
-   steady voltage. */
+   steady voltage.
+   Half of VREFINT comes before the pin and half after it. So when VDDA moves in this millisecond, both see
+   the same mean of it. */
 static int measure(uint32_t *mv) {
+    enum { HALF = RAIL_SAMPLES / 2 };
     uint16_t pin[RAIL_SAMPLES], ref[RAIL_SAMPLES];
     *mv = 0;
-    if (convert_pin() < 0) return 0;          /* thrown away: the ADC still holds the charge of the last VREFINT */
-    for (int i = 0; i < RAIL_SAMPLES; i++) { int r = convert_pin(); if (r < 0) return 0; pin[i] = (uint16_t)r; }
-    for (int i = 0; i < RAIL_SAMPLES; i++) { int r = convert(VREFINT); if (r < 0) return 0; ref[i] = (uint16_t)r; }
+    for (int i = -HALF - 1; i < RAIL_SAMPLES + HALF; i++) {
+        int is_pin = i >= -1 && i < RAIL_SAMPLES, r = is_pin ? convert_pin() : convert(VREFINT);
+        if (r < 0) return 0;
+        if (!is_pin) ref[i < 0 ? i + HALF + 1 : i - HALF] = (uint16_t)r;
+        else if (i >= 0) pin[i] = (uint16_t)r;      /* -1 is thrown away: the ADC still holds the charge of VREFINT */
+    }
     uint32_t p = rail_sum(pin), v = rail_sum(ref);
     /* ST's calibration value is the upper half of this word: 0x1FFF7A2A (DS8626, table 73). We read
        it last, because an emulator may not have this address. */
@@ -119,37 +130,45 @@ static int measure(uint32_t *mv) {
     return 1;
 }
 
-/* For main.c's side, at any time after ui_board_start(), but never from an interrupt: the ADC has no lock.
-   Before the start the answer is 0, because a part without its clock reads as 0.
+/* For main.c's side, at any time, but never from an interrupt: the ADC has no lock. Before ui_board_start()
+   the answer is 0.
 
    fram.c asks around every access, and one 0 or one wrong voltage puts the F-RAM out of use until
    the next start. A single spike on the wire makes a measurement useless (rail_sum), so we try
    up to three times. A clean but wrong voltage gets no second chance: it is the truth.
 
-   How long? At 16 MHz one reading of the pin takes 560 to 890 cycles, most of them for the pull-down, and one
-   of VREFINT 290 to 310. With 17 and 16 of them, and the arithmetic, that is 0.9 to 1.3 ms. Without a steady
-   voltage it's three times as much, about 4 ms.
-   Without an answer from the ADC about 0.1 ms. */
+   How long? By counting the machine code at 16 MHz: one reading of the pin takes 570 to 920 cycles, most of them
+   for the pull-down, and one of VREFINT 290 to 320. With 17 and 16 of them, the arithmetic and the SysTick
+   interrupt, that is 0.9 to 1.4 ms. Without a steady voltage it's three times as much, about 4 ms. If the ADC
+   never answers, less than 0.1 ms. */
 static uint32_t last_mv;
+static int ready;
 uint32_t rail_mv(void) {
+    if (!ready) return 0;
+    change(GPIOC(PUPDR), 3u << 2, 2u << 2);   /* the pull-down, only while we measure */
     for (int tries = 3; tries && measure(&last_mv) && !last_mv; tries--) { }
+    change(GPIOC(PUPDR), 3u << 2, 0);
     return last_mv;
 }
 uint32_t rail_last(void) { return last_mv; }
 
 /* ---- the small screen ---- */
-/* Until the I2C1 driver is there, no screen answers. */
-__attribute__((weak)) int oled_send(uint8_t address, const uint8_t *bytes, uint32_t n) { (void)address; (void)bytes; (void)n; return -1; }
+/* Only oled_step() calls this, and only board_idle() calls that: from main.c's loop, never from an interrupt,
+   and after board_init() has started the SysTick, which i2c1_send() needs. */
+int oled_send(uint8_t address, const uint8_t *bytes, uint32_t n) { return i2c1_send(address, bytes, n); }
 
 static char kept[2][22];                      /* what main.c wants to show, for the time after the self-test */
 static void keep(char *to, const char *text) { int i = 0; for (; i < 21 && text[i]; i++) to[i] = text[i]; to[i] = 0; }
-void screen(const char *top, const char *big) { keep(kept[0], top); keep(kept[1], big); oled_draw(top, big); }
+void screen(const char *top, const char *big) {
+    keep(kept[0], top); keep(kept[1], big);
+    if (!ui_test_step()) oled_draw(kept[0], kept[1]);
+}
 
 /* What the self-test shows. Main.c's side only: the ADC and the screen have no lock. */
+static int shown;
 static void show_test(void) {
     static const char *const text[8][2] = { { 0, 0 }, { "LIGHT", "GREEN" }, { "LIGHT", "ORANGE" }, { "LIGHT", "RED" }, { "LIGHT", "BLUE" },
-                                            { "NO VOLTAGE", "-" }, { "PRESS BLUE", "UP" }, { "PRESS BLUE", "DOWN" } };
-    static int shown;
+                                            { "NOT MEASURED", "-" }, { "PRESS BLUE", "UP" }, { "PRESS BLUE", "DOWN" } };
     int step = ui_test_step();
     if (step == shown) return;
     shown = step;
@@ -158,12 +177,13 @@ static void show_test(void) {
     if (step == 5) ui_test_supply(rail_ok(mv) ? 1 : mv ? 2 : 0);
     if (mv) {
         char digits[5] = { (char)('0' + mv / 1000 % 10), (char)('0' + mv / 100 % 10), (char)('0' + mv / 10 % 10), (char)('0' + mv % 10), 0 };
-        oled_draw("SUPPLY mV", digits);
+        oled_draw("PIN PC1 mV", digits);
     } else oled_draw(text[step][0], text[step][1]);
 }
 
 /* ---- together ---- */
-#define PRESSED ((int)(REG_GET(GPIOA(IDR)) & 1))   /* the board pulls PA0 down (UM1472), the button up */
+#define PRESSED ((int)(REG_GET(GPIOA(IDR)) & 1))   /* the button pulls PA0 up. The board pulls it down: ST's
+                                                       example code for this board uses no resistor in the chip */
 
 /* From board_init(), before the first interrupt. Ports A and D have their clock already. */
 void ui_board_start(void) {
@@ -178,9 +198,8 @@ void ui_board_start(void) {
     change(GPIOC(AFRL), 15u << 24, 2u << 24);        /* PC6: alternate function 2 is TIM3 */
     change(GPIOC(MODER), 3u << 12, 2u << 12);
 
-    change(GPIOC(PUPDR), 3u << 2, 2u << 2);          /* PC1: pull-down, when it isn't analog */
-    change(GPIOC(MODER), 3u << 2, 3u << 2);
-    adc_start();
+    adc_start();                                     /* PC1 stays the input that it is after a reset */
+    ready = 1;
     ui_start(0, PRESSED);
 }
 
@@ -193,9 +212,10 @@ void ui_board_ms(uint32_t now) {
     REG_SET(TIM3(CCR1), out.period / 2);      /* as long high as low; 0 is silence */
 }
 
+int ui_real(void) { return 1; }
 void lights(uint32_t mask) { ui_lights(mask); }
 void tone(uint32_t hz) { ui_tone(hz); }
 int button(void) { return ui_button(); }
 int button_held(void) { return ui_held(); }
-void board_test(void) { ui_test(); }
+void board_test(void) { shown = 0; ui_test(); }
 void board_idle(void) { show_test(); oled_step(); }
