@@ -100,7 +100,8 @@ to write them again.
 
 Code: Apache-2.0. `cards/teamgroup-6000.spd` comes from
 [ddr5-spd-recovery](https://github.com/ubihazard/ddr5-spd-recovery) (MIT, copyright Ubihazard), with
-the serial number cleared. The maker's own notes, bytes 992 to 1022, are still in it.
+the serial number and bytes 576 to 581 cleared. The maker's own notes, bytes 992 to 1022, are still
+in it.
 
 You can add cards of your own: put them in a folder outside the repository, name it in `KEYWAY_CARDS`,
 and run `python make_cards.py`. They never enter git.
