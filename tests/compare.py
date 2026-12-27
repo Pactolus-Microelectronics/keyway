@@ -3,7 +3,7 @@ Needs QEMU and Node.js. Run: python tests/compare.py"""
 import json, pathlib, random, socket, subprocess, sys, tempfile, time
 ROOT=pathlib.Path(__file__).resolve().parent.parent; TMP=pathlib.Path(tempfile.mkdtemp())
 with socket.socket() as s: s.bind(('127.0.0.1',0)); port=s.getsockname()[1]
-q=subprocess.Popen(['qemu-system-arm','-M','netduinoplus2','-kernel',str(ROOT/'firmware'/'keyway-emu.elf'),'-nographic','-monitor','none','-serial','null','-serial',f'tcp:127.0.0.1:{port},server=on,wait=on'],stderr=open(TMP/'q.err','w'))
+q=subprocess.Popen(['qemu-system-arm','-M','netduinoplus2','-kernel',str(ROOT/'firmware'/'keyway-emu.elf'),'-nographic','-monitor','none','-serial','null','-serial',f'tcp:127.0.0.1:{port},server=on,wait=on,nodelay=on'],stderr=open(TMP/'q.err','w'))
 
 for _ in range(60):
     try: s=socket.create_connection(('127.0.0.1',port)); break
