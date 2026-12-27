@@ -94,6 +94,7 @@ static void h6_start(void) {
     STK_LOAD = 16000 - 1;
     STK_VAL = 0;
     STK_CTRL = 7;
+    put("~H6 wire test, NOT the show. Is the F-RAM in its place? Then switch everything off now, and take it out.\n");
     go(NOTHING);
 }
 

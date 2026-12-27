@@ -89,6 +89,11 @@ static void check_step(int n) {
 int main(void) {
     r.b_moder = 0x280; r.b_ospeedr = 0xC0; r.a_idr = 1;      /* the values after a reset; and somebody holds the button */
     h6_start();
+    {   /* the very first line */
+        static const char title[] = "~H6 wire test, NOT the show. Is the F-RAM in its place? Then switch everything off now, and take it out.\n";
+        CHECK(!strncmp(said, title, sizeof title - 1));
+        memmove(said, said + sizeof title - 1, strlen(said + sizeof title - 1) + 1);
+    }
     run(200, 1);
     check_step(0);
     run(200, 0);
