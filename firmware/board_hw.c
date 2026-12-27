@@ -28,6 +28,7 @@ static void PAUSE(uint32_t us) { us *= 6; __asm volatile ("1: subs %0, #1\n bne 
 #define RCC_APB1ENR REG(0x40023840)
 #define GPIOA_PUPDR REG(0x4002000C)
 #define GPIOB_MODER REG(0x40020400)
+#define GPIOB_OSPEEDR REG(0x40020408)
 #define GPIOB_BSRR  REG(0x40020418)
 #define GPIOB_AFRH  REG(0x40020424)
 #define GPIOD_MODER REG(0x40020C00)
@@ -122,6 +123,12 @@ void fram_pins(int on) {
     RCC_AHB1ENR |= 1u << 1;                   /* clock for port B */
     RCC_APB1ENR |= 1u << 14;                  /* clock for SPI2 (RM0090, page 186) */
     (void)RCC_APB1ENR;                        /* wait until both have arrived (ES0182, 2.2.13) */
+
+    /* Speed 01 for PB11, 12, 13 and 15. A TXS0108E wants edges of at most 10 ns/V, also on OE
+       (SCES642L, page 6). After a reset an edge may take 100 ns for its 2.4 V, which is 42 ns/V.
+       With 01 it is 10 ns, so 4 ns/V (DS8626 rev 12, table 50, page 119: 50 pF, from 10 to 90 % of 3 V). */
+    GPIOB_OSPEEDR = (GPIOB_OSPEEDR & ~(3u << 22 | 3u << 24 | 3u << 26 | 3u << 30))
+                  | 1u << 22 | 1u << 24 | 1u << 26 | 1u << 30;
 
     GPIOB_BSRR = 1u << (OE + 16);             /* off, also when we are about to go on */
     GPIOB_MODER = (GPIOB_MODER & ~(3u << 2 * OE)) | 1u << 2 * OE;

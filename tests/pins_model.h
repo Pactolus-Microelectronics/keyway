@@ -5,6 +5,7 @@
      - select (PB12) is high whenever the shifter goes on or off
      - the shifter gets 1 us for each change: a TXB0108 needs that to go on, and a TXS0108E
        410 ns to go off (TI SCES643L, page 10; SCES642L, page 10)
+     - the outputs have the speed that the shifter needs, before they become outputs
      - nobody drives PB14, and nobody changes a pin that belongs to somebody else
 
    The test says what is behind the shifter: the four functions wire_...() below. */
@@ -34,6 +35,7 @@ static void port_reset(void) {
     port.oe = port.low = 0; port.waited = 1;
 }
 static uint32_t mode(int pin) { return port.moder >> 2 * pin & 3; }      /* 0 input, 1 output, 2 SPI */
+static int fast(int pin) { return port.ospeedr >> 2 * pin & 3; }         /* 0 is too slow: 100 ns for 2.4 V */
 #define FRESH 0xABCD0000u                /* what a read of DR shows above the byte. A write changes it */
 
 /* Takes the last write over, then looks at the pins. */
@@ -58,6 +60,8 @@ static void settle(void) {
     RULE(mode(14) == 0 || mode(14) == 2);                                /* never an output */
     RULE((port.moder & 0x3FFFFF) == 0x280 && !(port.odr & 0x07FF) && !(port.afrh & 0xFFFF));   /* the neighbours */
     RULE((port.ospeedr & 0x3FFFFF) == 0xC0 && port.pupdr == 0x100);
+    RULE((mode(11) != 1 || fast(11) == 1) && (mode(12) != 1 || fast(12) == 1));
+    RULE((mode(13) != 2 || fast(13) == 1) && (mode(15) != 2 || fast(15) == 1));
     if (port.moder >> 24 && !port.taken) RULE(wire_allowed());
     port.taken = port.moder >> 24 != 0;
     if (oe) {
