@@ -7,7 +7,7 @@
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 var(--sans);display:grid;grid-template-rows:auto minmax(0,1fr) auto;overflow-x:clip}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 var(--sans);display:flex;flex-direction:column;overflow-x:clip}
 h1,h2,h3{font-family:var(--head);margin:0;line-height:1.06;letter-spacing:-.015em}
 p,ol{margin:0;padding:0;list-style:none}
 button,input,select{font:inherit;color:inherit}
@@ -15,7 +15,10 @@ button{cursor:pointer}
 :focus-visible{outline:3px solid var(--c3);outline-offset:2px}
 
 header{display:flex;flex-wrap:wrap;gap:8px 26px;align-items:center;padding:10px 24px;border-bottom:1px solid var(--line)}
-#alarm{order:-1;flex-basis:100%;background:#b3150c;color:#fff;border-radius:6px;padding:12px 18px;font-size:20px}
+/* It stays in sight when a person scrolls, and the keyboard never puts anything behind it. */
+#alarm{position:sticky;top:0;z-index:9;background:#b3150c;color:#fff;padding:12px 24px;font-size:20px}
+html:has(#alarm button,#alarm b){scroll-padding-top:200px}
+#alarm button{margin-left:10px;border-color:#fff}
 #alarm b{display:block;font:700 clamp(27px,2.9vw,40px)/1.1 var(--head)}
 #alarm:empty{display:none}
 h1{font-size:25px;font-weight:700}
@@ -28,7 +31,7 @@ nav button[aria-current]{background:var(--pcb);color:var(--silk)}
 #link i{width:11px;height:11px;border-radius:50%;background:var(--gold)}
 #link.real i{background:var(--c0)}#link.lost i{background:var(--hot)}
 
-main{display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr) 400px;min-height:0}
+main{flex:1 1 0;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr) 400px;min-height:0}
 #stage{display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:12px;padding:16px 24px 14px}
 .say h2{font-size:clamp(27px,2.9vw,40px);font-weight:700;text-wrap:balance}
 .say p{color:var(--soft);font-size:17px;margin-top:6px;max-width:74ch;text-wrap:pretty;min-height:1.45em}
@@ -143,7 +146,7 @@ footer{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 20px;align-
 
 @media(min-width:941px){body{height:100vh;height:100svh}}
 @media(max-width:940px){.facts button{min-height:44px}
-  html,body{height:auto}main{grid-template:auto auto/minmax(0,1fr)}#stage{grid-template-rows:auto auto auto;padding:14px 16px}
+  html,body{height:auto}body{display:block}main{grid-template:auto auto/minmax(0,1fr)}#stage{grid-template-rows:auto auto auto;padding:14px 16px}
   header,footer{padding-inline:16px}nav{order:3;flex-basis:100%}#link{margin-inline-start:auto}#view{min-height:330px}#view{grid-template-rows:auto}.chipwrap{grid-template:auto auto/minmax(0,1fr)}.chipwrap .box{height:300px}
   .dec{grid-template:auto auto/minmax(0,1fr)}.dec .box{height:auto;width:100%;max-width:420px}
   .pair{grid-template:auto auto/minmax(0,1fr)}#ofp{height:300px}.from ul{grid-template-columns:minmax(0,1fr)}
@@ -152,4 +155,5 @@ footer{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 20px;align-
   footer{grid-template-columns:minmax(0,1fr)}#weeks{grid-template-columns:repeat(auto-fill,minmax(96px,1fr))}#wk{max-width:none}
 }
 @media(max-width:520px){nav button{padding:0 9px;font-size:15px}nav{gap:0}nav button b{display:none}.facts button{grid-template-columns:70px 1fr auto}}
+@media(max-width:940px),(max-height:600px){#alarm{padding:8px 16px;font-size:15px;line-height:1.3}#alarm b{font-size:21px}#alarm button{min-height:38px;margin-left:0}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}

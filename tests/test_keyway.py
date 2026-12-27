@@ -29,6 +29,7 @@ from side_by_side import main  # noqa: E402
 
 assert pathlib.Path(serial.__file__).parent == FAKE / "serial", "these tests must never open a real port"
 CARD = (ROOT / "cards" / "teamgroup-6000.spd").read_bytes()
+LONG = 30  # seconds. Only a hang takes so long: a fresh computer on GitHub is slow at first
 LAPTOP = "COM3=bluetooth COM4=bluetooth COM5=cp2102 COM6=bluetooth"
 
 
@@ -863,7 +864,7 @@ class Voltage(Bench):
 
     def shows(self, state, mv, page=None):
         page = page or self.page
-        soon(lambda: page.supply and (page.supply[-1]["supply"], page.supply[-1]["mv"]) == (state, mv), 8)
+        soon(lambda: page.supply and (page.supply[-1]["supply"], page.supply[-1]["mv"]) == (state, mv), LONG)
 
     def press(self):
         """A person presses "I measured there". Did it work?"""
@@ -896,11 +897,11 @@ class Voltage(Bench):
         self.shows("in range", 1800)
         before = len(self.page.supply)
         board.plan = [(b'"mv":', b"\xff")]  # noise in the answer to our own question
-        soon(lambda: len(self.page.supply) >= before + 2)
+        soon(lambda: len(self.page.supply) >= before + 2, LONG)
         self.assertEqual([(m["supply"], m["mv"]) for m in self.page.supply[before:]], [("unknown", None), ("in range", 1800)])
         before = len(self.page.supply)
         self.world.open["COM5"].push(b"~fram lost\n")
-        soon(lambda: len(self.page.supply) >= before + 2)
+        soon(lambda: len(self.page.supply) >= before + 2, LONG)
         self.assertEqual([(m["supply"], m["mv"]) for m in self.page.supply[before:]], [("unknown", None), ("in range", 1800)])
         self.assertEqual([m for m in self.page.heard if "line" in m], [{"line": "~fram lost"}])
 
@@ -948,7 +949,7 @@ class Voltage(Bench):
 
     def test_the_bare_board(self):
         board = self.start(0)
-        soon(lambda: board.commands.count("hello") > 4)
+        soon(lambda: board.commands.count("hello") > 4, LONG)
         self.assertEqual([(m["supply"], m["mv"]) for m in self.page.supply], [("unknown", 0)])
         self.assertEqual(self.page.heard, [])  # nothing for the log, and nothing for the picture of the wires
 
@@ -968,7 +969,7 @@ class Voltage(Bench):
             board.plan.append((b"", serial.PRESS))  # just before the next answer, also before that to our question
         [t.join() for t in both]
         self.assertEqual(wrong, [])
-        soon(lambda: not board.plan)
+        soon(lambda: not board.plan, LONG)
         time.sleep(0.2)
         self.assertGreater(board.commands.count("hello"), 65)
         lines = [m.get("line", "") for m in self.page.heard]
@@ -980,7 +981,7 @@ class Voltage(Bench):
     def test_no_question_in_the_middle_of_an_act(self):
         """An act of the page has silent pauses. The page says when it is over, and a page that has vanished counts for a while."""
         board = self.start(1800)
-        soon(lambda: board.commands.count("hello") > 3)
+        soon(lambda: board.commands.count("hello") > 3, LONG)
         for end in "rest", "vanished":
             with mock.patch.object(keyway.Hub, "ACT", 1.5 if end == "vanished" else 60):
                 self.request("POST", "/api/cmd", "check", **self.me, **{"X-Page": "one"})
@@ -989,15 +990,15 @@ class Voltage(Bench):
                 self.assertEqual(len(board.commands), before)
                 if end == "rest":
                     self.request("POST", "/api/rest", "", **self.me, **{"X-Page": "one"})
-                soon(lambda: len(board.commands) > before)
+                soon(lambda: len(board.commands) > before, LONG)
         self.request("POST", "/api/rest", "", **self.me, **{"X-Page": "one"})
         self.world.open["COM5"].push(b"~press heal\n")  # the board is busy with the button
-        soon(lambda: self.hub.pressed)
+        soon(lambda: self.hub.pressed, LONG)
         before = len(board.commands)
         time.sleep(0.6)
         self.assertEqual(len(board.commands), before)
         self.world.open["COM5"].push(b'{"r":"heal"}\n')
-        soon(lambda: len(board.commands) > before)
+        soon(lambda: len(board.commands) > before, LONG)
 
     def test_a_question_that_gets_lost(self):
         """Noise eats the end of the line, or all of it. The next command must not find half a line in the board."""
@@ -1005,7 +1006,7 @@ class Voltage(Bench):
         self.shows("in range", 1800)
         hear = board.heard
         for left in b"hello", b"":
-            soon(lambda: not self.hub.mine)
+            soon(lambda: not self.hub.mine, LONG)
             eaten = []
 
             def deaf(data, left=left, eaten=eaten):
@@ -1014,7 +1015,7 @@ class Voltage(Bench):
                     data = left
                 return hear(data)
             board.heard = deaf
-            soon(lambda: eaten)
+            soon(lambda: eaten, LONG)
             self.assertEqual(self.ask("check")["ok"], 15)
         self.shows("in range", 1800)
         self.assertEqual([m for m in self.page.heard if "lost" in m], [])
@@ -1023,7 +1024,7 @@ class Voltage(Bench):
         board = self.start(1800)
         self.shows("in range", 1800)
         board.asleep = True
-        soon(lambda: [m["why"] for m in self.page.heard if "lost" in m] == [keyway.SILENT], 6)
+        soon(lambda: [m["why"] for m in self.page.heard if "lost" in m] == [keyway.SILENT], LONG)
         self.shows("unknown", None)
         board.asleep = False
         self.shows("in range", 1800)

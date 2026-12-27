@@ -10,8 +10,11 @@
   after THIS|COMMAND  the same, once, right after the answer to THIS: nothing can come between them
   restart             the board starts again, and its memory is new
   hang up             the stream to each page ends, and the page opens a new one 0.3 s later
+  every 0.3           Keyway asks for the voltage every 0.3 s, and not every 4 s
+  commands            prints all commands that the board has heard, in one line
   slow 15             from now on the board needs 15 ms more for each command, as a slow computer or a real cable
 """
+import json
 import os
 import pathlib
 import sys
@@ -77,6 +80,10 @@ def hands():
             state["gone at"] = rest
         elif word == "hang":
             hubs[0].tell(None)
+        elif word == "every":
+            keyway.Hub.EVERY, keyway.Hub.QUIET = float(rest), 0.1
+        elif word == "commands":
+            print("commands", json.dumps(world.board.commands), flush=True)
         elif word == "slow":
             state["slow"] = int(rest)
         elif word == "after":

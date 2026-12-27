@@ -92,6 +92,23 @@ class Show {
     else if (speeds(now).flat().length < speeds(was).flat().length) say(/^A profile is missing now/.test(words) && speeds(was).flat().every(v => words.includes(v.toLocaleString('en-US'))), 'a profile is gone');
     else if (!same) say(new RegExp(`^Every key fits, but there ${speeds(now).flat().length - speeds(was).flat().length > 1 ? 'are new profiles' : 'is a new profile'} \\| Before: `).test(words), 'a profile is new');
   }
+  async commands() { this.said = ''; await this.hand('commands'); await until(() => /^commands [^\n]*\n/m.test(this.said), 'the list of commands'); return JSON.parse(/^commands (.*)/m.exec(this.said)[1]); }
+  order() { return this.text('#alarm'); }
+  /* A person presses the button in the red band. */
+  confirm() { return this.page.eval(`(b => { b?.click(); return !!b; })(document.querySelector('#alarm button'))`); }
+  /* Is the whole red band on the screen, line by line, above the title, and does it leave the buttons of the act free? Returns what is wrong. */
+  async band(buttons = true) {
+    return this.page.eval(`(e => { const r = e.getBoundingClientRect(), h = document.querySelector('h1').getBoundingClientRect(), out = [], walk = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+      if (r.height < 40 || r.width < innerWidth * .9 || r.top < -1 || r.bottom > innerHeight + 1) out.push('the band is at ' + [r.top, r.bottom, r.width].map(Math.round) + ' of ' + [innerHeight, innerWidth]);
+      if (h.top < r.bottom - 1 && h.bottom > r.top && !scrollY || !(e.compareDocumentPosition(document.querySelector('h1')) & 4)) out.push('the band is not above the title');
+      if (parseFloat(getComputedStyle(e).fontSize) < 15) out.push('the letters are too small');
+      while (walk.nextNode()) { const g = document.createRange(); g.selectNodeContents(walk.currentNode);
+        for (const q of g.getClientRects()) if (q.width > 1) {
+          if (q.top < r.top - 1 || q.bottom > r.bottom + 1 || q.left < r.left - 1 || q.right > r.right + 1) out.push('cut off: ' + walk.currentNode.data.slice(0, 40));
+          else if (!e.contains(document.elementFromPoint((q.left + q.right) / 2, (q.top + q.bottom) / 2))) out.push('something covers: ' + walk.currentNode.data.slice(0, 40)); } }
+      if (${buttons}) for (const b of document.querySelectorAll('#tools button')) { const q = b.getBoundingClientRect(); if (q.top < r.bottom && q.bottom > r.top) out.push('it covers the button ' + b.textContent); }
+      return [...new Set(out)].join('; '); })(document.getElementById('alarm'))`);
+  }
   /* The big lines of the log that speak of memory, without the small line below them. */
   memory() { return this.page.eval(`[...document.querySelectorAll('#log li')].map(l => l.firstChild.textContent).filter(t => /^(Read|Wrote) /.test(t))`); }
   dark() { return this.page.eval(`[...document.querySelectorAll('#weeks .real')].map(l => +l.dataset.w)`); }
@@ -320,38 +337,92 @@ const tests = {
     return s;
   },
   async 'a voltage that is too high stands above everything, and the first order is the 1.8 V stick'(b) {
-    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 1800' }), OFF = /^Switch the 1\.8 V stick off now\. .*2,600 mV.*Pulling USB does not help/;
-    const seen = () => s.page.eval(`(e => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.height > 40 && r.width > innerWidth * .9 && r.bottom <= innerHeight && r.top <= document.querySelector('h1').getBoundingClientRect().top && parseFloat(c.fontSize) >= 20 && c.visibility === 'visible'; })(document.getElementById('alarm'))`);
-    await until(async () => OFF.test(await s.text('#alarm')), 'the order, before anybody has pressed a button', 3000); assert(await seen());
-    await s.click('Connect'); for (const n of [1, 2, 3, 4, 5, 6]) { await s.act(n); assert.match(await s.text('#alarm'), OFF); assert(await seen(), 'act ' + n); }
-    assert.doesNotMatch(await s.words(), /not dangerous/);
-    // 0 is also what a loose contact gives, so it is no proof that the stick is off. The page goes on asking, and nobody clicks here.
-    await s.hand('mv 0 1800'); await until(async () => /^The board measures no high voltage now\. Either the stick is off, or a contact is loose\. Make sure that the stick is off\. Then unplug USB/.test(await s.text('#alarm')), 'what 0 means, and what comes next', 8000);
-    await s.hand('mv 2600 1800'); await until(async () => OFF.test(await s.text('#alarm')), 'the contact is back, and so is the order', 8000);
-    await s.hand('mv 0 1800'); await until(async () => /Make sure that the stick is off/.test(await s.text('#alarm')), 'and again', 8000);
-    await s.hand('mv 1800 1800'); await until(async () => await s.text('#alarm') === '', 'a good voltage ends it', 8000); assert.strictEqual(await s.page.eval(`document.getElementById('alarm').getBoundingClientRect().height`), 0);
+    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 1800' });
+    await until(async () => /^Switch the 1\.8 V stick off now\. .*2,600 mV.*Pulling USB does not help/.test(await s.order()), 'the order, before anybody has pressed a button');
+    assert.match(await s.order(), /Switch the stick off first\. Then unplug USB, set the stick to 1\.8 V, and measure it before you use it again\.$/); // first the stick, and then USB
+    assert.doesNotMatch((await s.order()).split('Switch the stick off first')[0], /unplug/i);
+    await s.click('Connect'); for (const n of [1, 2, 3, 4, 5, 6]) { await s.act(n); assert.match(await s.order(), /^Switch the 1\.8 V stick off now/); assert.strictEqual(await s.band(), '', 'act ' + n); }
+    assert.strictEqual(await s.confirm(), false, 'nobody can end it while it is high');
     return s;
   },
-  async 'a voltage that is too low is not dangerous'(b) {
+  async 'the alarm begins above 1,890 mV'(b) {
+    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '1890 1800' }); await s.click('Connect'); assert.strictEqual(await s.order(), '');
+    await s.hand('mv 1891 1800'); await s.post('hello'); await until(async () => /^Switch .* measures 1,891 mV/.test(await s.order()), 'the order at 1,891 mV'); return s;
+  },
+  async 'no reading ends the order, and a person does, on every page'(b) {
+    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 1800' }), one = s.page, reads = mv => new RegExp(`^The 1\\.8 V stick was too high: 2,600 mV\\. Now the board reads ${mv} mV\\. A loose contact can make a high voltage look low, so only the multimeter at the F-RAM’s own contacts can tell\\. Switch the stick off first\\. Then unplug USB, set the stick to 1\\.8 V, and measure there\\.`);
+    const says = async (r, what) => { await until(async () => r.test(await s.order()), what); assert.strictEqual(await s.band(), '', what); };
+    await s.hand('every 0.3'); await says(/^Switch the 1\.8 V stick off now/, 'the order');
+    for (const mv of ['1,409', '0', '1,800']) { await s.hand(`mv ${mv.replace(',', '')} 1800`); await says(reads(mv), 'nobody clicks here, and it reads ' + mv); }
+    await s.page.eval(`document.querySelector('#alarm button').focus(); 0`); await s.hand('mv 1803 1800'); await says(reads('1,803'), 'a supply is never quite still');
+    assert(await s.page.eval(`document.activeElement === document.querySelector('#alarm button')`), 'the person can still press Enter'); await s.hand('mv 1800 1800'); await says(reads('1,800'), 'and back');
+    await s.open(); const two = s.page; await says(reads('1,800'), 'a page that comes later');
+    await s.hand('pull'); await says(/^The 1\.8 V stick was too high: 2,600 mV\. Now there is no number from the board\. A loose/, 'the cable is out'); assert.strictEqual(await s.confirm(), false, 'no number is not a good number');
+    await two.close(); await s.open(); await says(/Now there is no number/, 'a page that is loaded while the cable is out');
+    await s.hand('mv 1500 1800'); await s.hand('plug'); await says(reads('1,500'), 'the board is back');
+    assert.match(await s.text('#alarm button'), /^I measured at the F-RAM’s own contacts, and it is between 1\.71 and 1\.89 V$/); assert(await s.confirm());
+    for (const page of [s.page, one]) { s.page = page; await until(async () => await s.order() === '', 'a person has ended it, on both pages'); assert.strictEqual(await s.page.eval(`document.getElementById('alarm').getBoundingClientRect().height`), 0); }
+    await s.hand('mv 2500 1800'); await says(/^Switch .* measures 2,500 mV/, 'and it is high again');
+    return s;
+  },
+  async 'keyway.py starts again during the order'(b) {
+    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 1800' }); await until(async () => /^Switch/.test(await s.order()), 'the order');
+    await s.keyway('5,7,8,11,12', '1800 1800'); await until(async () => /^The 1\.8 V stick was too high: 2,600 mV\. Now the board reads 1,800 mV\./.test(await s.order()), 'the new keyway.py says "in range", and the order stays');
+    const one = s.page; await s.open(); await until(async () => /^The 1\.8 V stick was too high: 2,600 mV/.test(await s.order()), 'a new page hears of it'); await s.page.close(); s.page = one;
+    await s.keyway(BARE, '0 0', 'none'); await until(async () => (await s.text('#link')).includes('Practice board') && await s.confirm(), 'without the adapter no number can come, so the person can end it'); await until(async () => await s.order() === '', 'the end');
+    return s;
+  },
+  async 'the order stays in sight when a person scrolls, also at 200 percent'(b) {
+    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '1800 1800' }), wrong = []; await s.click('Connect');
+    for (const [w, h, scale] of [[1400, 900, 1], [1024, 768, 1], [512, 384, 2], [768, 432, 2], [960, 540, 2]]) for (const act of [3, 4, 5, 6]) {
+      const check = async (what, buttons) => { const bad = await s.band(buttons); if (bad) wrong.push(`${w}x${h}, act ${act}, ${what}: ${bad}`); };
+      await s.page.size(w, h, scale); await s.act(act); // the person has scrolled just so far that the first button is on the screen
+      await s.page.eval(`document.querySelector('#tools button').scrollIntoView({ block: 'nearest' }); 0`); await sleep(50);
+      await s.hand('mv 2600 1800'); await s.post('hello'); await until(async () => /^Switch/.test(await s.order()), 'the order'); await sleep(50); await check('it is high', true);
+      for (const y of [0, 200, 99999]) { await s.page.eval(`scrollTo(0, ${y})`); await sleep(30); await check('scrolled to ' + y, y === 0); }
+      await s.page.eval(`document.querySelector('#tools button').scrollIntoView({ block: 'nearest' }); 0`); await sleep(50);
+      await s.hand('mv 1800 1800'); await s.post('hello'); await until(async () => /^The 1/.test(await s.order()), 'the other words'); await sleep(50); await check('it was high', true);
+      assert(await s.confirm()); await until(async () => await s.order() === '', 'the end');
+    }
+    assert.deepStrictEqual(wrong, []); return s;
+  },
+  async 'a voltage that is too low says nothing'(b) {
     const s = await Show.start(b, { real: '5,7,8,11,12', mv: '1000 1800' }); await s.click('Connect');
-    assert.match(await s.words(), /1,000 mV, and that is too low, but not dangerous: the 1\.8 V stick is set too low, or a contact is loose/); assert.doesNotMatch(await s.words(), /off now/i);
-    assert.strictEqual(await s.page.eval(`document.getElementById('alarm').getBoundingClientRect().height`), 0);
+    assert.match(await s.words(), /Pin PC1 measures 1,000 mV, and that is too low\. A loose contact can also make a high voltage look low, so measure with the multimeter before you turn anything\./);
+    assert.doesNotMatch(await s.words(), /not dangerous|set too low|off now/i); assert.strictEqual(await s.order(), '');
     return s;
   },
-  async 'the order stays while the cable is out, and goes when the voltage is good again'(b) {
-    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 1800' }), order = () => s.text('#alarm'); await until(async () => /off now/.test(await order()), 'the order', 3000);
-    await s.hand('pull'); await sleep(4000); assert.match(await order(), /off now/); // longer than the pause between two questions
-    await s.hand('mv 1800 1800'); await s.hand('plug'); await until(async () => await order() === '', 'the page asks again when the board is back', 8000);
-    await s.hand('mv 2600 1800'); await s.act(1); await s.click('Connect'); assert.match(await order(), /off now/);
-    await s.hand('plan {"r":"hel|"'); await sleep(3500); // a broken line: keyway.py keeps the link, so nothing else makes the page ask
-    await s.hand('mv 1800 1800'); await until(async () => await order() === '', 'one lost answer does not end the questions', 8000);
+  async 'nobody notices the question for the voltage'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.heard();
+    await until(() => s.page.eval(`!document.querySelector('.hot')`), 'the light of the last command is out');
+    await s.page.eval(`window.changes = []; new MutationObserver(l => changes.push(...l.map(m => m.type + ' ' + (m.attributeName || '') + ' of ' + (m.target.id || m.target.className?.baseVal || m.target.className || m.target.nodeName)))).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true }); 0`);
+    const before = (await s.commands()).length; await s.hand('every 0.2'); await until(async () => (await s.commands()).length > before + 8, 'eight questions');
+    assert.deepStrictEqual([...new Set((await s.commands()).slice(before))], ['hello']); assert.deepStrictEqual(await s.page.eval('changes'), [], 'no log, no flash, no words');
+    // The page writes a file and shows it for a long time. No question comes between the parts of that act.
+    await s.open(false); await s.click('Connect'); await s.act(5); await s.press('Write both'); await sleep(300); await s.idle();
+    const all = await s.commands(), from = all.findIndex(c => c.startsWith('src')), to = all.indexOf('check', all.lastIndexOf('write')); assert(from > 0 && to > from + 5); assert.deepStrictEqual(all.slice(from, to).filter(c => c === 'hello'), []);
+    await until(async () => (await s.commands()).at(-1) === 'hello', 'and after the act the questions go on');
+    return s;
+  },
+  async 'the board gives the F-RAM up, and the page says how it comes back'(b) {
+    const s = await Show.start(b, { real: ALL, mv: '1800 1800' }), LOST = /The F-RAM is out of use now.* multimeter\. If it is between 1\.71 and 1\.89 V there, press the black button: the board starts again, and the F-RAM is back/;
+    await s.click('Connect'); await s.hand('real 5,7,8,11,12'); await s.hand('plan |~fram lost\\n'); await s.hand('every 0.2'); // the board says it in its answer to keyway.py's own question
+    await until(async () => LOST.test(await s.words()), 'the page says it'); await s.idle();
+    const words = await s.words(); assert.strictEqual(words.split('out of use').length, 2, words); await sleep(700); assert.strictEqual(await s.words(), words);
+    await s.act(3); await s.click('Break 5'); assert.doesNotMatch(await s.words(), /out of use/); // once
+    return s;
+  },
+  async 'the F-RAM goes in the middle of an act, and the words of the act stay'(b) {
+    const s = await Show.start(b, { real: ALL, mv: '1800 1800' }); await s.click('Connect'); await s.act(3); await s.post('poke 900 11'); await s.heard(); await s.act(4);
+    await s.hand('real 5,7,8,11,12'); await s.hand('plan |~fram lost\\n'); await s.press('Heal');
+    await until(async () => /^The card is healthy again \| Every byte is the same as before the damage\. The F-RAM is out of use now\. /.test(await s.words()), 'both');
     return s;
   },
   async 'the voltage goes up in the middle of the show'(b) {
     const s = await Show.start(b, { real: ALL, mv: '1800 1800' }); await s.click('Connect'); await s.act(3);
     await s.hand('mv 2600 1800'); await s.hand('real 5,7,8,11,12'); await s.hand('plan |~fram lost\\n'); // main.c says it before the line of the access that showed it
     await s.post('poke 900 11');
-    await until(async () => /^Switch the 1\.8 V stick off now/.test(await s.text('#alarm')), 'the board gives the F-RAM up, and the page asks why', 3000);
+    await until(async () => /^Switch the 1\.8 V stick off now/.test(await s.text('#alarm')), 'the board gives the F-RAM up, and keyway.py asks why');
     await s.idle(); await sleep(300); assert.match((await s.memory())[0], /ordinary memory$/);
     return s;
   },
