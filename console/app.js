@@ -120,7 +120,7 @@ function pump() {
 // Without the real F-RAM, ordinary memory of the processor stands in for it. The page must say so.
 const realFram = () => real.includes(6);
 // The board has given the F-RAM up. It doesn't use it again before its next start.
-const framLost = () => { real = real.filter(w => w !== 6); part.framText.textContent = 'stand-in'; };
+const framLost = () => { real = real.filter(w => w !== 6); part.framText.textContent = 'stand-in'; library(); };
 // The F-RAM opens only when a person has typed its voltage and the board measures a good one (firmware/fram.c).
 const locked = h => realFram() || !real.length ? ''
   : !h.typed ? ' The F-RAM stays locked: nobody has typed its voltage of today (flash.sh --i-measured).'

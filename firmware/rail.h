@@ -64,8 +64,12 @@
    - A capacitor of 0.3 to 100 nF at PC1. The pin can't follow the pull resistors: with 10 nF, 2.00 V gave
      1,852 mV with the pull-down alone. Now that is a 0, but a good supply looks wrong too, and the F-RAM
      stays off. So: no capacitor at this pin.
-   - A wire that brings 3.3 or 5 V through a bad contact. The pin itself stands that (VDD + 4 V, table 11), but
-     ST wants the pull resistors off above VDD + 0.3 V (note 5, page 117), and we don't know it before we measure. */
+
+   A WIRE WITH 3.3 OR 5 V AT PC1. While the ADC reads the pin, it isn't five-volt tolerant (note 5, page 63). Then its
+   absolute limit is 4.0 V (table 11, page 80), and 3.3 V stay below that. 5 V don't: a direct wire puts them on the
+   pin already in the first measurement, and through a very bad contact the second one can lift the pin to about
+   4.5 V. Only the resistors in the wire limit the current then. ST also wants the pull resistors off above
+   VDD + 0.3 V (note 5, page 117), and we can't know the voltage before we measure. So: never 5 V at this pin. */
 #ifndef RAIL_H
 #define RAIL_H
 #include <stdint.h>

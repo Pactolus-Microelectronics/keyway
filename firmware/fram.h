@@ -21,7 +21,8 @@
 void fram_start(void);
 /* From board_idle() and for every letter that main.c sends, as often as you like. Every 100 ms it measures the
    supply once, and switches the level shifter off if the value is bad. So after the supply is gone, we drive
-   the F-RAM's lines for 0.1 s at most. Only a program that hangs without a fault never gets here.
+   the F-RAM's lines for about 0.1 s, plus the longest calculation or picture for the screen that comes just then.
+   Nobody has measured that sum on the chip. A program that hangs without a fault never gets here.
    It never switches anything on: the next access does that, if it can. */
 void fram_idle(void);
 int fram_real(void);             /* 1: the F-RAM holds the cards. 0: normal memory does */

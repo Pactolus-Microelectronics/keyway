@@ -45,7 +45,7 @@ function open(change) {
       for (const end = Date.now() + 9000; busy(); await pause(20)) assert(Date.now() < end, `"${text}" doesn't end`);
       for (let old; old !== (old = find('log').textContent); ) await pause(150);   // the log is written line by line
     },
-    get title() { return find('say').textContent; }, get text() { return find('sub').textContent; }, get log() { return find('log').children.map(l => l.textContent); }, get chip() { return find('bus').textContent; },
+    get title() { return find('say').textContent; }, get text() { return find('sub').textContent; }, get log() { return find('log').children.map(l => l.textContent); }, get chip() { return find('bus').textContent; }, get shelf() { return find('view').querySelector('.lib').textContent; },
   };
 }
 /* A board with the F-RAM (or without it), and what goes wrong with it. lostAt: the F-RAM is gone at this command's first access. */
@@ -89,6 +89,12 @@ const tests = {
     assert(at > 0, 'the log says nothing about it');
     assert(p.log.slice(0, at).filter(l => /^(Read|Wrote)/.test(l)).every(l => l.includes('ordinary memory stands in for')), 'the log goes on with the F-RAM');
     assert(p.chip.includes('stand-in'));
+  },
+  async 'the supply goes bad while the page fetches the cards'() {
+    const p = open(board({ lostAt: 'dump' }));
+    await p.press('Connect');
+    assert.match(p.text, /^The board holds 1 real RAM card, /);
+    assert.match(p.shelf, /^Real cards\. Pick one/);                         // it was drawn before the first card came
   },
   async 'the supply goes bad and nobody has told the page yet'() {           // only the answer to make says it
     const p = open((line, a) => board({})(line, a).map(l => l.replace('"stays":1', '"stays":0')));

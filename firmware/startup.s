@@ -62,7 +62,7 @@ Stop:
  ldr r1,[r0]
  orr r1,r1,#0xE         /* the clocks of port B, C and D */
  str r1,[r0]
- ldr r1,[r0]            /* they need two cycles to wake up; reading back waits (ES0182, 2.2.13) */
+ ldr r1,[r0]            /* they need two cycles to wake up; reading back waits (ES0182 rev 19, 2.2.13) */
  ldr r0,=0x40020418     /* GPIOB_BSRR */
  mov r1,#(1<<27)        /* PB11 low */
  str r1,[r0]

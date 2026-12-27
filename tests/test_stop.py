@@ -82,7 +82,8 @@ class Stop(unittest.TestCase):
         did = self.writes(8)
         self.assertEqual(did[0], ("B", "write", 0x18, OFF))
         self.assertIn(("D", "write", 0x18, 1 << 14), did)
-        clocks = re.search(r"stm32_rcc_write .*addr: 0x30 val: 0x(\w+)", self.log[:self.log.index("GPIOB")])  # AHB1ENR
+        # AHB1ENR. A newer QEMU has a model of this register and traces it, an older one calls it unimplemented like the ports.
+        clocks = re.search(r"(?:stm32_rcc_write .*addr: 0x30 val:|RCC: unimplemented device write .*offset 0x0*30, value) 0x(\w+)", self.log[:self.log.index("GPIOB")])
         self.assertTrue(clocks and int(clocks[1], 16) & 0b1110 == 0b1110, "port B, C or D has no clock")
 
     def test_the_table(self):
