@@ -150,7 +150,7 @@ function heard(l) {
   const w = l.slice(1).split(' ');
   if (l === '~fram lost') { framLost(); ask(); // is it the voltage?
     log('The F-RAM is out of use', 'its supply or its answers are wrong. Ordinary memory stands in for it until the next start', [], ['fram']); }
-  else if (w[0] === 'fram') { const n = +w[3]; log(`${w[1] === 'r' ? 'Read' : 'Wrote'} ${big(n)} byte${n === 1 ? '' : 's'} ${w[1] === 'r' ? 'from' : 'to'} the F-RAM`, `${realFram() ? '' : 'ordinary memory stands in for: '}SPI ${w[1] === 'r' ? '03h read' : '02h write'}, address 0x${w[2]}`, [6], ['cpu', 'spi', 'fram']); }
+  else if (w[0] === 'fram') { const n = +w[3]; log(`${w[1] === 'r' ? 'Read' : 'Wrote'} ${big(n)} byte${n === 1 ? '' : 's'} ${w[1] === 'r' ? 'from' : 'to'} ${realFram() ? 'the F-RAM' : 'ordinary memory'}`, `${realFram() ? '' : 'It stands in for the F-RAM. There it would be '}SPI ${w[1] === 'r' ? '03h read' : '02h write'}, address 0x${w[2]}`, [6], ['cpu', 'spi', 'fram']); }
   else if (w[0] === 'crc') log(`${BLOCKS[w[1]].n}: the key ${w[2] === w[3] ? 'fits' : 'does not fit'}`, `calculated ${w[2]}, stored ${w[3]}`, [], ['cpu']);
   else if (w[0] === 'press') log(`The blue button: ${COMMANDS[w[1]] || w[1]}`, '> ' + w.slice(1).join(' '), [4], ['cpu'], 'cmd');
   else if (w[0] === 'light') log(`${BLOCKS[w[1]].n} light ${w[2] === '1' ? 'on' : 'blinks'}`, real.includes(10) ? `TIM4 channel ${+w[1] + 1} on pin PD${+w[1] + 12}` : 'only on this page, there is no light on the board yet', [3, 9, 10, 13], ['cpu', 'out', 'lamps']);

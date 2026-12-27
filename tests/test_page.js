@@ -74,6 +74,8 @@ class Show {
     else if (speeds(now).flat().length < speeds(was).flat().length) say(/^A profile is missing now/.test(words) && speeds(was).flat().every(v => words.includes(v.toLocaleString('en-US'))), 'a profile is gone');
     else if (!same) say(/^Every key fits, but the profiles are not the same/.test(words), 'a profile is new, or another one');
   }
+  /* The big lines of the log that speak of memory, without the small line below them. */
+  memory() { return this.page.eval(`[...document.querySelectorAll('#log li')].map(l => l.firstChild.textContent).filter(t => /^(Read|Wrote) /.test(t))`); }
   dark() { return this.page.eval(`[...document.querySelectorAll('#weeks .real')].map(l => +l.dataset.w)`); }
   async end() { this.kw.kill(); await this.page.close(); }
 }
@@ -231,6 +233,8 @@ const tests = {
   async 'without the F-RAM, the page says so'(b) {
     const s = await Show.start(b); assert.match(await s.words(), /^Connect to the board/); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/);
     assert.match(await s.text('#sub'), /^The F-RAM is one chip/); await s.click('Connect'); assert.match(await s.words(), /^6 places are in use \| The board holds 1 real RAM card, /); assert.doesNotMatch(await s.words(), /F-RAM holds/);
+    await s.act(3); await s.post('poke 900 11'); await sleep(300); const said = await s.memory(); assert(said.includes('Wrote 1 byte to ordinary memory') && said.includes('Read 1,024 bytes from ordinary memory'), said.join(' | ')); assert.deepStrictEqual(said.filter(t => /F-RAM/.test(t)), []);
+    assert.match(await s.text('#log'), /It stands in for the F-RAM/);
     await s.act(6); await s.click('Make it'); await sleep(300);
     assert.deepStrictEqual(await s.dark(), [5, 8, 11, 12]); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/);
     return s;
@@ -238,8 +242,9 @@ const tests = {
   async 'with the F-RAM, and then it is gone'(b) {
     const s = await Show.start(b, { real: ALL }); await s.click('Connect'); assert.match(await s.words(), /^6 of 2,048 places are in use \| The F-RAM holds 1 real RAM card, /);
     await sleep(300); assert.match(await s.text('#wk'), /10 of 11 weeks run on the real chip/); assert((await s.dark()).includes(6));
+    await s.post('poke 900 11'); await sleep(300); const said = await s.memory(); assert(said.includes('Wrote 1 byte to the F-RAM')); assert.deepStrictEqual(said.filter(t => !/F-RAM$/.test(t)), []); assert.doesNotMatch(await s.text('#log'), /stands in/);
     await s.hand('gone make'); await s.act(6); await s.click('Make it'); assert.match(await s.words(), /exists.*With the real F-RAM it would stay/);
-    await sleep(300); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/); assert.deepStrictEqual((await s.dark()).filter(w => ![5, 8, 11, 12].includes(w)), []);
+    await sleep(300); await s.post('poke 901 11'); await sleep(300); assert.match((await s.memory())[0], /ordinary memory$/); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/); assert.deepStrictEqual((await s.dark()).filter(w => ![5, 8, 11, 12].includes(w)), []);
     return s;
   },
   async 'a voltage that is too high stands above everything, and the first order is the 1.8 V stick'(b) {
@@ -260,8 +265,10 @@ const tests = {
   },
   async 'the voltage goes up in the middle of the show'(b) {
     const s = await Show.start(b, { real: ALL, mv: '1800 1800' }); await s.click('Connect'); await s.act(3);
-    await s.hand('mv 2600 1800'); await s.hand('real 5,7,8,11,12'); await s.hand('plan ~fram w 002384 1\\n|~fram lost\\n'); await s.post('poke 900 11');
+    await s.hand('mv 2600 1800'); await s.hand('real 5,7,8,11,12'); await s.hand('plan |~fram lost\\n'); // main.c says it before the line of the access that showed it
+     await s.post('poke 900 11');
     await until(async () => /^Switch the 1\.8 V stick off now/.test(await s.text('#alarm')), 'the board gives the F-RAM up, and the page asks why', 3000);
+    await s.idle(); await sleep(300); assert.match((await s.memory())[0], /ordinary memory$/);
     return s;
   },
   async 'the words after Heal, for every damage and four kinds of cards'(b) {
