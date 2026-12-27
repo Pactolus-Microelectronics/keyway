@@ -118,24 +118,35 @@ class Button(Bench):
         self.assertEqual((code, rows["storage"]), (1, "FAIL"), text)
         self.assertIn("gone now", text)
 
+    def test_a_press_does_not_excuse_a_damaged_line(self):
+        """A press changes the card. It doesn't change letters on the wire."""
+        press = self.pressed_at(b"poke")
+
+        def change(run, line):
+            out = press(run, line)
+            return out.replace(serial.PRESS, serial.PRESS + b"fr\xffam\n")
+        self.only("serial link", "a damaged line in the answer to poke", change=change)
+
     def test_a_press_while_the_cable_is_out(self):
         """It changes the stick, so the comparison would blame the F-RAM."""
         boots = []
 
         def change(run, line):
-            if line == b"dump 8" and change.armed:
-                change.armed = False
+            if line == b"make":
+                change.cards += 1
+            if line == b"dump 8" and change.cards == len(boots) + 2:  # the first card is the one of the acts
+                stick = run(line)
+                first = not boots
                 boots.append(1)
-                first = len(boots) == 1
 
                 def later():
                     if first:
-                        run(b"poke 780 00")
+                        run(b"poke 780 %02X" % (int(re.search(rb'"hex":"(\w+)"', stick)[1][1560:1562], 16) ^ 0xFF))
                     serial.world.open["COM5"].push((serial.PRESS if first else b"") + b'{"r":"boot"}\n')
                 threading.Timer(0.5, later).start()
-            change.armed |= line == b"dump 7" and re.search(rb"HIL-\d", run(b"read")) is not None
+                return stick
             return run(line)
-        change.armed = False
+        change.cards = 0
         code, rows, text = self.run_hil(PARTS, change=change, args=("--port", "COM5", "--pull"))
         self.assertEqual((code, rows["survival"], len(boots)), (0, "PASS", 2), text)
         self.assertIn("button pressed", text)
@@ -240,7 +251,8 @@ class Broken(Bench):
         self.only("serial link", "~fram", disguise={b"~fram w 0022": b"~fram w 0032"})
 
     def test_wrong_fram_id(self):
-        self.only("F-RAM ID", "wrong ID, 12345678", disguise={b'"fram":"00000000"': b'"fram":"12345678"'})
+        """Also the right ID, from a chip that the board gave up after a write that didn't come back."""
+        self.only("F-RAM ID", "ID 12345678 answers, but the board doesn't use it", disguise={b'"fram":"00000000"': b'"fram":"12345678"'})
         self.only("F-RAM ID", "but the ID is 00000000", disguise={b'"real":[]': b'"real":[6]'})
         self.assertEqual(self.run_hil({b'"fram":"00000000"': b'"fram":"FFFFFFFF"'})[1]["F-RAM ID"], "NOT CONNECTED")
 

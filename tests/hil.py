@@ -68,7 +68,7 @@ class Board:
     def __init__(self, link):
         self.link, self.rest = link, b""
         self.trace = []  # the lines with ~ of the last answer
-        self.pressed = self.restarted = False  # the blue button, or a restart, since somebody last set these back
+        self.pressed = self.damaged = False  # the blue button, or an answer that wasn't a good one, since somebody last set these back
         self.commands = self.bytes = 0
         self.slowest = 0.0
 
@@ -96,6 +96,13 @@ class Board:
         return greet(self.link)
 
     def ask(self, command, wait=4):
+        try:
+            return self.exchange(command, wait)
+        except Wrong:
+            self.damaged = True
+            raise
+
+    def exchange(self, command, wait):
         """The JSON answer to one command. It raises Wrong for anything that isn't exactly one good answer."""
         answer, start, button = None, time.monotonic(), False
         self.trace = []
@@ -109,7 +116,6 @@ class Board:
             if line.startswith("~irq "):
                 break
             if line.endswith('{"r":"boot"}'):  # half a line from before can stand in front of it
-                self.restarted = True
                 raise Wrong(f"the board restarted during {name}")
             if line.startswith("~press "):  # somebody pressed the blue button: up to the next JSON line, nothing is ours
                 button = self.pressed = True
@@ -199,8 +205,8 @@ class Bench:
             need(chip.strip("0") and chip.strip("F"), f"the board calls it real, but the ID is {chip}")
             return PASS, f"ID {chip}, accepted by the firmware"
         if not chip.strip("0") or not chip.strip("F"):
-            return ABSENT, f"ID {chip}: nothing answers"
-        raise Wrong(f"something answers with the wrong ID, {chip}: check the four wires")
+            return ABSENT, f"ID {chip}: nothing answered, or the board didn't ask"
+        raise Wrong(f"ID {chip} answers, but the board doesn't use it: the wrong chip, or a loose wire")
 
     def storage(self):
         self.b.ask("plug 1")
@@ -372,9 +378,10 @@ class Bench:
 
     def attempt(self, test):
         """Returns (status, words). If somebody pressed the blue button during a test that failed, the test runs again,
-        because the press changed the card. After a failure, sync finds out if the board is still there."""
+        because the press changed the card. It can't damage an answer, restart the board or remove a part.
+        After a failure, sync finds out if the board is still there."""
         for last in False, False, True:
-            self.b.pressed = self.b.restarted = finished = False
+            self.b.pressed = self.b.damaged = finished = False
             try:
                 result = test()
                 finished = True  # from here on, a press is no excuse
@@ -382,7 +389,7 @@ class Bench:
                 self.button |= self.b.pressed
                 return result
             except ODD as e:
-                why, again = words(e), self.b.pressed and not (self.b.restarted or finished or last)
+                why, again = words(e), self.b.pressed and not (self.b.damaged or finished or last)
                 self.button |= self.b.pressed
             try:
                 self.b.sync()

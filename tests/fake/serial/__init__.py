@@ -75,6 +75,7 @@ class World:
     def __init__(self, text=""):
         if getattr(self, "board", None):
             self.board.node.kill()
+            self.board.node.wait()
         self.ports = dict(x.split("=") for x in text.split())
         self.board, self.open, self.opened = None, {}, []
         self.held_back = 0  # how often a read kept bytes that were there already until its time was over
