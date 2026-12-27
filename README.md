@@ -109,7 +109,8 @@ to write them again.
 ## Licences
 
 Code: Apache-2.0. `cards/teamgroup-6000.spd` comes from
-[ddr5-spd-recovery](https://github.com/ubihazard/ddr5-spd-recovery) (MIT, copyright Ubihazard), with
+[ddr5-spd-recovery](https://github.com/ubihazard/ddr5-spd-recovery) (MIT, copyright Ubihazard,
+full text in [`LICENSES/MIT-ubihazard.txt`](LICENSES/MIT-ubihazard.txt)), with
 the serial number and bytes 576 to 581 cleared. The maker's own notes, bytes 992 to 1022, are still
 in it.
 
