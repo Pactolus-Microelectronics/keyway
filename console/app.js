@@ -22,7 +22,9 @@ const run = line => { let a; for (const l of sim.exec(line)) { heard(l); if (l[0
 async function send(line) {
   if (kind === 'practice') { logCmd(line, 'page'); return JSON.parse(run(line)); }
   const r = await fetch('/api/cmd', { method: 'POST', body: line });
-  return r.json();
+  const a = await r.json();
+  if ('lost' in a) throw new Error(a.m); // keyway.py says why there is no answer; the board itself never sends "lost"
+  return a;
 }
 async function findBridge() {
   if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return;
@@ -30,10 +32,10 @@ async function findBridge() {
   let remote = null, pressed = null; // whose answer comes next: the script's, or the blue button's
   const es = new EventSource('/api/events');
   es.onerror = () => link('lost');
-  es.onopen = () => link();
+  es.onopen = () => { if ($('link').className === 'lost') say('The board is back', 'Do the last step again.'); link(); };
   es.onmessage = e => {
     const m = JSON.parse(e.data);
-    if (m.lost) return link('lost');
+    if (m.lost) { remote = pressed = null; say('Connection lost', m.why); return link('lost'); }
     if (m.cmd) { logCmd(m.cmd, m.from); remote = m.from === 'script' ? m.cmd : null; }
     let line = m.line;
     if (m.do) { line = run(m.do); fetch('/api/answer', { method: 'POST', body: line }); }
@@ -127,7 +129,7 @@ function drawChip() {
   g.fillStyle = '#e8eeeb'; g.font = '700 15px "JetBrains Mono",monospace'; g.fillText('CY15V116QSN', 34, 25); g.fillStyle = '#8d9a96'; g.fillText('F-RAM 16 Mbit', 150, 25);
   g.beginPath(); g.arc(19, 20, 5, 0, 7); g.fill();
   const cols = 128, rows = 16, w = (W - 24) / cols, h = (dieH - 48) / rows, on = sweep * cols * rows;
-  for (let i = 0; i < cols * rows; i++) { const x = 12 + i % cols * w, y = 38 + (i / cols | 0) * h; g.fillStyle = i > on ? '#1d2324' : i < 10 && sweep >= 1 ? css('--gold') : '#3d4749'; g.fillRect(x, y, w - 1, h - 1.2); }
+  for (let i = 0; i < cols * rows; i++) { const x = 12 + i % cols * w, y = 38 + (i / cols | 0) * h; g.fillStyle = i > on ? '#1d2324' : (i < 10 ? i !== 7 || slots[7] : i === 13 || i === 14) && sweep >= 1 ? css('--gold') : '#3d4749'; g.fillRect(x, y, w - 1, h - 1.2); }
   tiles = [];
   if (sweep >= 1) { g.strokeStyle = css('--gold'); g.lineWidth = 2; g.beginPath(); g.moveTo(12, 38 + h); g.lineTo(6, dieH + 14); g.moveTo(12 + 10 * w, 38 + h); g.lineTo(W - 6, dieH + 14); g.stroke(); }
   for (let i = 0; i < 10; i++) {
@@ -141,7 +143,7 @@ function drawChip() {
 }
 function viewConnect() {
   const v = $('view'), w = el('div', 'chipwrap'), b = el('div', 'box'), l = el('div', 'lib');
-  chipCv = el('canvas'); chipCv.setAttribute('role', 'img'); chipCv.setAttribute('aria-label', 'The F-RAM as 2,048 squares; ten are in use'); b.append(chipCv); w.append(b, l); v.replaceChildren(w);
+  chipCv = el('canvas'); chipCv.setAttribute('role', 'img'); chipCv.setAttribute('aria-label', 'The F-RAM as 2,048 squares; the first ten are larger below'); b.append(chipCv); w.append(b, l); v.replaceChildren(w);
   chipCv.onclick = e => { const r = chipCv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, t = tiles.find(([a, c, s]) => x >= a && x <= a + s && y >= c && y <= c + s); if (t && connected && !busy && t[3] > 0 && t[3] < 7) cmd('plug ' + t[3]); };
   library(l); drawChip();
 }
@@ -159,7 +161,7 @@ const connect = () => queueUp(async () => {
   for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 9]) { thumbs[i] = await fetchCard(i); drawChip(); await wait(90); }
   await take(await fetchCard()); drawChip();
   const real = Object.keys(slots).filter(i => i < 7).length;
-  say(`${real + 4} of 2,048 places are in use`, `The F-RAM holds ${real} real RAM card${real > 1 ? 's' : ''}, a list, a repair log and the card that is on the stick now.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : '') + (realFram() ? '' : ' Ordinary memory stands in for the F-RAM here, so nothing stays without power.')
+  say(`${real + (slots[7] ? 6 : 5)} of 2,048 places are in use`, `The F-RAM holds ${real} real RAM card${real > 1 ? 's' : ''},${slots[7] ? ' a card made here,' : ''} the card that is on the stick now, a repair log, a list with a second copy, and a test pattern.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : '') + (realFram() ? '' : ' Ordinary memory stands in for the F-RAM here, so nothing stays without power.')
     + (!h.mv ? '' : h.mv < 1710 || h.mv > 1890 ? ` The F-RAM's supply is ${big(h.mv)} mV, but it needs 1,710 to 1,890.` : ` The board measures ${big(h.mv)} mV for the F-RAM.`));
 });
 async function take(c, keep) { card = c; orig = null; if (!keep) ref = c.slice(); state = [0, 0, 0, 0]; if (document.querySelector('.rows')) rowsPaint(); }

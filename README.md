@@ -20,10 +20,16 @@ You need Python 3.9 or newer. Nothing else for the first two lines.
 | Save the card as an OFP file | `python keyway.py file --save my.ofp.toml` | |
 | Write an OFP file as XMP and EXPO | `python keyway.py write my.ofp.toml` | |
 | Make a card | `python keyway.py make "HOCAM" --speed 6000` | |
-| Use the real board | `python keyway.py start --port COM5` (first: `pip install pyserial`) | |
+| Is the card on the stick healthy? | `python keyway.py check` | `check.bat` |
 | Use the emulated ARM chip | `python keyway.py start --emu` (needs QEMU) | |
+| Play the show again and again for 30 minutes, and count errors | `python keyway.py rehearse` (`--minutes 2`, `--emu`) | |
+| Does the real board work? One table, one line to copy | `python tests/hil.py` (`--quick`, `--pull`, `--emu`) | |
 
 Keep the first window open and run the other commands in a second one.
+
+**The real board** needs `pip install pyserial`. `start` looks for the CP2102 adapter by itself and says which
+port it took. Without one, the page plays the board; `--practice` asks for that. `--port COM5` names a port.
+If a cable comes out, the page says so. Plug it in again, and Keyway goes on by itself.
 
 ## What is inside
 
@@ -35,7 +41,8 @@ Keep the first window open and run the other commands in a second one.
 | `console/` | The page. `core.js` is the same Rust core, compiled for the browser |
 | `keyway.py` | Connects the board, the page and the terminal |
 | `make_cards.py` | Puts the cards into the firmware and the page |
-| `tests/` | `compare.py`: does the chip answer exactly like the page? |
+| `keyway.bat` | Finds Python for the other `.bat` files |
+| `tests/` | `compare.py`: does the chip answer exactly like the page? `hil.py`: does the real board work? `test_*.py`: do `hil.py`, `keyway.py` and the `.bat` files notice planted faults? |
 
 ## Build the firmware
 
@@ -92,14 +99,18 @@ to write them again.
   the 320 bytes is noticed in the right block, and 20,000 randomly damaged cards never cause a crash.
 - Firmware: 1,362 commands on QEMU's Cortex-M4 gave the same 6,067 lines as the browser version,
   apart from the processor's own ID. Repeated on Windows 11.
-- **Not tested:** the real STM32F407, the F-RAM, the level shifter, any wire, the `.bat`
-  files, and a real serial port. No PC has started with a card made here.
+- `keyway.py`, `hil.py` and the `.bat` files: 92 tests on Windows 11 with a fake serial port that is busy,
+  silent, noisy, pulled out in the middle of a line, or restarts. The `.bat` files ran in `cmd`, also from
+  folders with a space, `ş`, `%`, `^` and `&` in the name.
+- **Not tested:** the real STM32F407, the F-RAM, the level shifter, any wire, and a real serial port.
+  No PC has started with a card made here.
 - In the emulator the F-RAM is ordinary memory, and the lights and the piezo do nothing.
 
 ## Licences
 
 Code: Apache-2.0. `cards/teamgroup-6000.spd` comes from
-[ddr5-spd-recovery](https://github.com/ubihazard/ddr5-spd-recovery) (MIT, copyright Ubihazard), with
+[ddr5-spd-recovery](https://github.com/ubihazard/ddr5-spd-recovery) (MIT, copyright Ubihazard,
+full text in [`LICENSES/MIT-ubihazard.txt`](LICENSES/MIT-ubihazard.txt)), with
 the serial number and bytes 576 to 581 cleared. The maker's own notes, bytes 992 to 1022, are still
 in it.
 
