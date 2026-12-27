@@ -440,8 +440,8 @@ class Hub:
         if clean == "~fram lost":  # is it the voltage? We ask as soon as nobody talks
             self.supply.reading(None)
             self.asked = 0
-        elif self.mine and not self.pressed and not line.startswith("~press "):
-            return self.answer_to_us(clean)
+        elif (mine := self.mine) and not self.pressed and not line.startswith("~press "):  # once: the question can end at any moment
+            return self.answer_to_us(clean, mine)
         self.talked = time.monotonic()
         if line.startswith("~press "):
             self.pressed = True
@@ -457,10 +457,10 @@ class Hub:
         if clean:
             self.tell({"line": clean})
 
-    def answer_to_us(self, line):
+    def answer_to_us(self, line, mine):
         """A line of the answer to our own question. Nobody else hears it."""
         if line.startswith("~irq "):  # the last line of each answer
-            return self.mine.put(line)
+            return mine.put(line)
         with contextlib.suppress(ValueError, RecursionError):
             answer = json.loads(line) if line[:1] == "{" else {}
             if answer.get("r") == "hello":
@@ -507,8 +507,8 @@ class Hub:
     def lost(self, why, count):
         self.pressed = False
         self.supply.reading(None)
-        if self.mine:
-            self.mine.put(None)
+        if mine := self.mine:
+            mine.put(None)
         self.say(f"{datetime.datetime.now():%H:%M:%S}  {why}")
         self.tell({"lost": True, "why": why})
         self.answers.put({"r": "err", "m": why, "lost": count})

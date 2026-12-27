@@ -1020,6 +1020,54 @@ class Voltage(Bench):
         self.shows("in range", 1800)
         self.assertEqual([m for m in self.page.heard if "lost" in m], [])
 
+    def test_a_board_that_answers_the_question_late(self):
+        """Our own empty line is answered too, so two answers are on their way. Nobody else may take one of them for his own."""
+        board = self.start(1800)
+        self.shows("in range", 1800)
+        hear = board.heard
+        for delay in 0.45, 0.55, 0.7, 1.5:
+            soon(lambda: not self.hub.mine, LONG)
+            late = []  # all answers from our question on, until they come together
+
+            def slow(data, delay=delay, late=late):
+                if data != b"hello\n" and not late:
+                    return hear(data)
+                late.append(hear(data)[0])
+                if len(late) == 1:
+                    def come():
+                        board.heard = hear
+                        self.world.open["COM5"].push(b"".join(late))
+                    threading.Timer(delay, come).start()
+                return b"", None
+            board.heard = slow
+            soon(lambda: late, LONG)
+            self.assertEqual(self.ask("check").get("ok"), 15, delay)
+            self.assertEqual(self.ask("src")["r"], "src", delay)
+        self.shows("in range", 1800)
+        self.assertEqual([m for m in self.page.heard if "lost" in m or m.get("line", "").startswith(('{"r":"hello"', '{"r":"err"'))], [])
+
+    def test_the_question_ends_just_when_a_line_comes(self):
+        """The listener has seen that we wait, and then we don't any more. It must live on."""
+        self.start(1800, every=99)
+        self.shows("in range", 1800)
+
+        class Gone(keyway.Hub):
+            looks = 0
+
+            @property
+            def mine(self):
+                self.looks += 1
+                return queue.Queue() if self.looks % 2 else None
+
+            @mine.setter
+            def mine(self, value):
+                pass
+        self.hub.__class__ = Gone
+        for line in "~irq 6", '{"r":"hello"}', "~irq 6":
+            self.hub.heard(line)
+        self.hub.looks = 0
+        self.hub.lost("a test", None)
+
     def test_a_silent_board_is_silent_for_the_question_too(self):
         board = self.start(1800)
         self.shows("in range", 1800)
