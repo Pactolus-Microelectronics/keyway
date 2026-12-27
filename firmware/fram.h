@@ -6,6 +6,11 @@
 #define FRAM_H
 #include <stdint.h>
 
+/* What a caller can trust: when fram_write returns, the bytes are in the F-RAM and
+   were read back from there. If not, the F-RAM is out of use until the next start:
+   fram_real() is 0, week 6 is missing in "hello", and no later write reaches it.
+   So a mark that is written last never stands over wrong data. */
+
 /* Once, after millis() runs and before the first fram_read. Takes at most 30 ms
    without an F-RAM, and about 0.2 s with one, because it copies the cards. */
 void fram_start(void);

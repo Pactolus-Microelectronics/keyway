@@ -1,5 +1,5 @@
 /* Tests fram.c on a laptop, against a small model of the CY15V116QSN.
-   cc -std=c11 -Wall -Wextra -Werror -Ifirmware tests/fram_test.c firmware/fram.c -o fram_test && ./fram_test
+   cc -std=c11 -Wall -Wextra -Werror -Ifirmware tests/fram_test.c firmware/fram.c firmware/rail.c -o fram_test && ./fram_test
    Run it again with -DFRAM_SUPPLY_BY_HAND: that build may start without a measured supply.
 
    The model is as strict as the datasheet (Infineon 002-26981 Rev. *F), and in one point
@@ -28,6 +28,7 @@ static struct {
     uint32_t good;                   /* when somebody first saw a good supply. 0: not yet */
     int forgets, power;              /* does it forget the write enable after a write? */
     int cut;                         /* so many more bytes arrive, then the power goes */
+    int good_bytes, loose_bytes;     /* so many more bytes arrive, then the data wire is loose for so many */
     int pins, selected, enabled;
     uint32_t n, at;                  /* bytes in this conversation; the next cell */
     uint8_t op;
@@ -57,16 +58,19 @@ void fram_select(int on) {
 }
 uint8_t fram_swap(uint8_t out) {
     uint8_t in = chip.idle;
+    int loose = 0;
     if (!chip.pins || !chip.selected || !supply_fine()) chip.broken++;
     if (now - chip.good < 2) chip.broken++;     /* silence for 450 us (pages 14 and 107). Only 2 ticks are surely 1 ms */
     chip.bytes++;
+    if (chip.good_bytes) chip.good_bytes--;
+    else if (chip.loose_bytes) { chip.loose_bytes--; loose = 1; out = 0xFF; }
     if (!chip.cut) chip.power = chip.enabled = 0;
     else if (chip.cut > 0) chip.cut--;
     if (!chip.power || now < chip.deaf_until) { chip.op = 0; return in; }
     if (chip.n == 0) {
         chip.op = out;
         chip.at = 0;
-        if (out != 0x06 && out != 0x02 && out != 0x03 && out != 0x9F) chip.broken++;   /* reserved: page 11 */
+        if (!loose && out != 0x06 && out != 0x02 && out != 0x03 && out != 0x9F) chip.broken++;   /* reserved: page 11 */
     } else if (chip.op == 0x9F) in = chip.n <= 8 ? chip.id[chip.n - 1] : 0xEE;
     else if (chip.n <= 3) chip.at = (chip.at << 8 | out) % SIZE;                       /* A23 to A21 don't count */
     else {
@@ -243,6 +247,49 @@ static void test_power_cut(int forgets) {
     }
     CHECK(cuts > N && half > N / 2);
 }
+/* The data wire to the chip is loose for a moment, at every possible byte. A mark that
+   is written last must never stand over wrong data. main.c trusts this at its start. */
+static void test_loose_wire(void) {
+    enum { AT = 2048, N = 40, MARK = 0 };
+    static const uint8_t mark = 0xA5;
+    uint8_t a[N], b[N];
+    int unhurt = 0, lost = 0;
+    for (int length = 1; length <= 4; length += 3) for (int first = 0; !unhurt || first < unhurt; first++) {
+        memset(&chip, 0, sizeof chip);
+        memcpy(chip.id, ID, 8);
+        chip.mv = 1800; chip.idle = 0xFF; chip.forgets = first & 1;
+        memset(cells, 0, 16 * 1024);
+        reboot();
+        fill(a, N);
+        chip.good_bytes = first; chip.loose_bytes = length;
+        fram_write(AT, a, N);
+        if (chip.loose_bytes == length) unhurt = first;           /* it came after the write: the last round */
+        chip.loose_bytes = 0;                                     /* the wire is fine again */
+        fram_write(MARK, &mark, 1);
+        CHECK(cells[MARK] != mark || !memcmp(cells + AT, a, N));
+        CHECK(fram_real() == (cells[MARK] == mark));              /* and everybody can see it */
+        lost += !fram_real();
+        fram_read(AT, b, N);
+        CHECK(!memcmp(a, b, N));                                  /* the show goes on with the right data */
+        fram_read(MARK, b, 1);
+        CHECK(b[0] == mark && !chip.broken);
+        if (failed) return;
+    }
+    CHECK(lost > 2 * N);
+}
+/* The power of the chip goes while its cards are copied at the start. Half a copy
+   is worse than none: it could hold the mark, but not the cards. */
+static void test_half_copy(void) {
+    uint8_t b[1024];
+    int left = 0;
+    fresh(1);
+    chip.power = 1; chip.good = 0; chip.cut = 5000;
+    fram_start();
+    CHECK(!fram_real());
+    for (uint32_t at = 0; at < 16 * 1024; at += sizeof b) { fram_read(at, b, sizeof b); for (unsigned i = 0; i < sizeof b; i++) left += b[i] != 0; }
+    CHECK(!left);
+    check_stand_in();
+}
 /* The data is in the chip and not only in our copy, and it survives the cable. */
 static void test_reboot(void) {
     uint8_t a[64], b[64];
@@ -289,6 +336,8 @@ int main(void) {
     test_late_start();
     for (int forgets = 0; forgets < 2; forgets++) { test_blocks(forgets); test_power_cut(forgets); }
     test_wrap();
+    test_loose_wire();
+    test_half_copy();
     test_reboot();
     test_lost(1800, 0x00);
     test_lost(1891, 0x80);

@@ -9,6 +9,7 @@
    uses. If a wire comes loose in the middle of the show, the same cards are there. */
 #include "board.h"
 #include "fram.h"
+#include "rail.h"
 
 enum { WREN = 0x06, WRITE = 0x02, READ = 0x03, RDID = 0x9F };   /* pages 32, 47, 58 and 80 */
 #define CHIP_ID   0x06805160u    /* page 108. Its 3 V sister, CY15B116QSN, says 0x06825160 */
@@ -18,7 +19,7 @@ static uint8_t memory[16 * 1024];
 static uint32_t id;              /* the last answer, also a wrong one. 0: nobody asked, or nobody answered */
 static int real;
 
-/* THE RULE FOR THE SUPPLY. Only a measured 1,710 to 1,890 mV opens the pins.
+/* THE RULE FOR THE SUPPLY. Only a measured 1,710 to 1,890 mV opens the pins (rail.h).
    rail_mv() says 0 when nothing measures it. Then only a person with a multimeter
    can know, and says so with: bash flash.sh --i-measured-1v8
    A wrong value always means no, also in that build. */
@@ -27,7 +28,7 @@ static int supply_ok(void) {
 #ifdef FRAM_SUPPLY_BY_HAND
     if (mv == 0) return 1;
 #endif
-    return mv >= 1710 && mv <= 1890;
+    return rail_ok(mv);
 }
 
 /* Reads the ID, 8 bytes, the lowest one first (page 80). No waiting clocks before
@@ -43,13 +44,14 @@ static int answers(void) {
     return (low & ~7u) == CHIP_ID && !high;    /* the last 3 bits are the revision of the chip (page 80) */
 }
 
-/* Before every access: is the supply still right, and is the chip still there?
-   One "no" is final until the next start, because from then on its cards are old. */
+/* One failure is final until the next start, because from then on the chip's cards are old. */
+static void give_up(void) { real = 0; fram_pins(0); }
+
+/* Is the supply still right, and is the chip still there? */
 static int ready(void) {
     if (!real) return 0;
-    if (supply_ok()) real = answers();
-    else real = 0, id = 0;
-    if (!real) fram_pins(0);
+    if (!supply_ok()) { give_up(); id = 0; }
+    else if (!answers()) give_up();
     return real;
 }
 
@@ -74,33 +76,41 @@ void fram_start(void) {
         if (!supply_ok()) break;
         real = answers();
     }
-    if (real) fram_read(0, memory, sizeof memory);
-    else fram_pins(0);
+    if (real) {
+        fram_read(0, memory, sizeof memory);
+        if (!real) for (uint32_t i = 0; i < sizeof memory; i++) memory[i] = 0;   /* half a copy is worse than none */
+    } else fram_pins(0);
 }
 int fram_real(void) { return real; }
 uint32_t fram_id(void) { ready(); return id; }
 
 void fram_read(uint32_t at, uint8_t *to, uint32_t n) {
-    if (!ready()) {
-        while (n--) *to++ = memory[at++ % sizeof memory];
-        return;
+    if (ready()) {
+        begin(READ, at);                        /* no waiting clocks here either: page 20 */
+        for (uint32_t i = 0; i < n; i++) to[i] = fram_swap(0);
+        fram_select(0);
+        if (ready()) return;                    /* it was there until the end */
     }
-    begin(READ, at);                            /* no waiting clocks here either: page 20 */
-    while (n--) *to++ = fram_swap(0);
-    fram_select(0);
+    while (n--) *to++ = memory[at++ % sizeof memory];
 }
+
 void fram_write(uint32_t at, const uint8_t *from, uint32_t n) {
-    if (!ready()) {
-        while (n--) memory[at++ % sizeof memory] = *from++;
-        return;
+    if (ready()) {
+        int same = 1;
+        fram_select(1);                         /* before every write, and in a command of its own (page 32) */
+        fram_swap(WREN);
+        fram_select(0);
+        begin(WRITE, at);
+        for (uint32_t i = 0; i < n; i++) fram_swap(from[i]);
+        fram_select(0);
+        begin(READ, at);                        /* the chip never says that a write went wrong. So we look */
+        for (uint32_t i = 0; i < n; i++) same &= fram_swap(0) == from[i];
+        fram_select(0);
+        if (same) {
+            for (uint32_t i = 0; i < n; i++) if ((at + i) % CHIP_SIZE < sizeof memory) memory[(at + i) % CHIP_SIZE] = from[i];
+            return;
+        }
+        give_up();
     }
-    fram_select(1);                             /* before every write, and in a command of its own (page 32) */
-    fram_swap(WREN);
-    fram_select(0);
-    begin(WRITE, at);
-    for (; n--; at++, from++) {
-        fram_swap(*from);
-        if (at % CHIP_SIZE < sizeof memory) memory[at % CHIP_SIZE] = *from;
-    }
-    fram_select(0);
+    while (n--) memory[at++ % sizeof memory] = *from++;
 }
