@@ -29,6 +29,7 @@ async function launch() {
       const { targetId } = await call('Target.createTarget', { url: 'about:blank' }), { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
       await call('Runtime.enable', {}, sessionId);
       await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: still ? 'reduce' : 'no-preference' }] }, sessionId);
+      if (process.env.KW_CPU) await call('Emulation.setCPUThrottlingRate', { rate: +process.env.KW_CPU }, sessionId); // 20: as on a computer that is 20 times slower
       await call('Page.navigate', { url }, sessionId);
       return {
         async eval(js) {

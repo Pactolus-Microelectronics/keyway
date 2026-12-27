@@ -42,6 +42,15 @@ class Show {
   async press(text) {
     assert(await this.page.eval(`(() => { const b = [...document.querySelectorAll('#tools button')].find(b => b.textContent.startsWith(${JSON.stringify(text)}) && !b.disabled); b?.click(); return !!b; })()`), `no button "${text}"`);
   }
+  /* Waits until the page has heard everything up to now, and has played it. The board doesn't know the word "mark", so it does nothing, but
+     the page writes it into its log, after all that came before. If the page has no stream just now, the mark is lost, and we send another one. */
+  async heard() {
+    await until(async () => {
+      const mark = `mark ${this.marks = (this.marks || 0) + 1}`; await this.post(mark);
+      for (const t = Date.now(); Date.now() - t < 5000; await sleep(30)) if (await this.page.eval(`[...document.querySelectorAll('#log code')].some(c => c.textContent === '> ${mark}')`)) return true;
+    }, 'the page has heard everything', 40000);
+    await this.idle();
+  }
   async click(text) { await this.press(text); await sleep(50); await this.idle(); }
   async back() { await until(async () => (await this.words()).startsWith('The board is back'), 'the page says that the board is back'); await this.idle(); }
   script(...args) { return new Promise(r => { let t = ''; const p = spawn(python, [ROOT + '/keyway.py', ...args, '--http', this.port]); p.stdout.on('data', d => t += d); p.stderr.on('data', d => t += d); p.on('close', code => r([code, t])); }); }
@@ -209,7 +218,7 @@ const tests = {
     const s = await Show.start(b, { still: false }); await s.click('Connect'); await s.act(3); await s.click('Break 5');
     for (let i = 0; i < 3; i++) {
       s.hand('restart'); s.hand('press plug 1'); s.hand('press check');
-      await until(async () => (await s.script('break', '--seed', 7 + i))[0] === 0, 'the script'); await sleep(300); await s.idle();
+      await until(async () => (await s.script('break', '--seed', 7 + i))[0] === 0, 'the script'); await s.heard();
       assert.strictEqual(await s.honest(), 5);
     }
     return s;
@@ -293,10 +302,10 @@ const tests = {
   },
   async 'with the F-RAM, and then it is gone'(b) {
     const s = await Show.start(b, { real: ALL }); await s.click('Connect'); assert.match(await s.words(), /^6 of 2,048 places are in use \| The F-RAM holds 1 real RAM card, /);
-    await sleep(300); assert.match(await s.text('#wk'), /10 of 11 weeks run on the real chip/); assert((await s.dark()).includes(6));
-    await s.post('poke 900 11'); await sleep(300); const said = await s.memory(); assert(said.includes('Wrote 1 byte to the F-RAM')); assert.deepStrictEqual(said.filter(t => !/F-RAM$/.test(t)), []); assert.doesNotMatch(await s.text('#log'), /stands in/);
+    await s.heard(); assert.match(await s.text('#wk'), /10 of 11 weeks run on the real chip/); assert((await s.dark()).includes(6));
+    await s.post('poke 900 11'); await s.heard(); const said = await s.memory(); assert(said.includes('Wrote 1 byte to the F-RAM')); assert.deepStrictEqual(said.filter(t => !/F-RAM$/.test(t)), []); assert.doesNotMatch(await s.text('#log'), /stands in/);
     await s.hand('gone make'); await s.act(6); await s.click('Make it'); assert.match(await s.words(), /exists.*With the real F-RAM it would stay/);
-    await sleep(300); await s.post('poke 901 11'); await sleep(300); assert.match((await s.memory())[0], /ordinary memory$/); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/); assert.deepStrictEqual((await s.dark()).filter(w => ![5, 8, 11, 12].includes(w)), []);
+    await s.post('poke 901 11'); await s.heard(); assert.match((await s.memory())[0], /ordinary memory$/); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/); assert.deepStrictEqual((await s.dark()).filter(w => ![5, 8, 11, 12].includes(w)), []);
     return s;
   },
   async 'a voltage that is too high stands above everything, and the first order is the 1.8 V stick'(b) {
