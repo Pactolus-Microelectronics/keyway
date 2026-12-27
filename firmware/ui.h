@@ -10,15 +10,42 @@
 #include <stdint.h>
 
 enum {
+    UI_BRIGHT = 1000,   /* a light at full power: the timer counts 1,000 steps */
+    UI_FADE = 400,      /* ms from dark to bright */
+    UI_BLINK = 250,     /* ms dark, then the same time bright */
+    UI_NOTE = 150,      /* ms of sound */
+    UI_GAP = 30,        /* ms of silence after it, so that two equal notes stay two */
     UI_STABLE = 25,     /* ms without a change until we believe the button. It may bounce for 20 ms */
     UI_LONG = 1000      /* ms of a long press */
+};
+
+/* What the timers have to do right now. */
+struct ui_out {
+    uint16_t light[4];  /* 0 to UI_BRIGHT, one per block */
+    uint16_t period;    /* of the note, in steps of 1 us; 0 is silence */
 };
 
 /* Once, before the first ui_tick(). pressed: is the button down right now? */
 void ui_start(uint32_t now, int pressed);
 
 /* Every millisecond. now: millis(). pressed: the pin of the button, as it is. */
-void ui_tick(uint32_t now, int pressed);
+void ui_tick(uint32_t now, int pressed, struct ui_out *out);
+
+/* One bit per healthy block, bit 0 is the first light. A healthy block fades in,
+   a broken one blinks. Before the first call all lights are dark. */
+void ui_lights(uint32_t mask);
+
+/* One light, ms after its block became healthy or broken. */
+uint16_t ui_light(int healthy, uint32_t ms);
+
+/* One note. If another one still sounds, it waits for its turn: check asks for
+   four notes within about 15 ms, and all four should be heard. When 8 wait, a new
+   one is dropped. */
+void ui_tone(uint32_t hz);
+
+/* The period of a note in steps of 1 us, or 0 below 16 Hz (more than the 16 bits
+   of the timer) and above 20 kHz (nobody hears it). */
+uint16_t ui_period(uint32_t hz);
 
 /* The next press since the start, oldest first: 0 nothing, 1 short, 2 long. A
    long press counts as soon as the second is over, a short one when the button
