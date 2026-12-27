@@ -249,6 +249,7 @@ static void test_open(void) {
         pin = cap = w.vdda * (rand() % 101) / 100;
         if (round < 8) { w.leak = round & 1 ? 1 : -1; w.pf = 5; w.vdda = round & 2 ? 2.9 : 3.1; pin = cap = round & 4 ? w.vdda : 0; }   /* the corners */
         CHECK(rail_mv() == 0); CHECK(rail_mv() == 0);
+        CHECK(calibration_read == 0);      /* nothing to calculate, so nothing to read */
         CHECK(strange == 0);
     }
     printf("ui_hw: the lowest of 16 readings of an open pin is %.2f V at most\n", open_reads);
