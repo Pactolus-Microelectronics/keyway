@@ -176,7 +176,9 @@ class Storage(Bench):
                     for empty, real in PARTS.items():
                         out = out.replace(real, empty)
                 return out
-            self.only(row, "gone now", disguise=PARTS, change=change)
+            code, rows, text = self.run_hil(PARTS, change=change)
+            self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, [row, "voltage"]), text)  # the voltage went with it
+            self.assertRegex(text, rf"{row} +FAIL .*gone now")
 
     def test_a_heal_that_only_paints_over(self):
         """The board keeps the damage and writes a new checksum over it, so every key fits. Its answer and its list of
@@ -441,7 +443,9 @@ class Broken(Bench):
         def change(run, line):
             late.extend([1] * line.startswith(b"src"))
             return run(line).replace(b'"mv":1800', b'"mv":0').replace(b",7,", b",") if late else run(line)  # board_real() then leaves week 7 out
-        text = self.only("all acts", "1800 mV before, 0 mV now", disguise=PARTS, change=change)
+        code, rows, text = self.run_hil(PARTS, change=change)
+        self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, ["all acts", "voltage"]), text)
+        self.assertIn("1800 mV before, 0 mV now", text)
         self.assertRegex(text, r"all acts +FAIL +The board can't measure the 1\.8 V any more: the stick is off, or a contact is loose.*multimeter before you turn anything")
 
     def test_a_write_that_does_nothing(self):
@@ -623,6 +627,22 @@ class Voltage(Bench):
         self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, ["survival", "voltage"]), text)
         self.assertRegex(text, rf"(?s)\n  {self.ORDER}\..*survival +FAIL +{self.ORDER}.*voltage +FAIL +{self.ORDER}")
 
+    def test_only_the_first_answer_after_the_restart_sees_it(self):
+        """--pull: the contact comes and goes. The card is still there, and every later answer says 1,800 mV."""
+        state = []
+
+        def change(run, line):
+            if line == b"make":
+                state.append("make")
+            if line == b"dump 8" and state == ["make"] * 2:
+                state.append("restart")
+                threading.Timer(0.5, lambda: serial.world.open["COM5"].push(b'{"r":"boot"}\n')).start()
+            elif line == b"hello" and state[-1:] == ["restart"]:
+                state.append("said")
+                return run(line).replace(b'"mv":1800', b'"mv":2600')
+            return run(line)
+        self.assertRegex(self.high(["voltage"], change, args=("--port", "COM5", "--pull")), "survival +PASS")
+
     def test_pull_does_not_ask_for_the_stick_after_it(self):
         """The voltage was high for a moment. "Switch the stick on again" would be the wrong order now."""
         hellos, makes = [], []
@@ -640,7 +660,8 @@ class Voltage(Bench):
         for mv in 0, 1400:
             code, rows, text = self.run_hil(change=Firmware(lambda n: mv if n["hello"] >= 4 else 1800))
             self.assertEqual((code, rows["F-RAM ID"]), (1, "FAIL"), text)
-            self.assertRegex(text, r"F-RAM ID +FAIL .*gone now.*multimeter before you turn anything")
+            self.assertRegex(text, r"F-RAM ID +FAIL .*gone now.*HIGH voltage.*multimeter before you turn anything")
+            self.assertRegex(text, r"voltage +FAIL .*HIGH voltage.*multimeter before you turn anything")  # it was there, so it isn't "not connected"
             self.assertNotIn("look for a loose wire", text)
 
     def test_a_press_does_not_hide_a_lost_fram(self):

@@ -69,7 +69,7 @@ def supply(mv):
         return (f"{ORDER}. The board measured {mv} mV, and above 2400 mV the F-RAM can break. Pulling USB doesn't help, "
                 "because the stick feeds the F-RAM. Then unplug USB, set the stick to 1.8 V, and measure it before you use it again")
     if not mv:
-        return f"The board can't measure the 1.8 V any more: the stick is off, or a contact is loose. {MULTIMETER}"
+        return f"The board can't measure the 1.8 V any more: the stick is off, or a contact is loose. That can also hide a HIGH voltage. {MULTIMETER}"
     if mv < LOW:
         return f"{mv} mV is too low: the F-RAM needs {LOW} to {HIGH} mV. A loose contact can also make a HIGH voltage look low. {MULTIMETER}"
     return ""
@@ -314,9 +314,10 @@ class Bench:
         if mv is None:
             need(not self.real(ADC), "the board calls it real, but sends no value")
             return ABSENT, "this firmware doesn't report a voltage"
+        need(mv or not said, supply(0))  # it was there, so it isn't "not connected"
         if not mv:
             need(not self.real(ADC), "the board says that it measures, but the value is 0")
-            return ABSENT, "the board doesn't measure it" + (", so only a multimeter can say if the F-RAM is safe" if said or self.real(SPI) else "")
+            return ABSENT, "the board doesn't measure it" + (", so only a multimeter can say if the F-RAM is safe" if self.real(SPI) else "")
         return PASS, f"{mv} mV, allowed are {LOW} to {HIGH}"
 
     def origins(self, answer, right=ORIGINS):
