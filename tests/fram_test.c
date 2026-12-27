@@ -1,7 +1,8 @@
 /* Tests fram.c on a laptop, against a small model of the CY15V116QSN.
-   cc -std=c11 -Wall -Wextra -Werror -Ifirmware tests/fram_test.c firmware/fram.c firmware/rail.c -o fram_test && ./fram_test
-   Run it again with -DFRAM_HAND_MV=1800: that build believes a person with a multimeter. And with
-   -DFRAM_HAND_MV=1900: a person can also measure a wrong supply, and then the pins stay closed.
+   cc -std=c11 -Wall -Wextra -Werror -DFRAM_HAND_MV=1800 -Ifirmware tests/fram_test.c firmware/fram.c firmware/rail.c -o fram_test && ./fram_test
+   That is the build for which a person has typed the voltage. Run it again without the -D, and with
+   -DFRAM_HAND_MV=1900: nobody has typed a good voltage then, and the pins must stay closed, whatever
+   the board measures.
 
    The model is as strict as the datasheet (Infineon 002-26981 Rev. *F), and in one point
    stricter: the real chip stays write enabled after a memory write (pages 18 and 47), and
@@ -21,7 +22,7 @@ enum { SIZE = 0x200000, NEVER = -1 };
 #ifndef FRAM_HAND_MV
 #define FRAM_HAND_MV 0
 #endif
-enum { BY_HAND = FRAM_HAND_MV >= 1710 && FRAM_HAND_MV <= 1890 };
+enum { TYPED = FRAM_HAND_MV >= 1710 && FRAM_HAND_MV <= 1890 };
 static const uint8_t ID[8] = { 0x60, 0x51, 0x80, 0x06 };   /* page 108; the lowest byte comes first, page 80 */
 static uint8_t cells[SIZE];
 static struct {
@@ -78,7 +79,7 @@ uint32_t millis(void) {
     pass(1000);
     return now++;
 }
-static int supply_fine(void) { return (chip.mv >= 1710 && chip.mv <= 1890) || (BY_HAND && !chip.mv); }
+static int supply_fine(void) { return chip.mv >= 1710 && chip.mv <= 1890; }
 /* One measurement takes about 1 ms. */
 uint32_t rail_mv(void) {
     uint32_t from = chip.us, mv = chip.mv;
@@ -90,7 +91,7 @@ uint32_t rail_mv(void) {
     if (chip.noise_in) chip.noise_in--;
     else if (chip.noise_for) { chip.noise_for--; mv = chip.noise_mv; }
     else if (chip.noise_flips && chip.noise_flips++ % 2) mv = chip.noise_mv;
-    fine = (mv >= 1710 && mv <= 1890) || (BY_HAND && !mv);
+    fine = mv >= 1710 && mv <= 1890;
     chip.in_a_row = fine ? chip.in_a_row + 1 : 0;
     chip.bad_seen = !fine;
     if (!fine) chip.good = 0;
@@ -113,7 +114,7 @@ static int select_up(void) {
     return whole;
 }
 void fram_pins(int on) {
-    if (on && (!supply_fine() || chip.in_a_row < 2)) chip.broken++;     /* two good measurements in a row, or stay out */
+    if (on && (!TYPED || !supply_fine() || chip.in_a_row < 2)) chip.broken++;   /* a typed value and two good measurements in a row, or stay out */
     if (chip.selected) chip.broken++;
     if (on) chip.opened++;
     chip.pins = on;
@@ -204,7 +205,7 @@ static void check_stand_in(void) {
 /* ---- the tests ---- */
 static void test_supply(void) {
     static const struct { uint32_t mv; int talk; } t[] = {
-        { 0, BY_HAND }, { 1, 0 }, { 1709, 0 }, { 1710, 1 }, { 1800, 1 }, { 1890, 1 }, { 1891, 0 }, { 3000, 0 }, { 0xFFFFFFFF, 0 } };
+        { 0, 0 }, { 1, 0 }, { 1709, 0 }, { 1710, TYPED }, { 1800, TYPED }, { 1890, TYPED }, { 1891, 0 }, { 3000, 0 }, { 0xFFFFFFFF, 0 } };
     for (unsigned i = 0; i < sizeof t / sizeof *t; i++) {
         fresh(1);
         chip.mv = t[i].mv;
@@ -259,6 +260,25 @@ static void test_late_start(void) {
     check_stand_in();
     now += 2000;
     check_stand_in();
+}
+/* Somebody switches the stick on after the board. Shortly after is fine. Later, the board has shown
+   other cards already, so it stays with normal memory until the next start. */
+static void test_late_supply(void) {
+    fresh(1);
+    chip.dip_us = 20000;                             /* no supply for the first 20 ms */
+    fram_start();
+    CHECK(fram_real() && !chip.broken);
+    for (int seen = 0; seen < 2; seen++) {
+        fresh(1);
+        chip.dip_us = 60000; chip.dip_seen = seen;
+        fram_start();
+        CHECK(!fram_real() && !chip.opened && !chip.bytes);
+        now += 1000; chip.us += 1000000;             /* the supply is perfect now */
+        check_stand_in();
+        CHECK(!chip.opened);
+        restart();                                   /* the black button */
+        CHECK(fram_real());
+    }
 }
 /* 1,000 random blocks at three places, one of them across the end. A second copy
    of the whole chip says what must be in every cell. */
@@ -390,7 +410,7 @@ static void one_show(int *good) {
     }
 }
 static void test_noise(void) {
-    static const uint32_t wrong[] = { 1950, 900, BY_HAND ? 1 : 0 };
+    static const uint32_t wrong[] = { 1950, 900, 0 };
     int all, good = 1;
     fresh(1);
     chip.noise_in = 1000;                            /* how many measurements are there? */
@@ -676,10 +696,31 @@ static void test_lost(uint32_t mv, uint8_t id) {
     CHECK(fram_real());
 }
 
+/* Nobody typed a voltage. Then a perfect measurement opens nothing, not even after an hour. */
+static void test_nobody_typed(void) {
+    for (int noise = 0; noise < 2; noise++) {
+        fresh(1);
+        chip.noise_flips = noise; chip.noise_mv = 1950;
+        for (int i = 0; i < 3; i++) {
+            fram_start();
+            idle_for(20000);
+            check_stand_in();
+            CHECK(!chip.opened && !chip.bytes && !fram_id());
+            restart();
+        }
+    }
+}
+static int the_end(void) {
+    printf("fram (typed: %d mV): %d checks, %d wrong\n", FRAM_HAND_MV, checks, failed);
+    return failed != 0;
+}
+
 int main(void) {
     test_supply();
+    if (!TYPED) { test_nobody_typed(); return the_end(); }
     test_id();
     test_late_start();
+    test_late_supply();
     for (int forgets = 0; forgets < 2; forgets++) { test_blocks(forgets); test_power_cut(forgets); test_only_the_stm32_restarts(forgets); }
     test_wrap();
     test_noise();
@@ -694,7 +735,6 @@ int main(void) {
     test_reboot();
     test_lost(1800, 0x00);
     test_lost(1891, 0x80);
-    test_lost(BY_HAND ? 1 : 0, 0x80);
-    printf("fram (%s): %d checks, %d wrong\n", BY_HAND ? "supply measured by hand" : "supply must be measured", checks, failed);
-    return failed != 0;
+    test_lost(0, 0x80);
+    return the_end();
 }

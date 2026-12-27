@@ -2,7 +2,7 @@
 
    The chip is a CY15V116QSN. Pages are from Infineon's datasheet 002-26981 Rev. *F.
    It works from 1.71 to 1.89 V (page 93). Above 2.4 V it can be damaged (page 92),
-   so nothing here opens the pins before the supply is known to be right.
+   so nothing here opens the pins before two locks are open: see below.
 
    Without a chip that gives the right ID, 16 KB of normal memory take its place.
    With one, that memory keeps a copy of the first 16 KB, which is all that Keyway
@@ -21,18 +21,17 @@ static int real;                 /* the F-RAM holds the cards */
 static int open;                 /* the pins are ours, and the level shifter is on */
 static uint32_t gaps;            /* how often we had to let go of the pins */
 
-/* THE RULE FOR THE SUPPLY. Only a measured 1,710 to 1,890 mV opens the pins (rail.h).
-   rail_mv() says 0 when nothing measures it. Then only a person with a multimeter
-   can know, and gives the value: bash flash.sh --i-measured 1.80
-   A wrong value always means no, also in that build. And when a driver measures the
-   supply, that build doesn't link any more: see rail_mv() in board_hw.c. */
-static int supply_ok(void) {
-    uint32_t mv = rail_mv();
-#ifdef FRAM_HAND_MV
-    if (mv == 0) mv = FRAM_HAND_MV;
+/* TWO LOCKS, and the pins open only when both are open.
+   1. A person has measured the supply at the F-RAM with a multimeter on that day, and has typed the
+      value: bash flash.sh --i-measured 1.80. Without it nobody has, and FRAM_HAND_MV is 0.
+   2. The board measures 1,710 to 1,890 mV right now (rail.h). 0 means "not measured", and that is a no:
+      the typed value never stands in for it.
+   The board can't replace the person: some bad supplies look good to it (rail.h). And the person can't
+   replace the board: a wire can come loose a minute later. */
+#ifndef FRAM_HAND_MV
+#define FRAM_HAND_MV 0
 #endif
-    return rail_ok(mv);
-}
+static int supply_ok(void) { return rail_ok(FRAM_HAND_MV) && rail_ok(rail_mv()); }
 
 /* Reads the ID, 8 bytes, the lowest one first (page 80). No waiting clocks before
    it: that is the factory setting (page 28). All bits 0 or 1 mean that nothing is there. */

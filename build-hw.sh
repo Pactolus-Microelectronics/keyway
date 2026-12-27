@@ -3,10 +3,10 @@
 # The same as build.sh, with board_hw.c in place of board_emu.c.
 # That file holds your cards. It stays on this computer; git ignores it.
 #
-# --i-measured 1.80: for a board that can't measure the F-RAM's supply itself.
-# Without it, such a board never drives the F-RAM's pins. Give the value that
-# your multimeter shows at the F-RAM. More than 1.89 V can destroy it.
-# This option goes away as soon as ui_hw.c is in the list of files below.
+# --i-measured 1.80: the first of two locks in front of the F-RAM. Measure its
+# supply with a multimeter today, and type the value. Without it, this firmware
+# never opens the F-RAM's pins, whatever the board measures. The second lock is
+# the board: it opens them only while it measures 1.71 to 1.89 V too.
 #
 # --h6: not the show, but the test of the wires at the F-RAM's place, step H6:
 # firmware/h6.elf. Only for a board WITHOUT the F-RAM. See firmware/h6.c.
@@ -50,10 +50,11 @@ PY=python3; $PY -c "" 2>/dev/null || PY=python
 $PY make_cards.py
 (cd ffi && cargo rustc --release --target thumbv7em-none-eabihf --crate-type staticlib $KW_STD)
 arm-none-eabi-gcc $F $SUPPLY \
-  firmware/startup.s firmware/main.c firmware/uart.c firmware/board_hw.c firmware/fram.c firmware/rail.c ffi/target/thumbv7em-none-eabihf/release/libkw.a -lgcc -o $ELF || {
-  [ -z "$SUPPLY" ] || echo "If you read \"multiple definition of rail_mv\" above: this firmware measures the supply itself. Leave --i-measured out."
-  exit 1
-}
+  firmware/startup.s firmware/main.c firmware/uart.c firmware/board_hw.c firmware/fram.c firmware/rail.c ffi/target/thumbv7em-none-eabihf/release/libkw.a -lgcc -o $ELF
 arm-none-eabi-size $ELF
-[ -z "$SUPPLY" ] || echo "ATTENTION: this firmware can't measure. It believes you that the F-RAM has $2 V, also when that changes later."
+if [ -n "$SUPPLY" ]; then
+  echo "You typed $2 V, so the first lock of the F-RAM is open. That counts for today: on another day, measure again and type the new value."
+else
+  echo "Nobody typed a voltage, so the F-RAM stays locked, and normal memory takes its place."
+fi
 fi

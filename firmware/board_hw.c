@@ -132,8 +132,8 @@ const char *board_real(void) {
 
    On:  select is high, the other pins are ready, then OE goes high.
    Off: OE goes low, then the pins let go.
-   Only fram.c calls this, and only with 1 after somebody measured a good supply. The chip
-   works up to 1.89 V and can break above 2.4 V.
+   Only fram.c calls this, and with 1 only when a person has typed a good voltage and the board
+   measures a good one. The chip works up to 1.89 V and can break above 2.4 V.
 
    Port B also holds PB3 and PB4, two pins of the programmer, and the wires of the
    audio chip. So only our own bits change. There are no pull resistors here,
@@ -187,13 +187,7 @@ STUB void lights(uint32_t mask) { (void)mask; }
 STUB void tone(uint32_t hz) { (void)hz; }
 STUB int button(void) { return 0; }
 STUB int button_held(void) { return 0; }
-/* Nobody measures the supply. With --i-measured (see fram.c) this function isn't weak: as soon
-   as a driver defines rail_mv() too, the linker stops. So a driver's 0, "the measurement failed",
-   can never count as permission. */
-#ifndef FRAM_HAND_MV
-STUB
-#endif
-uint32_t rail_mv(void) { return 0; }
+STUB uint32_t rail_mv(void) { return 0; }     /* not measured, so the F-RAM stays off: see fram.c */
 STUB void screen(const char *top, const char *big) { (void)top; (void)big; }
 STUB void board_idle(void) { fram_idle(); }   /* a driver that has its own must call fram_idle() too */
 STUB int stick_read(uint32_t at, uint8_t *to, uint32_t n) { (void)at; (void)to; (void)n; return -1; }

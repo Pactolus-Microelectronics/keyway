@@ -1,6 +1,10 @@
 /* Runs the real firmware/board_hw.c on a laptop, together with fram.c: the F-RAM's wires, and the
    list of what is real. pins_model.h stands in for the registers and judges every write.
-   cc -std=c11 -Wall -Wextra -Werror -Ifirmware tests/pins_test.c firmware/fram.c firmware/rail.c -o pins_test && ./pins_test */
+   cc -std=c11 -Wall -Wextra -Werror -DFRAM_HAND_MV=1800 -Ifirmware tests/pins_test.c firmware/fram.c firmware/rail.c -o pins_test && ./pins_test
+   Run it again without the -D: nobody has typed a voltage then, and the shifter never goes on. */
+#ifndef FRAM_HAND_MV
+#define FRAM_HAND_MV 0
+#endif
 #include "pins_model.h"
 #include <string.h>
 #define millis board_millis                  /* the test has its own clock and its own supply */
@@ -32,7 +36,7 @@ uint32_t rail_last_(void) { return last; }
 int ui_real_(void) { return ui; }
 static int good(uint32_t v) { return v >= 1710 && v <= 1890; }
 static int wire_supply_ok(void) { return good(mv); }
-static int wire_allowed(void) { return good(seen); }
+static int wire_allowed(void) { return good(FRAM_HAND_MV) && good(seen); }
 static void wire_select(int on) {
     if (on) { n = 0; op = 0; return; }
     if (op == 0x06) enabled = 1;
@@ -68,9 +72,9 @@ static void check_released(void) {
     CHECK(port.moder >> 24 == 0);
 }
 static void test_no_supply(void) {
-    static const uint32_t t[] = { 0, 1, 1709, 1891, 1950, 3000, 0xFFFFFFFF };
+    static const uint32_t t[] = { 0, 1, 1709, 1891, 1950, 3000, 0xFFFFFFFF, 1710, 1800, 1890 };
     uint8_t b[4];
-    for (unsigned i = 0; i < sizeof t / sizeof *t; i++) {
+    for (int i = 0; i < (good(FRAM_HAND_MV) ? 7 : 10); i++) {     /* nobody typed a voltage: the good ones open nothing either */
         start(t[i]);
         fram_id(); fram_read(0, b, 4); fram_write(0, b, 4);
         CHECK_RULES();
@@ -119,6 +123,7 @@ static void test_real(void) {
     const char *text;
     char before[40];
     for (int i = 0; i < 8; i++) {
+        if (i & 1 && !good(FRAM_HAND_MV)) continue;
         start(i & 1 ? 1800 : 0);
         last = i & 2 ? 1800 : 0;
         ui = i & 4;
@@ -138,9 +143,8 @@ static void test_real(void) {
 
 int main(void) {
     test_no_supply();
-    test_good_supply();
-    test_supply_lost();
+    if (good(FRAM_HAND_MV)) { test_good_supply(); test_supply_lost(); }
     test_real();
-    printf("pins: %d checks, %d wrong\n", checks, failed);
+    printf("pins (typed: %d mV): %d checks, %d wrong\n", FRAM_HAND_MV, checks, failed);
     return failed != 0;
 }
