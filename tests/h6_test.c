@@ -88,6 +88,7 @@ static void check_step(int n) {
     CHECK(wire(11) == want[n].oe && wire(12) == want[n].select && wire(13) == want[n].clock && wire(15) == want[n].data);
     CHECK((shine() & (n == 7 ? 7 : 15)) == want[n].lights);
     CHECK(!strncmp(said, title, strlen(title)) && strstr(said, want[n].word) && strstr(said, "F-RAM must NOT be in"));
+    CHECK(n || (strstr(said, "PC1") && strstr(said, "no capacitor")));   /* it can hide a voltage that is too high: rail.h */
     CHECK(!broken);
     if (broken) printf("   rule in line %d, step %d\n", why, n);
 }
