@@ -1,5 +1,5 @@
 /* The real board: an STM32F407G Discovery. This file starts it, counts the
-   milliseconds, blinks the green light and holds the four wires of the F-RAM.
+   milliseconds, blinks the green light and holds the wires of the F-RAM.
    What goes over these wires, and when, is in fram.c. Without an F-RAM, 16 KB of
    normal memory take its place, so the whole show runs before anybody has
    soldered a wire.
@@ -10,12 +10,20 @@
      PM0214     Cortex-M4 programming manual, rev 10
      UM1472     the Discovery board, rev 9
      ES0182     errata, rev 19
+   and from TI, for the level shifter (its marking can't be read, so both kinds must work):
+     SCES642L   TXS0108E
+     SCES643L   TXB0108
 
    The chip starts at 16 MHz from its internal clock, with 0 wait states for the
    flash (RM0090, page 81). We leave both as they are: uart.c counts on 16 MHz. */
 #include "board.h"
 #include "fram.h"
+#ifndef REG                                   /* tests/pins_model.h puts its model here */
 #define REG(a) (*(volatile uint32_t *)(a))
+#define DSB() __asm volatile ("dsb" ::: "memory")
+/* At least this many microseconds: one turn of the loop takes 3 cycles or more. */
+static void PAUSE(uint32_t us) { us *= 6; __asm volatile ("1: subs %0, #1\n bne 1b" : "+l" (us) :: "cc"); }
+#endif
 #define RCC_AHB1ENR REG(0x40023830)
 #define RCC_APB1ENR REG(0x40023840)
 #define GPIOA_PUPDR REG(0x4002000C)
@@ -75,7 +83,7 @@ void SysTick_Handler(void) {
     uint32_t t = ms + 1;
     ms = t;
     ui_board_ms(t);
-    __asm volatile ("dsb" ::: "memory");      /* finish the write before we return (ES0182, 2.1.3) */
+    DSB();                                    /* finish the write before we return (ES0182, 2.1.3) */
 }
 uint32_t millis(void) { return ms; }
 
@@ -96,36 +104,50 @@ uint32_t millis(void) { return ms; }
    then say that the four lights of the show are real too. */
 const char *board_real(void) { return fram_real() ? "[5,6,8,11,12]" : "[5,8,11,12]"; }
 
-/* ---- the four wires of the F-RAM: PB12 select, PB13 clock, PB14 in, PB15 out ----
-   After a reset they are inputs that drive nothing, and they stay so until fram.c
-   knows that the supply is right. The chip works up to 1.89 V and can break above
-   2.4 V, and nobody can trust a level shifter whose 1.8 V side has no power.
+/* ---- the wires of the F-RAM: PB12 select, PB13 clock, PB14 in, PB15 out ----
+   A level shifter stands between them and the chip, and PB11 is its switch (OE). While
+   OE is low, no signal passes. TI wants it low until both supplies are stable (SCES642L,
+   8.3). A resistor to ground holds it low during a reset, and from the start on we do.
+
+   On:  select is high, the other pins are ready, then OE goes high.
+   Off: OE goes low, then the pins let go.
+   Only fram.c calls this, and only with 1 after somebody measured a good supply. The chip
+   works up to 1.89 V and can break above 2.4 V.
+
    Port B also holds PB3 and PB4, two pins of the programmer, and the wires of the
    audio chip. So only our own bits change. There are no pull resistors here,
    because they would work against some kinds of level shifters. */
+enum { OE = 11, SELECT = 12 };
 void fram_pins(int on) {
+    RCC_AHB1ENR |= 1u << 1;                   /* clock for port B */
+    RCC_APB1ENR |= 1u << 14;                  /* clock for SPI2 (RM0090, page 186) */
+    (void)RCC_APB1ENR;                        /* wait until both have arrived (ES0182, 2.2.13) */
+
+    GPIOB_BSRR = 1u << (OE + 16);             /* off, also when we are about to go on */
+    GPIOB_MODER = (GPIOB_MODER & ~(3u << 2 * OE)) | 1u << 2 * OE;
+    PAUSE(1);                                 /* it takes up to 0.41 us (SCES642L, page 10; SCES643L, page 10) */
     if (!on) {
         GPIOB_MODER &= ~(0xFFu << 24);        /* four inputs first, then the SPI off */
         SPI2_CR1 = 0;
         return;
     }
-    RCC_AHB1ENR |= 1u << 1;                   /* clock for port B */
-    RCC_APB1ENR |= 1u << 14;                  /* clock for SPI2 (RM0090, page 186) */
-    (void)RCC_APB1ENR;                        /* wait until both have arrived (ES0182, 2.2.13) */
 
-    GPIOB_BSRR = 1u << 12;                    /* select is high BEFORE it becomes an output: no false command */
-    GPIOB_MODER = (GPIOB_MODER & ~(3u << 24)) | 1u << 24;
+    GPIOB_BSRR = 1u << SELECT;                /* select is high BEFORE it becomes an output: no false command */
+    GPIOB_MODER = (GPIOB_MODER & ~(3u << 2 * SELECT)) | 1u << 2 * SELECT;
 
     /* RM0090, pages 912 and 913: we are the master (bit 2), the clock is 16 MHz / 16 = 1 MHz
        (bits 3 to 5 = 3), our own select pin (8, 9), on (6). Bits 0 and 1 stay 0: mode 0. */
     SPI2_CR1 = 1u << 9 | 1u << 8 | 1u << 6 | 3u << 3 | 1u << 2;
     GPIOB_AFRH = (GPIOB_AFRH & ~(0xFFFu << 20)) | 0x555u << 20;   /* 5 = SPI2 (DS8626 rev 12, table 9, page 65) */
     GPIOB_MODER = (GPIOB_MODER & ~(0x3Fu << 26)) | 0x2Au << 26;   /* and now the SPI gets its three pins */
+
+    GPIOB_BSRR = 1u << OE;                    /* last of all */
+    PAUSE(1);                                 /* a TXB0108 needs up to 1 us (SCES643L, page 10) */
 }
 void fram_select(int on) {
     /* The last bit is still on the wire when its byte has arrived (RM0090, page 888). */
     for (uint32_t tries = 1000; SPI2_SR & 1u << 7 && tries; tries--) { }
-    GPIOB_BSRR = on ? 1u << (12 + 16) : 1u << 12;
+    GPIOB_BSRR = on ? 1u << (SELECT + 16) : 1u << SELECT;
 }
 /* A byte takes 8 us. The limit is only there so that nothing can stop the board. */
 uint8_t fram_swap(uint8_t out) {

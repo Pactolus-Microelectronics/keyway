@@ -17,7 +17,9 @@
 void fram_start(void);
 int fram_real(void);             /* 1: the F-RAM holds the cards. 0: normal memory does */
 
-void fram_pins(int on);          /* 1: take the four pins, select line high first. 0: let go of all four */
+/* 1: take the four pins, select line high first, then switch the level shifter on.
+   0: switch it off, then let go of the four pins. Works at any time, also as the first call. */
+void fram_pins(int on);
 void fram_select(int on);        /* the select line: 1 is low, a command begins; 0 is high, it ends */
 uint8_t fram_swap(uint8_t out);  /* one byte goes out while another one comes in */
 #endif

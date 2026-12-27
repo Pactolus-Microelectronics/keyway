@@ -35,7 +35,7 @@ static struct {
     uint32_t n, at;                  /* bytes in this conversation; the next cell */
     uint8_t op;
     int broken;                      /* rules that fram.c broke */
-    uint32_t pin_changes, bytes;
+    uint32_t opened, bytes;          /* how often the pins opened; all bytes on the wire */
 } chip;
 static uint32_t now = 1;
 
@@ -46,8 +46,8 @@ uint32_t rail_mv(void) { if (!chip.good && supply_fine()) chip.good = now; retur
 void fram_pins(int on) {
     if (on && !supply_fine()) chip.broken++;
     if (chip.selected) chip.broken++;
+    if (on) chip.opened++;
     chip.pins = on;
-    chip.pin_changes++;
 }
 void fram_select(int on) {
     if (!chip.pins || on == chip.selected) chip.broken++;
@@ -133,10 +133,10 @@ static void test_supply(void) {
         CHECK(fram_real() == t[i].talk);
         CHECK(!chip.broken);
         if (t[i].talk) { CHECK(fram_id() == 0x06805160); continue; }
-        CHECK(!chip.pin_changes && !chip.bytes);     /* not one pin was touched */
+        CHECK(!chip.opened && !chip.bytes);          /* the pins stayed closed */
         CHECK(fram_id() == 0);
         check_stand_in();
-        CHECK(!chip.pin_changes);
+        CHECK(!chip.opened);
     }
 }
 static void test_id(void) {

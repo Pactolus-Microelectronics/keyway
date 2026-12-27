@@ -2,7 +2,7 @@
 
    The chip is a CY15V116QSN. Pages are from Infineon's datasheet 002-26981 Rev. *F.
    It works from 1.71 to 1.89 V (page 93). Above 2.4 V it can be damaged (page 92),
-   so nothing here moves a pin before the supply is known to be right.
+   so nothing here opens the pins before the supply is known to be right.
 
    Without a chip that gives the right ID, 16 KB of normal memory take its place.
    With one, that memory keeps a copy of the first 16 KB, which is all that Keyway
@@ -80,6 +80,7 @@ static int holds(uint32_t at, const uint8_t *what, uint32_t n) {
 
 void fram_start(void) {
     uint32_t t = millis(), wait = 10;           /* ms for the supply to rise */
+    fram_pins(0);                               /* from the first moment on, we hold the level shifter off */
     real = 0;
     id = 0;
     while (millis() - t < wait) { }
