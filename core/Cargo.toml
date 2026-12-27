@@ -1,0 +1,11 @@
+[package]
+name = "keyway"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Repairs the fast-profile part of a DDR5 SPD card: one format from the other. no_std, no heap, no unsafe."
+[dependencies]
+open-fast-profile = { version = "0.1.0", path = "../../open-fast-profile/rust" }
+[dev-dependencies]
+spdr = { version = "0.1.2", default-features = false }
+[workspace]

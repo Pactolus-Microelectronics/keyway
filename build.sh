@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Builds the firmware for the emulated board, and the card files (make_cards.py).
+# Needs: rustup target add thumbv7em-none-eabihf, and arm-none-eabi-gcc.
+set -e
+cd "$(dirname "$0")"
+python3 make_cards.py
+(cd ffi && cargo rustc --release --target thumbv7em-none-eabihf --crate-type staticlib $KW_STD)
+F="-mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16"
+arm-none-eabi-gcc $F -Os -Wall -Wextra -Werror -ffunction-sections -fno-builtin -nostdlib -nostartfiles -T firmware/link.ld -Wl,--gc-sections,-z,noexecstack \
+  firmware/startup.s firmware/main.c firmware/uart.c firmware/board_emu.c ffi/target/thumbv7em-none-eabihf/release/libkw.a -lgcc -o firmware/keyway-emu.elf
+arm-none-eabi-size firmware/keyway-emu.elf

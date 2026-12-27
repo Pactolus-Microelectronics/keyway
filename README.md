@@ -1,0 +1,82 @@
+# Keyway
+
+A repair tool for the ID card (SPD) of a DDR5 RAM stick. It reads the fast profiles
+(Intel XMP 3.0 and AMD EXPO), proves which blocks are healthy, heals a damaged block
+from its healthy twin, and writes both formats from one small open text file.
+
+That file format is [Open Fast Profile](https://github.com/Pactolus-Microelectronics/open-fast-profile)
+(OFP). Keyway is its first user.
+
+## Start
+
+You need Python 3.9 or newer. Nothing else for the first two lines.
+
+| What | Command | On Windows, double-click |
+| --- | --- | --- |
+| Open the console | `python keyway.py start` | `start.bat` |
+| Break 5 random bytes | `python keyway.py break` | `break.bat` |
+| Repair them | `python keyway.py heal` | `heal.bat` |
+| Rebuild from the box numbers | `python keyway.py box` | |
+| Save the card as an OFP file | `python keyway.py file --save my.ofp.toml` | |
+| Write an OFP file as XMP and EXPO | `python keyway.py write my.ofp.toml` | |
+| Make a card | `python keyway.py make "HOCAM" --speed 6000` | |
+| Use the real board | `python keyway.py start --port COM5` (first: `pip install pyserial`) | |
+| Use the emulated ARM chip | `python keyway.py start --emu` (needs QEMU) | |
+
+Keep the first window open and run the other commands in a second one.
+
+## What is inside
+
+| Folder | Content |
+| --- | --- |
+| `core/` | The Rust core that heals cards. It uses the crate `open-fast-profile`. No heap, no unsafe code |
+| `ffi/` | Its C interface, described in `firmware/keyway.h` |
+| `firmware/` | `main.c` (the acts), `uart.c` (USART2 with interrupts), `board.h`, `board_emu.c` |
+| `console/` | The page. `core.js` is the same Rust core, compiled for the browser |
+| `keyway.py` | Connects the board, the page and the terminal |
+| `make_cards.py` | Puts the cards into the firmware and the page |
+| `tests/` | `compare.py`: does the chip answer exactly like the page? |
+
+## What is left for the real board
+
+Write `firmware/board_hw.c` with the functions of `board.h`, and link it in place of
+`board_emu.c`. Start with `fram_id`, `fram_read` and `fram_write` over SPI2. `main.c`, `uart.c` and
+the Rust core stay the same. `board_real` returns the syllabus weeks whose hardware is real,
+for example `"[3,5,6,8,11,12]"`; the page then shows them as real.
+
+## The text protocol (115200 baud, one line each)
+
+| Send | Answer |
+| --- | --- |
+| `hello`, `map` | who the board is, which cards it holds |
+| `dump 8` | the 1,024 bytes of a place in the F-RAM; 8 is the stick |
+| `plug 3` | copies card 3 to the stick |
+| `read` | the card, decoded by spdr |
+| `check` | the four calculated and stored checksums |
+| `poke 854 91` | writes one byte (640 to 959) |
+| `heal` | what was broken, healed, and left |
+| `src`, then `src speed = 6000` and so on | starts an OFP file, then adds one line at a time |
+| `write` | writes that file on the stick, and says where each of the 320 bytes came from |
+| `make` | the same, on a new card without a maker or a serial number |
+| `file` | the stick as an OFP file |
+
+Lines that start with `~` show the work: F-RAM access, checksums, lights, tones, interrupts.
+
+## Tested, and not tested
+
+- `core/`: 8 tests on x86-64 Linux with rustc 1.97.1. Every possible change of a single byte in
+  the 320 bytes is noticed in the right block, and 20,000 randomly damaged cards never cause a crash.
+- Firmware: 1,358 commands on QEMU's Cortex-M4 gave the same 6,055 lines as the browser version,
+  apart from the processor's own ID.
+- **Not tested:** the real STM32F407, the F-RAM, the level shifter, any wire, Windows, the `.bat`
+  files, and a real serial port. No PC has started with a card made here.
+- In the emulator the F-RAM is ordinary memory, and the lights and the piezo do nothing.
+
+## Licences
+
+Code: Apache-2.0. `cards/teamgroup-6000.spd` comes from
+[ddr5-spd-recovery](https://github.com/ubihazard/ddr5-spd-recovery) (MIT, copyright Ubihazard), with
+the serial number and maker notes cleared.
+
+You can add cards of your own: put them in a folder outside the repository, name it in `KEYWAY_CARDS`,
+and run `python make_cards.py`. They never enter git.
