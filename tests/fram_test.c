@@ -80,11 +80,13 @@ uint32_t millis(void) {
     return now++;
 }
 static int supply_fine(void) { return chip.mv >= 1710 && chip.mv <= 1890; }
+static uint32_t unseen, longest;         /* bytes since the last measurement; the most of them */
 /* One measurement takes about 1 ms. */
 uint32_t rail_mv(void) {
     uint32_t from = chip.us, mv = chip.mv;
     int fine;
     after_bad();
+    unseen = 0;
     chip.measured++;
     pass(1000);
     if (dip(from, chip.us, 0, !chip.dip_seen)) mv = 1;
@@ -137,6 +139,7 @@ uint8_t fram_swap(uint8_t out) {
     if (!chip.pins || !chip.selected || !supply_fine()) chip.broken++;
     if (!stands && now - chip.good < 2) chip.broken++;     /* silence for 450 us (pages 14 and 107). Only 2 ticks are surely 1 ms */
     chip.bytes++;
+    if (++unseen > longest) longest = unseen;
     if (chip.good_bytes) chip.good_bytes--;
     else if (chip.loose_bytes) { chip.loose_bytes--; loose = 1; out = 0xFF; }
     if (!chip.cut) chip.power = chip.enabled = 0;
@@ -305,6 +308,20 @@ static void test_blocks(int forgets) {
     CHECK(across > 20);                              /* the end was really tried */
     CHECK(!memcmp(want, cells, SIZE));               /* and nothing else was touched */
     CHECK(fram_real() && !chip.broken);
+}
+/* The start reads all 16 KB, which takes 0.3 s. In that time too, somebody looks after the supply: at least after
+   every 1 KB and the few bytes of a command, 8 ms. */
+static void test_long_start(void) {
+    fresh(0);
+    longest = 0;
+    restart();
+    CHECK(fram_real() && chip.bytes > 2 * 16 * 1024 && longest <= 1024 + 32);
+    /* The supply goes away in the middle. Then the pins are off after 8 ms. */
+    fresh(0);
+    chip.dip_at = 200000; chip.dip_us = 100000000;
+    longest = 0;
+    restart();
+    CHECK(!fram_real() && !chip.pins && longest <= 1024 + 32);
 }
 static void test_wrap(void) {
     static const uint8_t a[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
@@ -723,6 +740,7 @@ int main(void) {
     test_late_start();
     test_late_supply();
     for (int forgets = 0; forgets < 2; forgets++) { test_blocks(forgets); test_power_cut(forgets); test_only_the_stm32_restarts(forgets); }
+    test_long_start();
     test_wrap();
     test_noise();
     for (int i = 0; i < 4; i++) test_dip(i & 1, i & 2 ? 0xFF : 0);

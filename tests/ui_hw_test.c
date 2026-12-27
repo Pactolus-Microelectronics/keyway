@@ -42,6 +42,7 @@ static struct {
     enum { NONE, THERE, HANGS } screen;
     uint32_t disturbed[3]; int by;         /* these conversions are wrong by that many steps */
     double rail, vdda, drift, leak, pf, ohm, noise; uint32_t calibration;     /* drift: volt per ms of VDDA */
+    double down, up;                       /* the resistors in the chip: 30 to 50 kOhm (DS8626, table 48) */
 } w;
 static double pin, cap;                    /* voltage of the pin and of the ADC's capacitor */
 static double vref_on = -1, adc_on = -1, sampled = -1, done = -1;  /* when: VREFINT on, ADC on, end of sampling, end of conversion */
@@ -49,6 +50,8 @@ static uint32_t result, channel; static int calibration_read, starts, fresh;
 static uint32_t used3[2], used4[2];        /* PSC and ARR that the timers really use: only an update event takes them over */
 /* Of an open pin: the highest reading, and the highest "lowest of the 16". Only the lowest counts (rail.c). */
 static double lowest, open_lowest, open_single; static int in_row;
+static double pulled_up;                   /* the highest voltage of the pin while the pull-up is on, compared with VDDA */
+static int ups;                            /* readings with the pull-up in front of them */
 
 static uint32_t mode(void) { return pc[0] >> 2 & 3; }                /* 0 input, 3 analog */
 static uint32_t pull(void) { return pc[3] >> 2 & 3; }                /* 1 up, 2 down; in analog mode both are off */
@@ -59,11 +62,13 @@ static void pin_live(double dt, int together) {
     double pf = w.pf + (together ? 4 : 0), g = 0, mA = w.leak / 1000;
     if (w.loose && rand() % 200 == 0) off = !off;
     if (w.wire && !(w.loose && off)) { double k = w.ohm > .05 ? w.ohm : .05; g += 1 / k; mA += w.rail / k; }
-    if (mode() == 0 && pull() == 2) g += 1 / 50.;                    /* the weakest pull-down */
-    if (mode() == 0 && pull() == 1) { g += 1 / 40.; mA += w.vdda / 40; }
+    if (mode() == 0 && pull() == 2) g += 1 / w.down;
+    if (mode() == 0 && pull() == 1) { g += 1 / w.up; mA += w.vdda / w.up; }
     pin = (pin + mA * dt / pf) / (1 + g * dt / pf);                  /* mA * ns = pC, and kOhm * pF = ns */
     if (pin < 0) pin = 0;
-    if (pin > w.vdda) pin = w.vdda;
+    double top = w.wire && w.rail > w.vdda ? w.rail : w.vdda;        /* only a wire can lift it above VDDA */
+    if (pin > top) pin = top;
+    if (mode() == 0 && pull() == 1 && pin - w.vdda > pulled_up) pulled_up = pin - w.vdda;
     if (together) { cap = pin; if (mode() != 3) strange++; }
 }
 static void end_of_sampling(void) {
@@ -111,6 +116,7 @@ static void sample(void) {
     channel = adc[13] & 31;
     double t = 125. * (channel >= 10 ? cycles[adc[3] >> 3 * (channel - 10) & 7] : cycles[adc[4] >> 3 * channel & 7]);
     if (adc_on < 0 || ns - adc_on < 3000 || done >= 0 || sampled >= 0) strange++;        /* start-up 3 us; one after the other */
+    if (channel == 11) ups += pull() == 1;
     if (channel == 11) pin = cap = (pin * w.pf + cap * 4) / (w.pf + 4);                  /* both share their charge */
     else if (channel != 17 || vref_on < 0 || ns - vref_on < 10000 || t < 10000) strange++;   /* start-up 10 us, sampling 10 us */
     sampled = ns + t;
@@ -152,9 +158,9 @@ static void power_up(void) {
     pa[0] = 0xA8000000 | 0xA0; pa[3] = 0x64000040;  /* the programmer's pins and USART2 */
     pc[0] = 1u << 0 | 2u << 18; pc[3] = 1u << 18; pc[8] = 0x50000005; pd[0] = 1u << 4; pd[3] = 1u << 4; pd[9] = 0x00001234;
     t3[11] = t4[11] = 0xFFFF;
-    memset(&w, 0, sizeof w); w.vdda = 3; w.pf = 15; w.calibration = 1502; w.noise = 2;
+    memset(&w, 0, sizeof w); w.vdda = 3; w.pf = 15; w.calibration = 1502; w.noise = 2; w.down = 50; w.up = 40;
     ns = 0; masked = strange = 0; masked_longest = 0; pin = cap = 0; vref_on = adc_on = sampled = done = -1; calibration_read = starts = in_row = fresh = sends = 0;
-    ready = 0; last_mv = 0; clock_ms = 0;
+    ready = 0; last_mv = 0; clock_ms = 0; ups = 0; pulled_up = -9;
     used3[0] = used4[0] = 0; used3[1] = used4[1] = 0xFFFF;
 }
 static void board(void) { power_up(); ui_board_start(); pass(1e6); }
@@ -258,7 +264,7 @@ static void test_voltage(void) {
     w.look = 0;
     double t = ns; rail_mv(); CHECK(ns - t < 3e6);
     /* board_real() asks for the last value, and doesn't measure again. */
-    starts = 0; { uint32_t mv = rail_mv(); CHECK(rail_last() == mv); CHECK(mv > 0); } CHECK(starts == 2 * RAIL_SAMPLES);
+    starts = ups = 0; { uint32_t mv = rail_mv(); CHECK(rail_last() == mv); CHECK(mv > 0); } CHECK(starts == 4 * RAIL_SAMPLES); CHECK(ups == RAIL_SAMPLES);
     /* An old answer from a conversion that came too late is never taken for a new one. */
     result = 4095; done = ns; { uint32_t mv = rail_mv(); CHECK(mv > 1795 && mv < 1805); } CHECK(strange == 0);
     /* At once after the start. */
@@ -270,18 +276,20 @@ static void test_voltage(void) {
 /* fram.c asks before and after every access, and a single 0 or wrong value puts the F-RAM out of use until
    the next start. So one disturbed reading must not decide anything, whichever it is and however far off. */
 static void test_noise(void) {
-    enum { ONE = 2 * RAIL_SAMPLES };   /* conversions of one measurement */
+    enum { ONE = 2 * RAIL_SAMPLES };   /* conversions of one measurement. A good voltage takes two: pull-down, pull-up */
     static const int by[6] = { -4095, -300, -100, 100, 300, 4095 };
-    for (uint32_t k = 1; k <= ONE; k++) for (int i = 0; i < 6; i++) {
+    for (uint32_t k = 1; k <= 2 * ONE; k++) for (int i = 0; i < 6; i++) {
         board(); w.wire = 1; w.rail = 1.8; w.disturbed[0] = k; w.by = by[i];
         uint32_t mv = rail_mv();
-        CHECK(mv >= 1790 && mv <= 1810); CHECK(rail_last() == mv); CHECK(starts <= 2 * ONE); CHECK(strange == 0);
+        CHECK(mv >= 1790 && mv <= 1810); CHECK(rail_last() == mv); CHECK(starts <= (k <= ONE ? 3 : 4) * ONE); CHECK(strange == 0);
     }
     /* Two measurements in a row may fail, three are a real problem. */
     board(); w.wire = 1; w.rail = 1.8; w.by = 1000; w.disturbed[0] = 5; w.disturbed[1] = ONE + 7;
-    { uint32_t mv = rail_mv(); CHECK(mv >= 1795 && mv <= 1805); CHECK(starts == 3 * ONE); }
+    { uint32_t mv = rail_mv(); CHECK(mv >= 1795 && mv <= 1805); CHECK(starts == 4 * ONE); }
     board(); w.wire = 1; w.rail = 1.8; w.by = 1000; w.disturbed[0] = 5; w.disturbed[1] = ONE + 10; w.disturbed[2] = 2 * ONE + 25;
     { double t = ns; CHECK(rail_mv() == 0); CHECK(starts == 3 * ONE); CHECK(ns - t < 5e6); }
+    board(); w.wire = 1; w.rail = 1.8; w.by = 1000; w.disturbed[0] = ONE + 10; w.disturbed[1] = 3 * ONE + 10; w.disturbed[2] = 5 * ONE + 10;
+    { double t = ns; CHECK(rail_mv() == 0); CHECK(starts == 6 * ONE); CHECK(ns - t < 9e6); }
     /* A clean measurement of a wrong voltage is the truth. Nobody asks again until a better answer comes. */
     for (int mv = 1000; mv < 2900; mv += 100) if (!rail_ok((uint32_t)mv)) {
         board(); w.wire = 1; w.rail = mv / 1000.;
@@ -290,6 +298,38 @@ static void test_noise(void) {
     /* A mistake in the order of the start gives no permission. */
     power_up(); w.wire = 1; w.rail = 1.8;
     CHECK(rail_mv() == 0); CHECK(starts == 0); CHECK(calibration_read == 0); CHECK(!masked); CHECK(strange == 0);
+}
+
+/* A resistance in the wire hides a wrong voltage: the pull-down has emptied the pin, and it doesn't fill up again in
+   the 1.9 us of a reading. The second measurement, with the pull-up, comes from the other side. All corners of the
+   two resistors, of VDDA and of the leak. */
+static void test_contact(void) {
+    static const double ohm[] = { 0, 1, 4.7, 10, 12, 22, 33, 47, 68, 100, 150, 220, 470, 1000 }, pf[] = { 5, 15, 30, 100, 300, 1000, 1e4, 1e5, 1e6 };
+    double worst = 0, off = 0;
+    for (int corner = 0; corner < 16; corner++) {
+        double down = corner & 1 ? 50 : 30, up = corner & 2 ? 50 : 30, vdda = corner & 4 ? 3.1 : 2.9, leak = corner & 8 ? 1 : -1;
+        /* The wire that we recommend: 4.7 kOhm, and up to 100 pF. Every allowed voltage is measured, and well. */
+        for (int mv = 1710; mv <= 1890; mv += 20) for (int c = 0; c < 4; c++) {
+            board(); w.wire = 1; w.down = down; w.up = up; w.vdda = vdda; w.leak = leak; w.ohm = 4.7; w.pf = pf[c]; w.rail = mv / 1000.;
+            double e = rail_mv() - (mv + 4.7 * leak); if (e < 0) e = -e;
+            if (e > off) off = e;
+            CHECK(pulled_up <= 0); CHECK(strange == 0); CHECK(pull() == 0);
+        }
+        /* Any contact, with any capacitor at the pin: a wrong voltage never looks good. The leak also runs through the contact. */
+        for (unsigned r = 0; r < sizeof ohm / sizeof *ohm; r++) for (unsigned c = 0; c < sizeof pf / sizeof *pf; c++) for (int mv = 1900; mv <= 5000; mv += mv < 1990 ? 5 : mv < 3300 ? 131 : 1700) {
+            board(); w.wire = 1; w.down = down; w.up = up; w.vdda = vdda; w.leak = leak; w.ohm = ohm[r]; w.pf = pf[c]; w.rail = mv / 1000.;
+            pin = cap = w.rail;
+            int good = rail_ok(rail_mv()); double hidden = mv - 1890;
+            if (good && hidden > worst) worst = hidden;
+            CHECK(!good || hidden < 80); CHECK(strange == 0);
+            CHECK(pulled_up <= 0 || mv / 1000. > vdda);          /* only the wire can lift the pin above VDDA, never our resistor */
+        }
+    }
+    CHECK(off <= 10);
+    printf("ui_hw: with 4.7 kOhm and 100 pF the result is %.0f mV off at most. A voltage that looks good is %.0f mV too high at most\n", off, worst);
+    /* The pull-up never feeds a supply that is off or wrong. */
+    static const double bad[] = { 0, .5, .9, 1.2, 1.6, 1.68, 1.93, 2.5, 3.3, 5 };
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) { board(); w.wire = 1; w.ohm = 4.7; w.rail = bad[i]; rail_mv(); CHECK(ups == 0); }
 }
 
 /* Without a wire: every leak that the datasheet allows, both signs, a bare pin or a long wire that hangs in
@@ -325,9 +365,9 @@ static void test_dead(void) {
         CHECK(calibration_read == 0);      /* this address doesn't exist in every emulator */
     }
     /* Or the ADC stops somewhere in the middle. */
-    for (int k = 1; k <= 2 * RAIL_SAMPLES; k++) {
+    for (int k = 1; k <= 4 * RAIL_SAMPLES; k++) {
         board(); w.wire = 1; w.rail = 1.8; w.dies_after = k;
-        CHECK(rail_mv() == 0); CHECK(calibration_read == 0); CHECK(starts == k); CHECK(!masked);
+        CHECK(rail_mv() == 0); CHECK(rail_last() == 0); CHECK(calibration_read == (k > 2 * RAIL_SAMPLES)); CHECK(starts == k); CHECK(!masked);
         CHECK(masked_longest < 55000); CHECK(mode() == 0); CHECK(pull() == 0);
     }
 }
@@ -339,14 +379,14 @@ static void test_selftest(void) {
     lights(15); for (int i = 0; i < 1000; i++) { tick(++now); board_idle(); }
     board_test(); starts = 0;
     for (int i = 0; i < 8200; i++) { tick(++now); board_idle(); }
-    CHECK(starts == 2 * RAIL_SAMPLES);
+    CHECK(starts == 4 * RAIL_SAMPLES);
     CHECK(ui_test_step() == 5); for (int i = 0; i < 4; i++) CHECK(t4[13 + i] == UI_BRIGHT);
     w.rail = 0; board_test();
     for (int i = 0; i < 8300; i++) { tick(++now); board_idle(); CHECK(i < 8100 || t4[13] == 0); }
     /* Started again while the voltage shows, and main.c is busy until it shows again: it still measures. */
     w.rail = 1.8; board_test(); starts = 0;
     for (int i = 0; i < 8500; i++) tick(++now);
-    tick(++now); board_idle(); tick(++now); CHECK(starts == 2 * RAIL_SAMPLES); CHECK(t4[13] == UI_BRIGHT);
+    tick(++now); board_idle(); tick(++now); CHECK(starts == 4 * RAIL_SAMPLES); CHECK(t4[13] == UI_BRIGHT);
     w.rail = 2.5; board_test();
     int on = 0; for (int i = 0; i < 9001; i++) { tick(++now); board_idle(); on += i > 8000 && t4[13] == UI_BRIGHT; }
     CHECK(on > 400 && on < 600);
@@ -402,6 +442,7 @@ int main(void) {
     test_button();
     test_voltage();
     test_noise();
+    test_contact();
     test_open();
     test_dead();
     test_selftest();

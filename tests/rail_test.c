@@ -131,7 +131,16 @@ static void test_sum(void) {
     CHECK(rail_sum(r) == (uint32_t)RAIL_SAMPLES * adc(1.18, 3.6, -5));
 }
 
+/* With the pull-down and with the pull-up: nearly the same, or there is no good contact. */
+static void test_both(void) {
+    CHECK(rail_both(1800, 1800) == 1800); CHECK(rail_both(1790, 1820) == 1820); CHECK(rail_both(1820, 1790) == 1820);
+    CHECK(rail_both(1790, 1821) == 0); CHECK(rail_both(1821, 1790) == 0);
+    CHECK(rail_both(0, 1800) == 0); CHECK(rail_both(1800, 0) == 0); CHECK(rail_both(0, 0) == 0); CHECK(rail_both(0, 20) == 0);
+    CHECK(!rail_ok(rail_both(1885, 1895)));                  /* one of the two is too high, and that one counts */
+}
+
 int main(void) {
+    test_both();
     test_sum();
     test_formula();
     test_window();

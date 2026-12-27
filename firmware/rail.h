@@ -46,7 +46,26 @@
    hangs on the pin adds capacitance and makes it less. RAIL_OPEN is 0.85 V or more. Only 0.08 V
    lie between them, but they only decide between 0 and "a wrong voltage". Up to 1,710 mV it's
    0.9 V more.
-   One case stays: a bad contact of 100 kOhm or more to a higher voltage can look like 1,800 mV. */
+
+   A BAD CONTACT hides a wrong voltage. The pull-down has emptied the pin, and through 47 kOhm it doesn't fill
+   up again in the 1.9 us of a reading: 1.95 V look like 1.88 V. With 100 pF at the pin, 12 kOhm are enough. So
+   ui_hw.c measures twice, first with the pull-down and then with the pull-up. The first reading is
+   too low and the second too high, so the truth lies between them. More than RAIL_PULL apart means no
+   good contact, and the answer is 0. With our 4.7 kOhm and up to 100 pF they are less than 10 mV
+   apart, for 30 and for 50 kOhm in the chip (table 48). tests/ui_hw_test.c tries contacts up to 1 MOhm with up
+   to 1 uF: a voltage that looks good is at most 1.95 V, before the 26 mV from above.
+   The pull-up comes only after a good first result. So it feeds no dead supply (it could give 0.1 mA), and it
+   never lifts the pin above VDDA.
+
+   What still looks good, or bad, and only a person can find:
+   - A missing ground wire between the memory stick and the board, or a bad one. All voltages here count from
+     the board's ground, and the F-RAM's from its own.
+   - The wire is at another point with 1.8 V, and not at the F-RAM's supply pin.
+   - A capacitor of 0.3 to 100 nF at PC1. The pin can't follow the pull resistors: with 10 nF, 2.00 V gave
+     1,852 mV with the pull-down alone. Now that is a 0, but a good supply looks wrong too, and the F-RAM
+     stays off. So: no capacitor at this pin.
+   - A wire that brings 3.3 or 5 V through a bad contact. The pin itself stands that (VDD + 4 V, table 11), but
+     ST wants the pull resistors off above VDD + 0.3 V (note 5, page 117), and we don't know it before we measure. */
 #ifndef RAIL_H
 #define RAIL_H
 #include <stdint.h>
@@ -55,7 +74,8 @@ enum {
     RAIL_MIN = 1710, RAIL_MAX = 1890,   /* mV. The F-RAM works between these */
     RAIL_SAMPLES = 16,                  /* readings that are added up, against noise */
     RAIL_OPEN = 1200,                   /* steps of the ADC, 0.88 V at 3 V and 0.85 V at 2.9 V */
-    RAIL_SPREAD = 150                   /* steps, 0.11 V at 3 V. A good supply is steadier */
+    RAIL_SPREAD = 150,                  /* steps, 0.11 V at 3 V. A good supply is steadier */
+    RAIL_PULL = 30                      /* mV. With a good wire, the two pull resistors make less difference */
 };
 
 /* The sum of the readings of one pin, or 0. It is 0 if one of them is as low as an open
@@ -68,6 +88,10 @@ uint32_t rail_sum(const uint16_t reading[RAIL_SAMPLES]);
    no answer from the ADC, or a VDDA that this board can't have. When the rail is
    above VDDA the result is VDDA, which is always more than RAIL_MAX. */
 uint32_t rail_from_adc(uint32_t pin, uint32_t vrefint, uint32_t calibration);
+
+/* The same pin, measured with the pull-down and with the pull-up. Returns the higher one, which is nearer to
+   the danger, or 0 if they are more than RAIL_PULL apart: then there is no good contact. */
+uint32_t rail_both(uint32_t down, uint32_t up);
 
 /* The last result of rail_mv(), without a new measurement. ui_hw.c has it, for board_real(). */
 uint32_t rail_last(void);

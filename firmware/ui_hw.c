@@ -110,14 +110,16 @@ static int convert_pin(void) {
     return r;
 }
 
-/* One whole measurement. Returns 0 if the ADC doesn't answer. *mv is 0 if the readings are no
-   steady voltage.
+/* One whole measurement, with this pull resistor before each reading. Returns 0 if the ADC doesn't answer.
+   *mv is 0 if the readings are no steady voltage.
    Half of VREFINT comes before the pin and half after it. So when VDDA moves in this millisecond, both see
    the same mean of it. */
-static int measure(uint32_t *mv) {
+enum { UP = 1, DOWN = 2 };
+static int measure(uint32_t pull, uint32_t *mv) {
     enum { HALF = RAIL_SAMPLES / 2 };
     uint16_t pin[RAIL_SAMPLES], ref[RAIL_SAMPLES];
     *mv = 0;
+    change(GPIOC(PUPDR), 3u << 2, pull << 2);
     for (int i = -HALF; i < RAIL_SAMPLES + HALF; i++) {
         int is_pin = i >= 0 && i < RAIL_SAMPLES, r = is_pin ? convert_pin() : convert(VREFINT);
         if (r < 0) return 0;
@@ -137,17 +139,24 @@ static int measure(uint32_t *mv) {
    again. A single spike on the wire makes a measurement useless (rail_sum), so we try up to three
    times. A clean but wrong voltage gets no second chance here: it is the truth.
 
+   A good voltage gets a second measurement, with the pull-up in place of the pull-down: rail.h says why. Only
+   a good one, because the pull-up must not feed a supply that is off.
+
    How long? By counting the machine code at 16 MHz: one reading of the pin takes 570 to 920 cycles, most of them
-   for the pull-down, and one of VREFINT 290 to 320. With 16 of each, the arithmetic and the SysTick
-   interrupt, that is 0.9 to 1.4 ms. Without a steady voltage it's three times as much, about 4 ms. If the ADC
-   never answers, less than 0.1 ms. */
+   for the pull resistor, and one of VREFINT 290 to 320. With 16 of each, the arithmetic and the SysTick
+   interrupt, that is 0.9 to 1.4 ms for a wrong voltage, and 1.8 to 2.8 ms for a good one. Without a steady voltage
+   it's about 4 ms, and with a bad contact up to 9 ms. If the ADC never answers, less than 0.1 ms. */
 static uint32_t last_mv;
 static int ready;
 uint32_t rail_mv(void) {
     if (!ready) return 0;
-    change(GPIOC(PUPDR), 3u << 2, 2u << 2);   /* the pull-down, only while we measure */
-    for (int tries = 3; tries && measure(&last_mv) && !last_mv; tries--) { }
-    change(GPIOC(PUPDR), 3u << 2, 0);
+    uint32_t down = 0, up = 0;
+    last_mv = 0;
+    for (int tries = 3; tries && !last_mv && measure(DOWN, &down); tries--) {
+        if (rail_ok(down) && !measure(UP, &up)) break;
+        last_mv = rail_ok(down) ? rail_both(down, up) : down;
+    }
+    change(GPIOC(PUPDR), 3u << 2, 0);         /* the resistors are on only while we measure */
     return last_mv;
 }
 uint32_t rail_last(void) { return last_mv; }

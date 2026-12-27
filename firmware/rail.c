@@ -22,4 +22,8 @@ uint32_t rail_from_adc(uint32_t pin, uint32_t vrefint, uint32_t calibration) {
     if (vdda < 2400 || vdda > 3600) return 0;
     return (vdda * pin + 4095 * RAIL_SAMPLES / 2) / (4095 * RAIL_SAMPLES);
 }
+uint32_t rail_both(uint32_t down, uint32_t up) {
+    uint32_t low = down < up ? down : up, high = down < up ? up : down;
+    return low && high - low <= RAIL_PULL ? high : 0;
+}
 int rail_ok(uint32_t mv) { return mv >= RAIL_MIN && mv <= RAIL_MAX; }

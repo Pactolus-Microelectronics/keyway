@@ -16,11 +16,12 @@
    the F-RAM comes back after two good measurements in a row, out of 5. */
 
 /* Once, after millis() runs and before the first fram_read. Without a good
-   supply it takes at most 50 ms, and with one but no F-RAM at most 120 ms. With an F-RAM
+   supply it takes at most 70 ms, and with one but no F-RAM at most 140 ms. With an F-RAM
    it takes about 0.4 s, because it reads the cards twice. */
 void fram_start(void);
-/* From board_idle(), as often as you like. Every 100 ms it measures the supply once, and switches the
-   level shifter off if the value is bad. So nobody drives the F-RAM for long after its supply is gone.
+/* From board_idle() and for every letter that main.c sends, as often as you like. Every 100 ms it measures the
+   supply once, and switches the level shifter off if the value is bad. So after the supply is gone, we drive
+   the F-RAM's lines for 0.1 s at most. Only a program that hangs without a fault never gets here.
    It never switches anything on: the next access does that, if it can. */
 void fram_idle(void);
 int fram_real(void);             /* 1: the F-RAM holds the cards. 0: normal memory does */

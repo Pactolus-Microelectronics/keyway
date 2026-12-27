@@ -124,7 +124,7 @@ void fram_start(void) {
         real = hello();
     }
     if (!real) return;
-    fram_read(0, memory, sizeof memory);
+    for (uint32_t at = 0; real && at < sizeof memory; at += 1024) fram_read(at, memory + at, 1024);   /* in pieces, because each one looks after the supply */
     if (!real) for (uint32_t i = 0; i < sizeof memory; i++) memory[i] = 0;   /* half a copy is worse than none */
 }
 void fram_idle(void) {
