@@ -14,8 +14,9 @@
 #include <stdint.h>
 
 /* A small line and a large line, each as large as its length allows. small: up to 10
-   letters are 14 dots high, more are narrow. big: up to 4 letters are 42 dots high and 5
-   dots thick, 5 letters 4 dots thick, 6 or 7 letters 3 dots. After 21 letters a line is cut.
+   letters are 14 dots high, more are narrow. big: up to 3 letters are 42 dots high and 6
+   dots thick, 4 letters 5 dots thick, 5 letters 4 dots, 6 or 7 letters 3 dots. After 21
+   letters a line is cut. Drawing takes a few ms (up to 54,000 instructions).
 
    From three metres? On a 0.96-inch screen a dot is 0.17 mm (24.4 mm / 143 dots along the
    diagonal). Good eyes need strokes of about 0.9 mm at 3 m (one minute of arc). So
@@ -24,8 +25,10 @@
 void oled_draw(const char *small, const char *big);
 
 /* Sends the next piece. 1: call me again. 0: all is sent, or no screen answers. In that
-   case it tries again only after the next oled_draw(), so a missing screen costs two short
-   attempts per picture and nothing in between. */
+   case it tries again only after the next oled_draw(). So a missing screen costs two short
+   attempts per picture: 0.2 ms, or 4 ms if something holds the bus.
+   Only the next picture repairs a screen that lost its power in between, or whose very
+   first transfer failed. Draw once more a little after the start. */
 int oled_step(void);
 
 /* The board gives us this: START, address, n bytes, STOP. 0 = the screen

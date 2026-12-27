@@ -12,9 +12,9 @@ static int checks, failed;
 /* ---- the model: what the datasheet says, and only the commands that a screen of 128 x 64 needs ---- */
 static struct {
     int there, address, hangs;            /* is it connected; its address; is the bus stuck? */
-    int fail_at;                          /* this transfer gets no answer, once; 0 = none */
+    int fail_at, fail_after;              /* this transfer breaks off, once, after so many bytes; 0 = none */
     uint8_t ram[8][128];
-    int mode, column, page, from_column, to_column, from_page, to_page, on, pump, mirror_x, mirror_y;
+    int lines, offset, wires, mode, column, page, from_column, to_column, from_page, to_page, on, pump, mirror_x, mirror_y;
     uint8_t cmd[8]; int have;             /* a command and its values, as far as they arrived */
 } chip;
 static uint32_t us, longest, transfers;   /* the time on the bus at 100 kHz */
@@ -23,7 +23,7 @@ static void chip_off(void) {              /* power off and on again: the RESET v
     int there = chip.there, address = chip.address;
     memset(&chip, 0, sizeof chip);
     chip.there = there; chip.address = address;
-    chip.mode = 2; chip.to_column = 127; chip.to_page = 7;
+    chip.lines = 64; chip.wires = 0x12; chip.mode = 2; chip.to_column = 127; chip.to_page = 7;
     memset(chip.ram, 0xA5, sizeof chip.ram);      /* after power-up the memory holds anything */
 }
 static int values(uint8_t c) {            /* how many values follow a command; -1 = we don't know it */
@@ -49,9 +49,9 @@ static void command(uint8_t b) {
     case 0xA0: case 0xA1: chip.mirror_x = c[0] & 1; break;
     case 0xC0: case 0xC8: chip.mirror_y = c[0] >> 3 & 1; break;
     case 0xAE: case 0xAF: chip.on = c[0] & 1; break;
-    case 0xA8: CHECK(c[1] == 63); break;
-    case 0xD3: CHECK(c[1] == 0); break;
-    case 0xDA: CHECK(c[1] == 0x12); break;
+    case 0xA8: chip.lines = c[1] + 1; break;
+    case 0xD3: chip.offset = c[1]; break;
+    case 0xDA: chip.wires = c[1]; break;
     }
 }
 static void data(uint8_t b) {             /* horizontal addressing, section 10.1.3 */
@@ -70,7 +70,7 @@ int oled_send(uint8_t address, const uint8_t *bytes, uint32_t n) {
     else if (!chip.there || address != chip.address) bad = 1;
     else {
         CHECK(n >= 2 && n <= 17); CHECK(bytes[0] == 0x00 || bytes[0] == 0x40);
-        if (chip.fail_at && !--chip.fail_at) { n /= 2; bad = 1; }        /* it breaks off in the middle */
+        if (chip.fail_at && !--chip.fail_at) { if (n > (uint32_t)chip.fail_after) n = (uint32_t)chip.fail_after; bad = 1; }
         took += 90 * n;
         for (uint32_t i = 1; i < n; i++) if (bytes[0] == 0x40) data(bytes[i]); else command(bytes[i]);
     }
@@ -81,7 +81,7 @@ int oled_send(uint8_t address, const uint8_t *bytes, uint32_t n) {
 
 /* ---- what a person sees. On most modules the glass is mounted so that A1 and C8 together stand upright ---- */
 static int dot(int x, int y) {
-    if (!chip.on || !chip.pump) return 0;
+    if (!chip.on || !chip.pump || chip.lines != 64 || chip.offset || chip.wires != 0x12) return 0;
     if (!chip.mirror_x) x = 127 - x;
     if (!chip.mirror_y) y = 63 - y;
     return chip.ram[y / 8][x] >> y % 8 & 1;
@@ -102,6 +102,12 @@ static void picture(int number) {
 static int send_all(void) { int n = 1; while (oled_step()) if (++n > 1000) return -1; return n; }
 
 static void connect(int address) { chip.there = 1; chip.address = address; chip_off(); }
+
+/* As after the start: no address is known, and 0x3C comes first. A screen at 0x3C is found and taken away again. */
+static void forget(void) {
+    connect(0x3C);
+    for (int i = 0; i < 3; i++) { if (i == 2) chip.there = 0; oled_draw("", ""); send_all(); }
+}
 
 static void test_picture(void) {
     connect(0x3C);
@@ -183,7 +189,8 @@ static void test_missing(void) {
     for (int i = 0; i < 1000; i++) oled_step();
     printf(", a stuck bus %.2f ms\n", us / 1000.);
     CHECK(us < 5000);
-    /* It is plugged in later: the next picture brings it to life, at either address. */
+    /* It is plugged in later: the next picture brings it to life. When a screen with the other
+       address takes its place, the first picture notices that it's gone and the second one appears. */
     connect(0x3C); oled_draw("I", "I"); send_all(); CHECK(dots(0, 64) == 11 * 40);
     chip.there = 0; oled_draw("I", "I"); send_all();
     connect(0x3D); oled_draw("I", "I"); send_all(); CHECK(dots(0, 64) == 11 * 40);
@@ -193,19 +200,31 @@ static void test_missing(void) {
 static void test_trouble(void) {
     uint8_t good[1024];
     connect(0x3C); oled_draw("CARD 3", "6000"); send_all(); memcpy(good, chip.ram, 1024);
-    /* One transfer breaks off, at every possible place: the picture starts again and is complete. */
-    for (int at = 1; at <= 67; at++) {
-        chip_off(); chip.fail_at = at;
+    /* One transfer breaks off, at every possible place: the picture starts again and is complete.
+       We assume that the chip still waits for the value of a half command. The datasheet doesn't say. */
+    uint32_t want = dots(0, 64);
+    for (int at = 1; at <= 67; at++) for (int after = 0; after <= 17; after++) {
+        chip_off(); chip.fail_at = at; chip.fail_after = after;
         oled_draw("CARD 3", "6000"); CHECK(send_all() > 0);
-        CHECK(!memcmp(good, chip.ram, 1024)); CHECK(chip.on);
+        CHECK(!memcmp(good, chip.ram, 1024)); CHECK(dots(0, 64) == want);
     }
+    /* The same in the very first picture, when nobody knows the address yet. Only the first transfer to
+       the right address can't be saved: then it looks like no screen, and the next picture helps. */
+    for (int address = 0x3C; address <= 0x3D; address++) for (int at = 2; at <= 67; at++) {
+        forget(); connect(address); chip.fail_at = at; chip.fail_after = 1;
+        oled_draw("CARD 3", "6000"); send_all(); CHECK(dots(0, 64) == want);
+    }
+    forget(); connect(0x3C); chip.fail_at = 1;
+    oled_draw("CARD 3", "6000"); send_all(); CHECK(dots(0, 64) == 0);
+    oled_draw("CARD 3", "6000"); send_all(); CHECK(dots(0, 64) == want);
     /* The screen lost its power for a moment: the next picture sets it up again. */
     chip_off(); oled_draw("CARD 3", "6000"); send_all(); CHECK(!memcmp(good, chip.ram, 1024)); CHECK(chip.on && chip.pump);
-    /* New text after every 10 pieces: the screen still gets to the end, and the last text wins. */
-    for (int i = 0; i < 100; i++) { oled_draw("X", i & 1 ? "88" : "11"); for (int k = 0; k < 10; k++) oled_step(); }
-    int lit = 0;
-    for (int x = 0; x < 128; x++) lit |= chip.ram[7][x];
-    CHECK(lit);
+    /* main.c draws again after every 10 pieces: the picture still gets to its end, and the last text wins. */
+    uint8_t same[1024];
+    oled_draw("X", "88"); send_all(); memcpy(same, chip.ram, 1024);
+    oled_draw("", ""); send_all(); CHECK(dots(0, 64) == 0);
+    for (int i = 0; i < 100; i++) { oled_draw("X", "88"); for (int k = 0; k < 10; k++) oled_step(); }
+    CHECK(!memcmp(same, chip.ram, 1024));
     oled_draw("CARD 3", "6000"); send_all(); CHECK(!memcmp(good, chip.ram, 1024));
 }
 

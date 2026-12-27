@@ -29,18 +29,19 @@ static void line(const char *s, int top, int height, int size) {
 
 /* ---- sending ---- */
 static const uint8_t setup[] = {
+    0xE3, 0xE3,         /* do nothing. If a transfer broke off after half a command, these are its values */
     0xA8, 63,           /* 64 lines */
     0xD3, 0, 0x40,      /* no shift */
     0xA1, 0xC8,         /* both directions turned. Common modules then stand upright; not seen on ours yet */
     0xDA, 0x12,         /* how the lines are wired in a panel of 128 x 64 */
     0x81, 0xFF,         /* as bright as it can */
-    0xA4, 0xA6,         /* show the memory, a 1 is a lit dot */
-    0x8D, 0x14          /* make the panel's voltage inside the chip */
+    0xA4, 0xA6          /* show the memory, a 1 is a lit dot */
 };
 static const uint8_t home[] = { 0x20, 0, 0x21, 0, 127, 0x22, 0, 7 };   /* row by row, start at the top left */
-static const uint8_t light[] = { 0xAF };                               /* on, now that the memory is ours */
+static const uint8_t light[] = { 0x8D, 0x14, 0xAF };  /* make the panel's voltage inside the chip, and on: now the memory is ours */
 
 enum { PIECE = 16, FIRST = 2, LAST = FIRST + sizeof memory / PIECE, DONE = LAST + 1 };
+_Static_assert(sizeof setup <= PIECE && sizeof home <= PIECE && sizeof light <= PIECE, "a piece is too long");
 static int step = DONE;                 /* the next piece */
 static int fresh, tries;                /* is there a new picture; attempts left for this one */
 static uint8_t address = 0x3C, known;   /* 0x3C or 0x3D; has it answered? */
@@ -68,7 +69,11 @@ int oled_step(void) {
     uint8_t out[1 + PIECE];
     out[0] = step >= FIRST && step < LAST ? 0x40 : 0x00;      /* dots or commands */
     for (uint32_t i = 0; i < n; i++) out[1 + i] = from[i];
-    if (!oled_send(address, out, n + 1)) { known = 1; step++; return step < DONE || fresh; }
+    if (!oled_send(address, out, n + 1)) {
+        if (!known) { known = 1; tries = 2; }                 /* the search for the address doesn't count */
+        step++;
+        return step < DONE || fresh;
+    }
 
     if (!known) address ^= 1;
     if (--tries) { step = 0; return 1; }

@@ -32,7 +32,9 @@ void ui_start(uint32_t now, int pressed);
 void ui_tick(uint32_t now, int pressed, struct ui_out *out);
 
 /* One bit per healthy block, bit 0 is the first light. A healthy block fades in,
-   a broken one blinks. Before the first call all lights are dark. */
+   a broken one blinks. Before the first call all lights are dark. The check act
+   calls this once per block, so with every check the lights 2 to 4 go dark and
+   come back. We keep that: everybody sees that the check has run. */
 void ui_lights(uint32_t mask);
 
 /* One light, ms after its block became healthy or broken. */
@@ -49,7 +51,8 @@ uint16_t ui_period(uint32_t hz);
 
 /* The next press since the start, oldest first: 0 nothing, 1 short, 2 long. A
    long press counts as soon as the second is over, a short one when the button
-   is let go. Up to 8 presses wait here while a command runs. */
+   is let go. The second starts when the button stops to bounce. Up to 8 presses
+   wait here while a command runs. */
 int ui_button(void);
 
 /* Is the button down right now? True from the very start if it was held then. */

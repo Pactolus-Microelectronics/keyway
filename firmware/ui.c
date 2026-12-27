@@ -32,8 +32,8 @@ static void button_tick(uint32_t now, int pressed) {
         if (down) { counts = 1; pressed_at = changed; }
         else if (counts) { counts = 0; put(&presses, 1); }
     }
-    /* raw too: a button that has just been let go must not become long while we wait to believe it. */
-    if (down && raw && counts && now - pressed_at >= UI_LONG) { counts = 0; put(&presses, 2); }
+    /* Only while the pin rests: one bounce of a button that was just let go must not make the press long. */
+    if (down && raw && counts && now - changed >= UI_STABLE && now - pressed_at >= UI_LONG) { counts = 0; put(&presses, 2); }
 }
 int ui_button(void) { return take(&presses); }
 int ui_held(void) { return down; }

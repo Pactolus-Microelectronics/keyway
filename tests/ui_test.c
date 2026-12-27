@@ -31,6 +31,12 @@ static void test_button(void) {
     /* The border: let go after 990 ms is short, even though we only believe it 25 ms later. */
     pass(1, 990); pass(0, 100); CHECK(ui_button() == 1); CHECK(ui_button() == 0);
 
+    /* The same border with a bounce: the contact touches once more after it was let go. */
+    for (uint32_t held = 970; held < 1000; held++) for (uint32_t gap = 1; gap < 20; gap++) {
+        pass(1, held); pass(0, gap); pass(1, 1); pass(0, 100);
+        CHECK(ui_button() == 1); CHECK(ui_button() == 0);
+    }
+
     /* A spike of up to 24 ms isn't a press, and a gap of 24 ms doesn't end one. */
     pass(1, 24); pass(0, 100); CHECK(ui_button() == 0);
     pass(1, 100); pass(0, 24); pass(1, 100); CHECK(ui_held()); CHECK(ui_button() == 0);
@@ -92,7 +98,7 @@ static void test_button_random(void) {
     for (int i = 0; i < 3000; i++) {
         int is_long = rand() % 4 == 0;
         bounce((uint32_t)(rand() % 21));
-        pass(1, is_long ? 1000u + (uint32_t)(rand() % 500) : 26u + (uint32_t)(rand() % 900));
+        pass(1, is_long ? 1001u + (uint32_t)(rand() % 500) : 26u + (uint32_t)(rand() % 900));
         bounce((uint32_t)(rand() % 21));
         pass(0, 26u + (uint32_t)(rand() % 200));
         if (ui_button() != (is_long ? 2 : 1) || ui_button() != 0) bad++;
@@ -133,6 +139,12 @@ static void test_lights(void) {
     /* Healed: block 2 fades in, the others stay. Bits above the four lights don't matter. */
     ui_lights(0xFFFFFFFFu); pass(0, 1); CHECK(out.light[2] == 0); CHECK(out.light[0] == UI_BRIGHT);
     pass(0, UI_FADE); CHECK(out.light[2] == UI_BRIGHT);
+    /* A second check of a healthy card: lights 1 to 3 go dark and fade in again, so everybody sees that it ran. */
+    for (uint32_t m = 1; m < 16; m = 2 * m + 1) { ui_lights(m); pass(0, 4); }
+    CHECK(out.light[0] == UI_BRIGHT);
+    for (int k = 1; k < 4; k++) CHECK(out.light[k] < 10);
+    pass(0, UI_FADE);
+    for (int k = 0; k < 4; k++) CHECK(out.light[k] == UI_BRIGHT);
     /* Blocks that break one after the other still blink together. */
     ui_lights(14); pass(0, 77); ui_lights(12); pass(0, 101); ui_lights(0);
     int apart = 0;
