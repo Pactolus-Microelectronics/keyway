@@ -221,12 +221,13 @@ class Storage(Bench):
     def test_survival(self):
         """--pull: the board says boot, and the card made before must be there."""
         def change(run, line):
-            if line == b"dump 7" and not change.done:
-                change.done = True
+            change.makes += line == b"make"
+            if line == b"dump 8" and change.makes == 2:  # the last question before the wait. An earlier restart would hit another test
+                change.makes += 1
                 threading.Timer(0.5, lambda: serial.world.open["COM5"].push(change.boot(run))).start()
             return run(line)
         for boot, status in (lambda run: b'\0\xff{"r":"boot"}\n', "PASS"), (lambda run: run(b"\x01"), "FAIL"):
-            change.done, change.boot = False, boot
+            change.makes, change.boot = 0, boot
             code, rows, text = self.run_hil(PARTS, change=change, args=("--port", "COM5", "--pull"))
             self.assertEqual((code, rows["survival"]), (int(status == "FAIL"), status), text)
             self.assertIn("switch off the 1.8 V stick", text)  # it feeds the F-RAM, so the cable alone proves nothing
