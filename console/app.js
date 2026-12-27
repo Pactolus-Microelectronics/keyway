@@ -140,7 +140,7 @@ function alarm(mv = 0) {
   const b = !high ? '' : now ? 'Switch the 1.8 V stick off now.' : 'The board measures no high voltage any more.';
   const t = !high ? '' : (now ? ` The board measures ${millivolt(mv)}, and above 2,400 mV the F-RAM can break. Pulling USB does not help, because the stick feeds the F-RAM. Switch the stick off first. Then unplug USB,` : ' Now unplug USB,') + ' set the stick to 1.8 V, and measure it before you use it again.';
   if ($('alarm').textContent !== b + t) $('alarm').replaceChildren(...b ? [el('b', '', b), t] : []);
-  clearTimeout(again); if (now) again = setTimeout(ask, 3000);
+  clearInterval(again); if (now) again = setInterval(ask, 3000); // and not once: an answer can get lost
 }
 const ask = () => send('hello').catch(() => {}); // heard() reads the answer. Without a link, the next stream asks again
 const COMMANDS = { hello: 'Who are you?', map: 'Which cards do you hold?', dump: 'Send me the bytes', plug: 'Put this card on the stick', read: 'Decode the card', check: 'Check all four blocks', heal: 'Heal what you can', poke: 'Break one byte', src: 'Send one line of the file', write: 'Write both formats', file: 'Read the card as a file', make: 'Make a new card', test: 'Show that lights, sound and button work' };

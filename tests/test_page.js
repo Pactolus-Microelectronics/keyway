@@ -263,10 +263,19 @@ const tests = {
     assert.strictEqual(await s.page.eval(`document.getElementById('alarm').getBoundingClientRect().height`), 0);
     return s;
   },
+  async 'the order stays while the cable is out, and goes when the voltage is good again'(b) {
+    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 1800' }), order = () => s.text('#alarm'); await until(async () => /off now/.test(await order()), 'the order', 3000);
+    await s.hand('pull'); await sleep(4000); assert.match(await order(), /off now/); // longer than the pause between two questions
+    await s.hand('mv 1800 1800'); await s.hand('plug'); await until(async () => await order() === '', 'the page asks again when the board is back', 8000);
+    await s.hand('mv 2600 1800'); await s.act(1); await s.click('Connect'); assert.match(await order(), /off now/);
+    await s.hand('plan {"r":"hel|"'); await sleep(3500); // a broken line: keyway.py keeps the link, so nothing else makes the page ask
+    await s.hand('mv 1800 1800'); await until(async () => await order() === '', 'one lost answer does not end the questions', 8000);
+    return s;
+  },
   async 'the voltage goes up in the middle of the show'(b) {
     const s = await Show.start(b, { real: ALL, mv: '1800 1800' }); await s.click('Connect'); await s.act(3);
     await s.hand('mv 2600 1800'); await s.hand('real 5,7,8,11,12'); await s.hand('plan |~fram lost\\n'); // main.c says it before the line of the access that showed it
-     await s.post('poke 900 11');
+    await s.post('poke 900 11');
     await until(async () => /^Switch the 1\.8 V stick off now/.test(await s.text('#alarm')), 'the board gives the F-RAM up, and the page asks why', 3000);
     await s.idle(); await sleep(300); assert.match((await s.memory())[0], /ordinary memory$/);
     return s;
