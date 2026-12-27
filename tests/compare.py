@@ -2,8 +2,8 @@
 Needs QEMU and Node.js. Run: python tests/compare.py"""
 import json, pathlib, random, socket, subprocess, sys, tempfile, time
 ROOT=pathlib.Path(__file__).resolve().parent.parent; folder=tempfile.TemporaryDirectory(); TMP=pathlib.Path(folder.name)  # goes away at the end: the answers hold whole cards
-with socket.socket() as s: s.bind(('127.0.0.1',0)); port=s.getsockname()[1]
-q=subprocess.Popen(['qemu-system-arm','-M','netduinoplus2','-kernel',str(ROOT/'firmware'/'keyway-emu.elf'),'-nographic','-monitor','none','-serial','null','-serial',f'tcp:127.0.0.1:{port},server=on,wait=on,nodelay=on'],stderr=subprocess.PIPE)
+with socket.socket() as s, socket.socket() as m: s.bind(('127.0.0.1',0)); m.bind(('127.0.0.1',0)); port,ask=s.getsockname()[1],m.getsockname()[1]
+q=subprocess.Popen(['qemu-system-arm','-M','netduinoplus2','-kernel',str(ROOT/'firmware'/'keyway-emu.elf'),'-nographic','-monitor',f'tcp:127.0.0.1:{ask},server=on,wait=off','-serial','null','-serial',f'tcp:127.0.0.1:{port},server=on,wait=on,nodelay=on'],stderr=subprocess.PIPE)
 
 for _ in range(60):
     try: s=socket.create_connection(('127.0.0.1',port)); break
@@ -28,6 +28,13 @@ for c in cmds:
         l=f.readline().decode().strip(); out.append(l)
         if l.startswith('~irq'): break
 print(len(cmds),'commands',round(time.time()-t,1),'s',out[0])
-(TMP/'cmds.json').write_text(json.dumps(cmds)); q.kill()
+# QEMU doesn't care about the baud rate, but a real cable does. So QEMU's monitor reads the register: 16 MHz / 115,200 = 139.
+said=''
+with socket.create_connection(('127.0.0.1',ask),5) as m:
+    m.sendall(b'xp /1dw 0x40004408\n')
+    while '40004408: ' not in said or not said.endswith('(qemu) '): said+=m.recv(4096).decode()
+q.kill()
+if '139' not in said.split('40004408: ')[1].split(): sys.exit(f"USART2 doesn't run at 115,200 baud: BRR must be 139. QEMU says: {said}")
+(TMP/'cmds.json').write_text(json.dumps(cmds))
 (TMP/'arm.txt').write_bytes('\n'.join(out).encode())  # bytes, so that Windows keeps the line ends
 sys.exit(subprocess.run(['node',str(ROOT/'tests'/'compare.js'),str(ROOT/'console'),str(TMP)]).returncode)

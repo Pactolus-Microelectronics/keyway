@@ -10,6 +10,8 @@ const char *board_real(void);                 /* which parts are real here, as a
 uint32_t fram_id(void);
 void fram_read(uint32_t at, uint8_t *to, uint32_t n);
 void fram_write(uint32_t at, const uint8_t *from, uint32_t n);
+int fram_real(void);                          /* 1: all that was written is in the F-RAM, and stays without power. 0: normal memory has it */
+void fram_idle(void);                         /* looks after the F-RAM's supply, see fram.h. As often as you like */
 void lights(uint32_t mask);                   /* one light per healthy block */
 void tone(uint32_t hz);                       /* starts a short note and returns at once */
 uint32_t millis(void);                        /* since start */

@@ -7,6 +7,8 @@ const char *board_real(void) { return "[]"; }
 uint32_t fram_id(void) { return 0; }
 void fram_read(uint32_t at, uint8_t *to, uint32_t n) { while (n--) *to++ = memory[at++ % sizeof memory]; }
 void fram_write(uint32_t at, const uint8_t *from, uint32_t n) { while (n--) memory[at++ % sizeof memory] = *from++; }
+int fram_real(void) { return 0; }
+void fram_idle(void) { }
 void lights(uint32_t mask) { (void)mask; }
 void tone(uint32_t hz) { (void)hz; }
 uint32_t millis(void) { return 0; }

@@ -7,6 +7,7 @@
 #include <setjmp.h>
 #include <stdio.h>
 #include <string.h>
+#define CPUID 0x410FC241u
 #define main firmware
 #include "../firmware/main.c"
 #undef main
@@ -31,10 +32,17 @@ volatile uint32_t uart_interrupts;
 void board_init(void) { }
 const char *board_real(void) { return "[]"; }
 uint32_t fram_id(void) { return 0; }
+static int plugged_in = 1;            /* is there a real F-RAM at all? */
+static long looks;                    /* how often somebody looked after its supply */
+int fram_real(void) { return plugged_in && !gone; }
+void fram_idle(void) { looks++; }
 void fram_read(uint32_t at, uint8_t *to, uint32_t n) { memcpy(to, fram + at, n); if (reads < 32 && lies >> reads++ & 1) to[0] ^= 4; }
 static uint8_t arrives(uint8_t b) { for (int i = 4; bad_line && i >= 0; i--) if ((b >> i & 15) == 14) b |= (uint8_t)(1 << i); return b; }
+static int goes_at;                   /* the F-RAM drops out at this write, counted from the start: 1 is the first. 0: never */
+static int writes;
 void fram_write(uint32_t at, const uint8_t *data, uint32_t n) {
     int wrong = 0;
+    if (++writes == goes_at) gone = 1;
     if (gone) return;
     while (n--) { if (!power) longjmp(off, 1); power--; written++; fram[at] = arrives(*data); wrong |= fram[at++] != *data++; }
     gone = wrong;                                                         /* fram.c reads everything back */
@@ -87,8 +95,8 @@ uint32_t kw_unbrand(uint8_t *c, const uint8_t *name, size_t n) { memset(c + 521,
 
 /* Power on. Runs until the power fails (1) or until there is nothing left to do (2). */
 static int start_up(long bytes) {
-    power = bytes; written = 0; reads = gone = 0; idle = 0; now = 0; next_line = next_press = 0; said_n = 0; said[0] = 0; top[0] = big[0] = 0;
-    repairs = 0; file_len = 0; plugged = 1; news = 1;                     /* the RAM of a chip that just got power */
+    power = bytes; written = 0; reads = gone = writes = 0; looks = 0; idle = 0; now = 0; next_line = next_press = 0; said_n = 0; said[0] = 0; top[0] = big[0] = 0;
+    repairs = 0; file_len = 0; plugged = 1; news = 1; anew = 0;                     /* the RAM of a chip that just got power */
     int how = setjmp(off);
     if (!how) firmware();
     return how;
@@ -168,6 +176,56 @@ int main(void) {
         laptop("plug 2", 0, 0); CHECK(start_up(n) == 1);
         laptop(0, 0, 0); CHECK(start_up(FOREVER) == 2 && written == 0 && !memcmp(fram, good, SLOT(STICK)));
     }
+
+    /* make says if the new card is safe: 1 only when the F-RAM has all of it. And the first access that finds the F-RAM
+       gone says so, once. */
+    memcpy(fram, good, SIZE); laptop("make", "map", "dump 7");
+    CHECK(start_up(FOREVER) == 2 && strstr(said, "{\"r\":\"make\",\"err\":0,\"line\":0,\"stays\":1,\"from\":\"1") && !strstr(said, "lost"));
+    int all_writes = writes;
+    CHECK(all_writes > 1);
+    for (int n = 1; n <= all_writes; n++) {
+        memcpy(fram, good, SIZE); goes_at = n;
+        CHECK(start_up(FOREVER) == 2 && strstr(said, "\"stays\":0,") && !strstr(said, "\"stays\":1") && times("~fram lost\n") == 1);
+        CHECK(strstr(said, "~fram lost\n") < strstr(said, "{\"r\":\"make\""));
+    }
+    goes_at = 0;
+    plugged_in = 0; memcpy(fram, good, SIZE);
+    CHECK(start_up(FOREVER) == 2 && strstr(said, "\"stays\":0,") && !strstr(said, "lost"));      /* it was never there */
+    plugged_in = 1;
+
+    /* The cable is pulled after any single byte of make. Place 7 then holds the whole old card or the whole new one,
+       and all other places but the stick are as they were. */
+    memcpy(old, good, SIZE); memset(old + SLOT(MADE), 0xA5, 1024); memcpy(old + SLOT(MADE) + 521, "OLD", 4);
+    memcpy(fram, old, SIZE); laptop("make", 0, 0); CHECK(start_up(FOREVER) == 2);
+    long make = written; int olds = 0, news_ = 0, half = 0;
+    static uint8_t new[1024], cut[SIZE];
+    memcpy(new, fram + SLOT(MADE), 1024);
+    CHECK(make >= 2048 && !memcmp(new, fram + SLOT(STICK), 1024));
+    for (long n = 0; n < make; n++) {
+        memcpy(fram, old, SIZE);
+        laptop("make", 0, 0); CHECK(start_up(n) == 1);
+        memcpy(cut, fram, SIZE);
+        laptop(0, 0, 0); CHECK(start_up(FOREVER) == 2 && strstr(said, "\"boot\""));
+        int is_old = !memcmp(fram + SLOT(MADE), old + SLOT(MADE), 1024), is_new = !memcmp(fram + SLOT(MADE), new, 1024);
+        CHECK(is_old || is_new); olds += is_old; news_ += is_new;
+        CHECK(!memcmp(fram, old, SLOT(MADE)) && !memcmp(fram + SLOT(LOG), old + SLOT(LOG), SIZE - SLOT(LOG)));
+        long repair = written; half += repair > 0;
+        for (long k = n % 97; k < repair; k += 97) {              /* and once more, in the middle of the repair */
+            memcpy(fram, cut, SIZE); CHECK(start_up(k) == 1);
+            CHECK(start_up(FOREVER) == 2 && !memcmp(fram + SLOT(MADE), new, 1024));
+        }
+    }
+    CHECK(olds >= 1024 && news_ >= 1024 && half >= 1024);
+    CHECK(start_up(FOREVER) == 2 && written == 0);                /* a whole card isn't written again */
+
+    /* hello says if everything was written anew at this start. Then the card that somebody made is gone, and so is the
+       repair log: a firmware with another number of cards does that. */
+    memcpy(fram, old, SIZE); laptop("hello", 0, 0); CHECK(start_up(FOREVER) == 2 && strstr(said, ",\"new\":0,\"real\":"));
+    fram[7]++; fram[SLOT(SECOND) + 7]++; CHECK(start_up(FOREVER) == 2 && strstr(said, ",\"new\":1,\"real\":") && !fram[SLOT(MADE) + 521]);
+    CHECK(start_up(FOREVER) == 2 && strstr(said, ",\"new\":0,"));
+
+    /* A long answer takes 0.2 s. In that time too, somebody looks after the F-RAM's supply. */
+    laptop("dump 1", 0, 0); CHECK(start_up(FOREVER) == 2 && looks >= 2048);
 
     /* The blue button. Short: the next card, and after the last one the first. */
     memcpy(fram, good, SIZE); memcpy(whole, cards[0], 1024);

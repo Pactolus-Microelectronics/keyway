@@ -6,8 +6,12 @@
 #include "keyway.h"
 #include "cards.h"
 
+#ifndef CPUID                  /* tests/main_test.c has its own */
+#define CPUID (*(volatile uint32_t *)0xE000ED00)
+#endif
 #define SLOT(n) ((uint32_t)(n) * 1024u)
 enum { MADE = 7, STICK = 8, LOG = 9, SECOND = 13, TEST = 14 };
+enum { NAME = 521, UNFINISHED = 1 };   /* the first letter of a card's name, and what stands there while a new card is on its way */
 _Static_assert(CARDS < MADE, "the cards would reach the place of the new card");
 
 static uint8_t card[1024], text[2048], from[320];
@@ -15,15 +19,37 @@ static char file[2048]; /* the Open Fast Profile file, line by line */
 static uint32_t repairs, file_len;
 static uint32_t plugged = 1;   /* the place that was copied to the stick last */
 static int news = 1;           /* the screen needs a new picture */
+static int anew;               /* this start has written everything anew: a card that was made before is gone */
 
 /* ---- output ---- */
-static void put(const char *s) { while (*s) uart_put(*s++); }
+/* A whole card takes 0.2 s on its way to the laptop. In that time too, somebody must look after the F-RAM's supply. */
+static void letter(char c) { uart_put(c); fram_idle(); }
+static void put(const char *s) { while (*s) letter(*s++); }
 static void num(uint32_t v) { char b[11]; int i = 10; b[10] = 0; do b[--i] = (char)('0' + v % 10); while (v /= 10); put(b + i); }
-static void hex(uint32_t v, int digits) { while (digits--) uart_put("0123456789ABCDEF"[v >> 4 * digits & 15]); }
+static void hex(uint32_t v, int digits) { while (digits--) letter("0123456789ABCDEF"[v >> 4 * digits & 15]); }
 
 /* ---- F-RAM, with a trace line for every access ---- */
-static void load(uint32_t at, uint8_t *to, uint32_t n) { fram_read(at, to, n); put("~fram r "); hex(at, 6); uart_put(' '); num(n); put("\n"); }
-static void save(uint32_t at, const uint8_t *from, uint32_t n) { fram_write(at, from, n); put("~fram w "); hex(at, 6); uart_put(' '); num(n); put("\n"); }
+static void trace(const char *what, uint32_t at, uint32_t n) {
+    static int was;
+    int is = fram_real();
+    if (was && !is) put("~fram lost\n");      /* once: from here on, normal memory stands in for it */
+    was = is;
+    put(what); hex(at, 6); letter(' '); num(n); put("\n");
+}
+static void load(uint32_t at, uint8_t *to, uint32_t n) { fram_read(at, to, n); trace("~fram r ", at, n); }
+static void save(uint32_t at, const uint8_t *from, uint32_t n) { fram_write(at, from, n); trace("~fram w ", at, n); }
+
+/* The new card goes to its place. It's on the stick already. Without power in the middle of this, half a card
+   would stay there for ever. So the first letter of its name is UNFINISHED until the rest has arrived, and a
+   start that finds that copies the stick again. */
+static void keep_new_card(void) {
+    uint8_t first = card[NAME], mark = UNFINISHED;
+    save(SLOT(MADE) + NAME, &mark, 1);
+    card[NAME] = mark;
+    save(SLOT(MADE), card, 1024);
+    card[NAME] = first;
+    save(SLOT(MADE) + NAME, &first, 1);
+}
 
 /* ---- input ---- */
 static int word(const char **p, const char *w) {
@@ -52,15 +78,15 @@ static void check(void) {
     load(SLOT(STICK), card, 1024);
     uint32_t ok = kw_check(card, k);
     for (int i = 0; i < 4; i++) {
-        put("~crc "); num((uint32_t)i); uart_put(' '); hex(k[2 * i], 4); uart_put(' '); hex(k[2 * i + 1], 4); put("\n");
+        put("~crc "); num((uint32_t)i); letter(' '); hex(k[2 * i], 4); letter(' '); hex(k[2 * i + 1], 4); put("\n");
         lights(ok & ((2u << i) - 1)); tone(ok >> i & 1 ? note[i] : 110);
         put("~light "); num((uint32_t)i); put(ok >> i & 1 ? " 1\n~tone " : " 0\n~tone "); num(ok >> i & 1 ? note[i] : 110); put("\n");
     }
     news = 1;
     put("{\"r\":\"check\",\"ok\":"); num(ok); put(",\"calc\":[");
-    for (int i = 0; i < 4; i++) { put(i ? ",\"" : "\""); hex(k[2 * i], 4); uart_put('"'); }
+    for (int i = 0; i < 4; i++) { put(i ? ",\"" : "\""); hex(k[2 * i], 4); letter('"'); }
     put("],\"kept\":[");
-    for (int i = 0; i < 4; i++) { put(i ? ",\"" : "\""); hex(k[2 * i + 1], 4); uart_put('"'); }
+    for (int i = 0; i < 4; i++) { put(i ? ",\"" : "\""); hex(k[2 * i + 1], 4); letter('"'); }
     put("]}\n");
 }
 static void heal(void) {
@@ -95,13 +121,14 @@ static void build(int fresh) {
     if (fresh) err = kw_unbrand(card, (const uint8_t *)"KEYWAY-DEMO", 11);
     if (!err) err = kw_write(card, file, file_len, from);
     if (!err) {
-        if (fresh) save(SLOT(MADE), card, 1024);
         save(SLOT(STICK), card, 1024);
+        if (fresh) keep_new_card();
         news = 1;
     }
     put(fresh ? "{\"r\":\"make\",\"err\":" : "{\"r\":\"write\",\"err\":"); num(err & 255); put(",\"line\":"); num(err >> 8);
-    put(",\"from\":\"");
-    for (int i = 0; !err && i < 320; i++) uart_put((char)('0' + from[i]));
+    /* fram.c reads back what it writes. So 1 means: the whole card is in the F-RAM, and stays without power. */
+    put(",\"stays\":"); num(!err && fram_real()); put(",\"from\":\"");
+    for (int i = 0; !err && i < 320; i++) letter((char)('0' + from[i]));
     put("\"}\n");
 }
 static void unbuild(void) {
@@ -110,8 +137,8 @@ static void unbuild(void) {
     put("{\"r\":\"file\",\"text\":\"");
     for (uint32_t i = 0; i < n; i++) {
         if (text[i] == '\n') { put("\\n"); continue; }
-        if (text[i] == '"') uart_put('\\');
-        uart_put((char)text[i]);
+        if (text[i] == '"') letter('\\');
+        letter((char)text[i]);
     }
     put("\"}\n");
 }
@@ -122,19 +149,20 @@ static void unbuild(void) {
 #endif
 static void run(const char *p) {
     if (word(&p, "hello")) {
-        put("{\"r\":\"hello\",\"fw\":\"keyway 0.1\",\"cpu\":\""); hex(*(volatile uint32_t *)0xE000ED00, 8);
+        put("{\"r\":\"hello\",\"fw\":\"keyway 0.1\",\"cpu\":\""); hex(CPUID, 8);
         put("\",\"fram\":\""); hex(fram_id(), 8); put("\",\"mv\":"); num(rail_mv());
-        put(",\"typed\":"); num(FRAM_HAND_MV); put(",\"real\":"); put(board_real()); put("}\n");
+        put(",\"typed\":"); num(FRAM_HAND_MV);
+        put(",\"new\":"); num((uint32_t)anew); put(",\"real\":"); put(board_real()); put("}\n");
     } else if (word(&p, "map")) {
         put("{\"r\":\"map\",\"slots\":[");
         for (uint32_t s = 1, some = 0; s <= STICK; s++) {
             uint8_t n[30];
-            fram_read(SLOT(s) + 521, n, 30);
+            fram_read(SLOT(s) + NAME, n, 30);
             if (!n[0]) continue;
             put(some++ ? ",[" : "["); num(s); put(",\"");
             int end = 0;                                          /* the name without the spaces at its end */
             for (int i = 0; i < 30 && n[i]; i++) if (n[i] != ' ') end = i + 1;
-            for (int i = 0; i < end; i++) uart_put(n[i] < 32 || n[i] > 126 || n[i] == '"' || n[i] == '\\' ? '?' : (char)n[i]);
+            for (int i = 0; i < end; i++) letter(n[i] < 32 || n[i] > 126 || n[i] == '"' || n[i] == '\\' ? '?' : (char)n[i]);
             put("\"]");
         }
         put("]}\n");
@@ -155,7 +183,7 @@ static void run(const char *p) {
         load(SLOT(STICK), card, 1024);
         uint32_t n = kw_read(card, text, 1400);
         put("{\"r\":\"read\",\"text\":\"");
-        for (uint32_t i = 0; i < n; i++) if (text[i] == '\n') put("\\n"); else uart_put(text[i] == '"' || text[i] == '\\' || text[i] < 32 || text[i] > 126 ? '?' : (char)text[i]);
+        for (uint32_t i = 0; i < n; i++) if (text[i] == '\n') put("\\n"); else letter(text[i] == '"' || text[i] == '\\' || text[i] < 32 || text[i] > 126 ? '?' : (char)text[i]);
         put("\"}\n");
     } else if (word(&p, "check")) check();
     else if (word(&p, "heal")) heal();
@@ -233,7 +261,7 @@ static void show(void) {
         while (i + sizeof speed <= n && !starts(text + i, speed)) i++;
         copy(large, "OK");
         for (i += sizeof speed - 1; i < n && d < 5 && text[i] >= '0' && text[i] <= '9'; i++) { large[d++] = (char)text[i]; large[d] = 0; }
-        for (i = 0; i < 10; i++) small[i] = (char)card[521 + i];
+        for (i = 0; i < 10; i++) small[i] = (char)card[NAME + i];
         small[10] = 0;
     }
     screen(small, large);
@@ -265,6 +293,12 @@ static void start(void) {
         for (uint32_t s = 1; s <= LOG; s++) fram_write(SLOT(s), s <= CARDS ? cards[s - 1] : s == STICK ? cards[0] : nothing, 1024);
         fram_write(0, mark, 8);
         fram_write(SLOT(SECOND), mark, 8);
+        anew = 1;
+    }
+    fram_read(SLOT(MADE) + NAME, m, 1);
+    if (m[0] == UNFINISHED) {                  /* the power went away in the middle of make */
+        fram_read(SLOT(STICK), card, 1024);
+        keep_new_card();
     }
     fram_read(SLOT(LOG), card, 1024);
     while (repairs < 256 && card[repairs * 4 + 3] == 1) repairs++;
