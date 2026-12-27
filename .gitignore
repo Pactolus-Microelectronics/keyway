@@ -2,5 +2,7 @@ target/
 __pycache__/
 # Made by make_cards.py and build.sh. They can hold cards that have no licence.
 firmware/cards.h
-firmware/*.elf
+*.elf
+*.bin
+*.map
 console/cards-private.js
