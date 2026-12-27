@@ -87,7 +87,7 @@ const tests = {
     assert(!p.text.includes(STAYS) && /ordinary memory/.test(p.text), p.text);
     const at = p.log.findIndex(l => l.includes('F-RAM is out of use'));      // the newest line is the first
     assert(at > 0, 'the log says nothing about it');
-    assert(p.log.slice(0, at).filter(l => /^(Read|Wrote)/.test(l)).every(l => l.includes('ordinary memory stands in for')), 'the log goes on with the F-RAM');
+    assert(p.log.slice(0, at).filter(l => /^(Read|Wrote)/.test(l)).every(l => /^(Read|Wrote) [\d,]+ bytes? (from|to) ordinary memoryweek 6It stands in for the F-RAM\./.test(l)), 'the log goes on with the F-RAM');
     assert(p.chip.includes('stand-in'));
   },
   async 'the supply goes bad while the page fetches the cards'() {

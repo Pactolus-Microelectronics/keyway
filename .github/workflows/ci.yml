@@ -23,7 +23,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
-      run:
+      run: # this takes the place of the one above, so the shell must be here too: only "shell: bash" notices a failure before a |
+        shell: bash
         working-directory: keyway
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
