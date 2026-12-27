@@ -25,7 +25,11 @@ class Show {
     this.said = ''; this.kw = spawn(python, ['-u', __dirname + '/fake/bench.py', 'start', '--quiet', '--http', this.port], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, KW_PORTS: ports } });
     this.kw.stdout.on('data', d => this.said += d); this.kw.stderr.on('data', d => this.said += d);
     await this.hand('real ' + real); await this.hand('mv ' + mv);
-    await until(() => this.said.includes('Now try this'), 'start');
+    // The first start on a fresh computer is slow, and once 15 s weren't enough on GitHub. No test measures it: the limit only ends a hang.
+    const begun = Date.now();
+    try { await until(() => this.said.includes('Now try this'), 'keyway.py is ready', 60000); }
+    catch (e) { throw new Error(`${e.message}. It said: ${this.said.trim() || 'nothing'}`); }
+    if (Date.now() - begun > 10000) console.log(`      keyway.py needed ${Math.round((Date.now() - begun) / 1000)} s to start`);
   }
   async open(still = true) {
     this.page = await this.browser.open(`http://localhost:${this.port}/`, still);
