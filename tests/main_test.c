@@ -90,7 +90,8 @@ uint32_t kw_heal(uint8_t *c) {
 }
 size_t kw_file(const uint8_t *c, uint8_t *out, size_t cap) { (void)c; return (size_t)snprintf((char *)out, cap, "ofp = \"0.1\"\n\n[[profile]]\nname = \"speed = 1\"\nspeed = 6000\ncl = 38\n"); }
 size_t kw_read(const uint8_t *c, uint8_t *out, size_t cap) { (void)c; (void)out; (void)cap; return 0; }
-uint32_t kw_write(uint8_t *c, const char *t, size_t n, uint8_t from_[320]) { (void)t; (void)n; memset(from_, 1, 320); c[100] = 77; return 0; }
+static uint32_t refuse;               /* the answer of the core to a file that it doesn't like */
+uint32_t kw_write(uint8_t *c, const char *t, size_t n, uint8_t from_[320]) { (void)t; (void)n; if (refuse) return refuse; memset(from_, 1, 320); c[100] = 77; return 0; }
 uint32_t kw_unbrand(uint8_t *c, const uint8_t *name, size_t n) { memset(c + 521, 0, 30); memcpy(c + 521, name, n); return 0; }
 
 /* Power on. Runs until the power fails (1) or until there is nothing left to do (2). */
@@ -107,6 +108,7 @@ static void noise(uint32_t seed) { for (int i = 0; i < SIZE; i++) { seed = seed 
 static int times(const char *what) { int n = 0; for (const char *p = said; (p = strstr(p, what)); p++) n++; return n; }
 
 int main(void) {
+    CHECK(anew == 0);                                             /* like the start code of the board, start_up() sets it to 0 */
     /* What the F-RAM holds after the first start: the mark, the cards, the first one on the stick, and nothing else. */
     memcpy(good, "KEYWAY1", 7); good[7] = CARDS;
     memcpy(good + 1024, cards, sizeof cards);
@@ -192,6 +194,10 @@ int main(void) {
     plugged_in = 0; memcpy(fram, good, SIZE);
     CHECK(start_up(FOREVER) == 2 && strstr(said, "\"stays\":0,") && !strstr(said, "lost"));      /* it was never there */
     plugged_in = 1;
+    /* A file that the core refuses: nothing was written, so nothing stays. */
+    refuse = 6 | 5 << 8; memcpy(fram, good, SIZE);
+    CHECK(start_up(FOREVER) == 2 && strstr(said, "\"err\":6,\"line\":5,\"stays\":0,\"from\":\"\"") && !memcmp(fram, good, SIZE));
+    refuse = 0;
 
     /* The cable is pulled after any single byte of make. Place 7 then holds the whole old card or the whole new one,
        and all other places but the stick are as they were. */

@@ -32,7 +32,7 @@ print(len(cmds),'commands',round(time.time()-t,1),'s',out[0])
 said=''
 with socket.create_connection(('127.0.0.1',ask),5) as m:
     m.sendall(b'xp /1dw 0x40004408\n')
-    while '40004408: ' not in said or not said.endswith('(qemu) '): said+=m.recv(4096).decode()
+    while '40004408: ' not in said or not said.endswith('(qemu) '): said+=m.recv(4096).decode() or sys.exit('QEMU has stopped')
 q.kill()
 if '139' not in said.split('40004408: ')[1].split(): sys.exit(f"USART2 doesn't run at 115,200 baud: BRR must be 139. QEMU says: {said}")
 (TMP/'cmds.json').write_text(json.dumps(cmds))
