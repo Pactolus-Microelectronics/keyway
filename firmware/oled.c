@@ -73,7 +73,6 @@ int oled_step(void) {
     if (!known) address ^= 1;
     if (--tries) { step = 0; return 1; }
     known = 0;
-    fresh = 0;
     step = DONE;
-    return 0;
+    return fresh;
 }

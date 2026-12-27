@@ -23,6 +23,9 @@ static void test_formula(void) {
     /* By hand: calibration 1502, VREFINT reads 1652, so VDDA = 3300 * 1502 / 1652 = 3000 mV.
        The pin reads 2457, so the rail is 3000 * 2457 / 4095 = 1800 mV. */
     CHECK(rail_from_adc(2457 * RAIL_SAMPLES, 1652 * RAIL_SAMPLES, 1502) == 1800);
+    /* A pin at full scale is VDDA itself. The second one is 2998.5 before the rounding. */
+    CHECK(rail_from_adc(4095 * RAIL_SAMPLES, 1652 * RAIL_SAMPLES, 1502) == 3000);
+    CHECK(rail_from_adc(4095 * RAIL_SAMPLES, 1653 * RAIL_SAMPLES, 1502) == 2999);
     /* VDDA doesn't matter: the same rail, seen from different supplies. */
     for (double vdda = 2.5; vdda < 3.6; vdda += .1) {
         struct world w = ideal; w.vdda = vdda;

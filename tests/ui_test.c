@@ -73,6 +73,10 @@ static void test_button_clock(void) {
         pass(0, 50); pass(1, 200); pass(0, 50); CHECK(ui_button() == 1); CHECK(ui_button() == 0);
         start(0u - before, 0);
         pass(0, 50); pass(1, 1200); CHECK(ui_button() == 2); pass(0, 100); CHECK(ui_button() == 0);
+        /* A spike is no press at that moment either, and a gap doesn't cut one in two. */
+        start(0u - before, 0);
+        pass(0, 50); pass(1, 24); pass(0, 50); CHECK(ui_button() == 0);
+        pass(1, 60); pass(0, 24); pass(1, 60); pass(0, 50); CHECK(ui_button() == 1); CHECK(ui_button() == 0);
     }
     /* The interrupt was held off and the clock jumped: still one press. */
     start(0, 0); pass(1, 1); now += 300; pass(1, 1); now += 300; pass(0, 1); now += 300; pass(0, 1);
@@ -168,6 +172,10 @@ static void test_tone(void) {
     hear(110, &on, &off); CHECK(on == UI_NOTE); CHECK(off == UI_GAP);
     hear(110, &on, &off); CHECK(on == UI_NOTE); CHECK(off == UI_GAP);   /* two equal notes are two notes */
     hear(1047, &on, &off); CHECK(on == UI_NOTE); CHECK(off == 1000);
+
+    /* A new start forgets the notes that wait. */
+    for (int i = 0; i < 4; i++) ui_tone(784);
+    start(0, 0); pass(0, 1); CHECK(out.period == 0);
 
     /* No pitch, no note, and no waiting for it. */
     ui_tone(0); ui_tone(5); ui_tone(660); pass(0, 1); CHECK(out.period == ui_period(660));

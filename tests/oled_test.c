@@ -118,6 +118,10 @@ static void test_picture(void) {
     CHECK(dot(62, 1)); CHECK(!dot(62, 4)); CHECK(dot(64, 4));    /* upright and in the middle */
     CHECK(dot(55, 19)); CHECK(dot(72, 19)); CHECK(!dot(54, 19)); CHECK(!dot(73, 19)); CHECK(dot(55, 60)); CHECK(!dot(55, 61)); CHECK(!dot(55, 40));
 
+    /* The letter L has its leg on the left and its foot at the bottom: not mirrored, not upside down. */
+    oled_draw("", "L"); send_all();
+    CHECK(dot(49, 40)); CHECK(!dot(78, 40)); CHECK(dot(78, 60)); CHECK(!dot(78, 19));
+
     /* The next picture leaves nothing of the last one. */
     oled_draw("", ""); send_all(); CHECK(dots(0, 64) == 0);
 }
@@ -135,8 +139,8 @@ static void test_letters(void) {
         for (int d = 32; d < c; d++) if (!memcmp(seen[c - 32], seen[d - 32], 1024)) { if (!(d == '0' && c == 'O')) { CHECK(!"two letters look the same"); printf("%c %c\n", d, c); } }
     }
     /* A letter that we don't have is the empty box, the same as code 127. */
-    static const char *strange[3] = { "\xC5", "\x01", "\xFF" };
-    for (int i = 0; i < 3; i++) { oled_draw("", strange[i]); send_all(); CHECK(!memcmp(seen[95], chip.ram, 1024)); }
+    static const char *strange[4] = { "\xC5", "\x01", "\x1F", "\xFF" };
+    for (int i = 0; i < 4; i++) { oled_draw("", strange[i]); send_all(); CHECK(!memcmp(seen[95], chip.ram, 1024)); }
 }
 
 static void test_length(void) {
@@ -154,6 +158,9 @@ static void test_length(void) {
         int wide = 0;                                     /* letters in the big line: count the left legs */
         for (int x = 0; x < 128; x++) wide += dot(x, 40) && !(x && dot(x - 1, 40));
         CHECK(wide >= (n < 21 ? n : 21));
+        int high = 0;                                     /* 42 dots high up to 7 letters; narrow letters stay twice as tall */
+        for (int y = 16; y < 64; y++) high += dots(y, y + 1) != 0;
+        CHECK(high == (n < 8 ? 42 : n < 11 ? 28 : 14));
         if (n == 21) memcpy(cut, chip.ram, 1024);
         if (n > 21) CHECK(!memcmp(cut, chip.ram, 1024));
     }
@@ -167,6 +174,9 @@ static void test_missing(void) {
     for (int i = 0; i < 1000; i++) oled_step();
     printf("oled: a missing screen costs %.2f ms per picture", us / 1000.);
     CHECK(us < 5000); CHECK(transfers == 2);
+    /* A new picture between the two attempts gets its own two attempts. */
+    oled_draw("KEYWAY", "6000"); oled_step(); oled_draw("KEYWAY", "8000"); CHECK(oled_step() == 1);
+    CHECK(oled_step() == 1); CHECK(oled_step() == 0);
     /* The worst case: something holds the bus, and each attempt runs into its limit of 2 ms. */
     chip.hangs = 1; us = 0;
     oled_draw("KEYWAY", "6000");

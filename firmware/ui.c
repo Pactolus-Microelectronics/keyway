@@ -55,7 +55,7 @@ static void lights_tick(uint32_t now, struct ui_out *out) {
     for (int i = 0; i < 4; i++) {
         int healthy = want >> i & 1;
         /* With any news, all broken blocks start again, so that they blink together. */
-        if (news & (UNKNOWN | 1u << i) || (news && !healthy)) since[i] = now;
+        if (news & 1u << i || (news && !healthy)) since[i] = now;
         out->light[i] = want & UNKNOWN ? 0 : ui_light(healthy, now - since[i]);
     }
     shown = want;
