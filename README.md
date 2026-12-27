@@ -110,6 +110,9 @@ list of repairs.
   the 320 bytes is noticed in the right block, and 20,000 randomly damaged cards never cause a crash.
 - Firmware: 1,363 commands on QEMU's Cortex-M4 gave the same 6,038 lines as the browser version, apart from the
   processor's own ID. With five more cards, which we may not publish, it is 6,071 lines. Repeated on Windows 11.
+- The drivers for the F-RAM, lights, sound, button, voltage and screen (`firmware/*.c`): only on a laptop, with the
+  C tests in `tests/`. They run against models of the registers and of the F-RAM, which we wrote from the datasheets.
+  A model can have the same mistake as the driver, so only the real board can prove them.
 - `keyway.py`, `hil.py` and the `.bat` files: 122 tests on Windows 11 with a fake serial port that is busy,
   silent, noisy, pulled out in the middle of a line, or restarts. The `.bat` files ran in `cmd`, also from
   folders with a space, `ş`, `%`, `^` and `&` in the name.
