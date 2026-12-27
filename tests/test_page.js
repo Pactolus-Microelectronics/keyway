@@ -86,7 +86,7 @@ class Show {
     say(!/both copies are broken/.test(words) && !/ has no | have no /.test(words), 'a healthy or a missing copy is not a broken one');
     if (bad.length) say(words.includes(`${and(bad)} ${bad.length > 1 ? 'are' : 'is'} still broken`), 'it names what is still broken');
     else if (speeds(now).flat().length < speeds(was).flat().length) say(/^A profile is missing now/.test(words) && speeds(was).flat().every(v => words.includes(v.toLocaleString('en-US'))), 'a profile is gone');
-    else if (!same) say(/^Every key fits, but there is a new profile \| Before: /.test(words), 'a profile is new');
+    else if (!same) say(new RegExp(`^Every key fits, but there ${speeds(now).flat().length - speeds(was).flat().length > 1 ? 'are new profiles' : 'is a new profile'} \\| Before: `).test(words), 'a profile is new');
   }
   /* The big lines of the log that speak of memory, without the small line below them. */
   memory() { return this.page.eval(`[...document.querySelectorAll('#log li')].map(l => l.firstChild.textContent).filter(t => /^(Read|Wrote) /.test(t))`); }
@@ -188,7 +188,7 @@ const tests = {
     await s.keyway(BARE, '0 0', 'none'); await link('Practice board, script ready'); await s.idle();
     assert.match(await s.words(), /^The page plays the board itself now \| keyway\.py has started again without the adapter\. .*Press Connect\.$/); assert.deepStrictEqual(await s.dark(), []); assert.doesNotMatch(await s.text('#wk'), /Dark means real/);
     await s.act(3); await assert.rejects(s.press('Break 5')); await s.act(1); // nothing of the old board can be broken or healed any more
-    await s.click('Connect'); assert.match(await s.words(), /^6 places are in use/); assert.strictEqual(await s.honest(), 0);
+    await s.click('Connect'); assert.match(await s.words(), /^\d+ places are in use/); assert.strictEqual(await s.honest(), 0); // how many: the page can have more cards than the public one
     await s.keyway(BARE, '0 0'); await link('Real board'); await s.idle(); assert.match(await s.words(), /^The real board is there now \| .*Press Connect\.$/);
     await s.click('Connect'); assert.strictEqual(await s.honest(), 0); assert.deepStrictEqual(await s.dark(), [5, 8, 11, 12]);
     return s;
@@ -197,9 +197,10 @@ const tests = {
     const s = await Show.start(b), one = s.page, use = p => { s.page = p; }; await s.click('Connect'); await s.act(4);
     await s.open(); const two = s.page; await s.click('Connect'); await s.act(4);
     const other = /^The card on the stick has changed \| Another page did that, and this page shows it now\.$/, seen = async (p, n) => { use(p); await until(async () => other.test(await s.words()) && await s.red() === n, `the other page shows ${n} red squares`); await s.idle(); };
-    await one.eval(`window.asked = 0; { const real = window.fetch; window.fetch = (...a) => { asked++; return real(...a); }; } 0`);
-    use(two); await s.click('Wreck both'); await seen(one, 22); assert(await one.eval('asked') < 15, 'one look for all 22 bytes, and not one for each');
-    use(two); await s.press('Rebuild'); await seen(one, 0); await s.click('Check'); assert.match(await s.words(), /This card is healthy/);
+    // 22 bytes in one message: they reach the page together, on a slow computer too. The page looks once for all of them, and not once for each.
+    await one.eval(`window.looks = 0; { const real = window.fetch; window.fetch = (...a) => { looks += a[1]?.body === 'map'; return real(...a); }; } 0`);
+    await two.eval(`fetch('/api/cmd', { method: 'POST', body: ${JSON.stringify([...Array(22)].map((_, i) => `poke ${704 + 11 * i} 55`).join('\n'))} }).then(r => r.json())`);
+    await seen(one, 22); assert.strictEqual(await one.eval('looks'), 1); await seen(two, 22); await s.press('Rebuild'); await seen(one, 0); await s.click('Check'); assert.match(await s.words(), /This card is healthy/);
     await s.act(3); await s.click('Break 5'); await seen(two, 5); await s.click('Heal'); assert.match(await s.words(), /healthy again/); await seen(one, 0);
     // The other page's Check changes nothing, so these words stay. A page that shows no card yet says nothing either.
     await s.click('Check'); const words = await s.words(); use(two); await s.click('Check'); await sleep(600); use(one); assert.strictEqual(await s.words(), words);
@@ -207,6 +208,12 @@ const tests = {
     use(two); await s.act(3); await s.click('Break 5'); await seen(one, 5); assert.strictEqual(await one.eval(`document.getElementById('nm').value`), 'MERT', 'the name that somebody types stays');
     use(three); assert.strictEqual(await s.words(), hello);
     await one.close(); await two.close(); return s;
+  },
+  async 'two pages: what happened before Connect doesn’t count'(b) {
+    const s = await Show.start(b), one = s.page, use = p => { s.page = p; }; await s.open(); const two = s.page; await s.click('Connect'); await s.act(3);
+    await two.eval(`fetch('/api/cmd', { method: 'POST', body: 'plug 1' }).then(r => r.json())`); use(one); await s.heard();
+    await s.click('Connect'); await s.act(4); use(two); await s.click('Break 5'); use(one); await until(async () => await s.red() === 5, 'the damage'); await s.idle();
+    await s.click('Heal'); assert.match(await s.words(), /^The card is healthy again/); await two.close(); return s;
   },
   async 'a restart while an act is still drawing'(b) {
     const s = await Show.start(b, { still: false }); await s.click('Connect'); await s.act(6); await s.press('Make it');

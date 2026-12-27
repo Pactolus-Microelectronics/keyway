@@ -77,9 +77,9 @@ async function sameBoard() {
 const fits = (c, { at, len }) => { let k = 0; for (let j = at; j < at + len - 2; j++) { k ^= c[j] << 8; for (let b = 0; b < 8; b++) k = (k & 0x8000 ? k << 1 ^ 0x1021 : k << 1) & 0xffff; } return k === (c[at + len - 2] | c[at + len - 1] << 8); };
 let later, fresh = false; // fresh: the other page has put another card there, and not only healed this one
 function otherPage(c) { // it can send many commands, so we look once, when it has been silent for a moment
-  if (!['poke', 'plug', 'heal', 'write', 'make'].includes(c)) return;
+  if (!connected || !['poke', 'plug', 'heal', 'write', 'make'].includes(c)) return;
   fresh ||= c !== 'poke' && c !== 'heal'; clearTimeout(later);
-  later = setTimeout(() => connected && queueUp(() => lookAgain('The card on the stick has changed', '', 'Another page did that, and this page shows it now.')), 300);
+  later = setTimeout(() => queueUp(() => lookAgain('The card on the stick has changed', '', 'Another page did that, and this page shows it now.')), 300);
 }
 async function look(lost) {
   if (kind === 'practice') return lost && say('The board is back', 'Do the last step again.'); // the page itself is the board
@@ -97,8 +97,9 @@ async function lookAgain(title, same, changed) {
   for (const i of [stick, 1, 2, 3, 4, 5, 6, 7]) if (at === 8 && slots[i] && i < 8) { thumbs[i] ||= await fetchCard(i); if (thumbs[i].every((v, a) => a >= 640 || v === now[a])) at = i; }
   if (at !== 7) made = null; else if (!made || !old || far(old)) { const { text } = await send('file'); made = text ? label(text) : null; }
   stick = at; ref = (!marks.includes(2) ? now : [ref, thumbs[at]].filter(Boolean).sort((a, b) => far(a) - far(b))[0]).slice(); // the healthy card that is nearest
-  // Damaged or healed meanwhile, it is still the old card. The log has 256 places: if it is full, nobody can say, and the old card stays the measure.
-  if (!sameCard(now) || put || !marks.includes(2) && repairs() <= mended && mended < 256) another(now);
+  // Damaged or healed meanwhile, it is still the old card. We have heard what another page did. But while the connection was lost (same), only
+  // the repair log can tell. It has 256 places: if it is full, nobody can say, and the old card stays the measure.
+  if (!sameCard(now) || put || same && !marks.includes(2) && repairs() <= mended && mended < 256) another(now);
   await take(now, true); state = marks; lampPaint();
   if (act === 'decode') { facts = []; opened = 0; } ACTS[act][0](); // only the picture. The buttons stay, with the name that somebody types
   say(title, changed + (fileText !== loaded ? ' The text that you typed stays.' : ''));
@@ -386,21 +387,28 @@ function numbers(c, { maker, at }) {
     ...intel ? { VDD: mv(1), VDDQ: mv(2), VPP: mv(0), 'controller voltage': mv(4) } : { VDD: mv(0), VDDQ: mv(1), VPP: mv(2) } };
 }
 const speedText = c => ['Intel', 'AMD'].map(m => { const l = PLACES.filter(p => p.maker === m), v = l.filter(p => fits(c, p.block)).map(p => numbers(c, p)).filter(Boolean).map(x => x.speed.slice(0, -5)); return `${m} ${v.length ? and(v) + ' MT/s' : l.every(p => fits(c, p.block)) ? 'nothing' : 'damaged'}`; }).join(', ');
-/* Does this card still have the numbers of the old one? null: yes. A damaged block has no numbers that count. from: where the new ones come from after a heal. */
+/* Does this card still have the numbers of the old one? null: yes. A damaged block has no numbers that count.
+   from: after a heal, where the new ones come from. Intel's part is always made from AMD's copy, and AMD's from Intel's. */
 function compare(was, now) {
-  const gone = [], fresh = [], moved = [], keys = new Set(); let last;
+  const gone = [], fresh = [], moved = [], keys = { Intel: new Set(), AMD: new Set() };
   PLACES.forEach((p, i) => {
     if (!fits(now, p.block)) return;
     const a = numbers(was, p), b = numbers(now, p), k = a && b ? Object.keys(b).filter(k => a[k] !== b[k]) : [];
     if (a && !b) gone.push(p); if (b && !a) fresh.push(p);
-    if (k.length) { moved.push(`${p.n}: ${k.slice(0, 8).map(k => `${k} ${a[k]} is ${b[k]} now`).join(', ')}${k.length > 8 ? `, and ${k.length - 8} more` : ''}.`); k.forEach(k => keys.add(k)); last = p; }
+    if (k.length) { moved.push(`${p.n}: ${k.slice(0, 8).map(k => `${k} ${a[k]} is ${b[k]} now`).join(', ')}${k.length > 8 ? `, and ${k.length - 8} more` : ''}.`); k.forEach(k => keys[p.maker].add(k)); }
   });
   if (!gone.length && !fresh.length && !moved.length) return null;
-  const other = (fresh[0] || last)?.maker === 'Intel' ? 'AMD' : 'Intel', alone = keys.delete('controller voltage'), many = keys.size > 1;
-  const why = gone.length ? 'a profile is missing' : fresh.length ? 'there is a new profile' : many ? 'some numbers have changed' : 'a number has changed';
+  const alone = keys.Intel.delete('controller voltage'), from = [], many = keys.Intel.size + keys.AMD.size > 1;
+  for (const [maker, other] of [['Intel', 'AMD'], ['AMD', 'Intel']]) {
+    const f = fresh.filter(p => p.maker === maker).length, n = keys[maker].size;
+    if (f) from.push(` The board made ${maker}\u2019s new profile${f > 1 ? 's' : ''} from ${other}\u2019s copy.`);
+    if (n) from.push(` The new number${n > 1 ? 's' : ''} in ${maker}\u2019s part ${n > 1 ? 'come' : 'comes'} from ${other}\u2019s copy: the two copies were not the same.`);
+  }
+  if (alone) from.push(' AMD\u2019s copy does not hold the controller voltage, so the board wrote its usual value.');
+  const why = gone.length ? 'a profile is missing' : fresh.length ? fresh.length > 1 ? 'there are new profiles' : 'there is a new profile' : many ? 'some numbers have changed' : 'a number has changed';
   return { why, title: gone.length ? 'A profile is missing now' : `Every key fits, but ${why}`,
     text: [...gone.length || fresh.length ? [`Before: ${speedText(was)}. Now: ${speedText(now)}.`] : [], ...moved].join(' '),
-    from: (fresh.length ? ` The board made the new profile from ${other}\u2019s copy.` : '') + (keys.size ? ` The new number${many ? 's come' : ' comes'} from ${other}\u2019s copy: the two copies were not the same.` : '') + (alone ? ' AMD\u2019s copy does not hold the controller voltage, so the board wrote its usual value.' : '') };
+    from: from.join('') };
 }
 const whole = c => BLOCKS.every(b => fits(c, b)), another = c => { origin = whole(c) ? c.slice() : null; }, sameCard = c => c.every((v, a) => a >= 640 || v === card[a]); // the open half tells which card it is
 const repairs = () => (thumbs[9] || []).reduce((n, v, a) => n + (a % 4 === 3 && v), 0); // each entry of the repair log ends with 1

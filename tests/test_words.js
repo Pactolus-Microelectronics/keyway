@@ -100,21 +100,28 @@ const time = (c, at, ticks) => c.writeUInt16LE(ticks * two(c, 846), at); // for 
 Object.assign(KINDS, {
   'another CL': kind(2, 2, c => time(c, 848, 36)), 'another tRCD': kind(2, 2, c => time(c, 850, 40)), 'another tRC': kind(2, 2, c => time(c, 856, 120)), 'another tRFC1': kind(2, 2, c => c.writeUInt16LE(310, 860)),
   'another VDD': kind(2, 2, c => { c[842] = 1 << 5 | 7; }), 'another VDDQ': kind(2, 2, c => { c[843] = 1 << 5 | 8; }), 'another VPP': kind(2, 2, c => { c[844] = 1 << 5 | 17; }),
-  'another speed': kind(2, 2, c => c.writeUInt16LE(357, 846)), 'another controller voltage': kind(2, 2, c => { c[708] = 1 << 5 | 5; }), 'another CL, and one profile of AMD\'s': kind(2, 1, c => time(c, 848, 36)) });
-/* Every damage on every kind of card: Connect, damage, Check, Heal, Check, Heal. judge gets the words and the bytes. */
+  'another speed': kind(2, 2, c => c.writeUInt16LE(357, 846)), 'another controller voltage': kind(2, 2, c => { c[708] = 1 << 5 | 5; }), 'another CL, and one profile of AMD\'s': kind(2, 1, c => time(c, 848, 36)),
+  'another CL in Profile 2': kind(2, 2, c => c.writeUInt16LE(36 * two(c, 886), 888)) });
+/* Every damage on every kind of card: Connect, damage, Check, Heal, Check, and Check in act 3. judge gets the words and the bytes. */
+let results;
 async function everyDamage(judge) {
-  const jobs = Object.entries(KINDS).flatMap(([name, was]) => [...Array(15)].map((_, i) => [name, was, i + 1])), wrong = [];
+  const wrong = []; results ||= await playAll();
+  for (const r of results) try { judge(r); } catch (e) { wrong.push(`${r.name}, damage ${r.mask}: ${e.message.split('\n')[0]} | ${r.heal} || ${r.check}`); }
+  assert(!wrong.length, `${wrong.length} wrong:\n   ` + wrong.slice(0, +process.env.KW_ALL || 4).join('\n   ') + '\n');
+}
+async function playAll() {
+  const jobs = Object.entries(KINDS).flatMap(([name, was]) => [...Array(15)].map((_, i) => [name, was, i + 1])), all = [];
   const one = async () => {
     for (let job; (job = jobs.pop()); ) {
       const [name, was, mask] = job, p = open(undefined, was); assert(BLOCKS.every(b => fits(was, b)), name);
       await p.press('Connect'); DAMAGE.forEach((at, i) => { if (mask >> i & 1) p.stick[at] ^= 0x55; });
       await p.press('Check', 'heal'); p.titles.length = 0; await p.press('Heal'); const heal = p.words, titles = p.titles.join(' / '), now = Buffer.from(p.stick);
       await p.press('Check'); const check = p.words; await p.press('Check the card', 'break'); const again = p.words;
-      try { judge({ was, now, mask, heal, titles, check, again, broken: BLOCKS.filter(b => !fits(now, b)).map(b => b[0]) }); } catch (e) { wrong.push(`${name}, damage ${mask}: ${e.message.split('\n')[0]} | ${heal} || ${check}`); }
+      all.push({ name, was, now, mask, heal, titles, check, again, broken: BLOCKS.filter(b => !fits(now, b)).map(b => b[0]) });
     }
   };
   await Promise.all([...Array(40)].map(one));
-  assert(!wrong.length, `${wrong.length} wrong:\n   ` + wrong.slice(0, +process.env.KW_ALL || 4).join('\n   ') + '\n');
+  assert.strictEqual(all.length, 15 * Object.keys(KINDS).length); return all;
 }
 const STAYS = 'It is in the F-RAM now, and it stays there without power.';
 
@@ -178,10 +185,11 @@ const tests = {
       assert.strictEqual(/healthy again|finer values/.test(heal), !broken.length && !changed.length && !fresh.length && !gone.length, 'healthy, or not');
       for (const k of changed) {
         const [maker, no, what] = k.split(' '); assert(heal.includes(`${maker}\u2019s Profile ${no}: `) && heal.includes(`${what === 'controller' ? 'controller voltage' : what} ${a[k]} is ${b[k]} now`), `it doesn't say: ${k} ${a[k]} is ${b[k]}`);
-        if (what !== 'controller') assert(heal.includes(`from ${maker === 'Intel' ? 'AMD' : 'Intel'}\u2019s copy`), 'where the number comes from'); else assert(/AMD\u2019s copy does not hold the controller voltage/.test(heal), 'where 1,100 mV come from');
+        if (what !== 'controller') assert(new RegExp(`in ${maker}\u2019s part comes? from ${maker === 'Intel' ? 'AMD' : 'Intel'}\u2019s copy`).test(heal), 'where the number comes from'); else assert(/AMD\u2019s copy does not hold the controller voltage/.test(heal), 'where 1,100 mV come from');
       }
       if (gone.length) assert(/profile is missing/.test(heal), 'a profile is gone');
-      if (fresh.length) assert(/new profile/.test(heal), 'a profile is new');
+      const makers = new Set(fresh.map(k => k.split(' ').slice(0, 2).join(' '))); // for example Intel 1 and Intel 2
+      if (fresh.length) assert((makers.size > 1 ? /new profiles/ : /new profile(?!s)/).test(heal) && heal.includes(`The board made ${fresh[0].split(' ')[0]}\u2019s new profile`), 'a profile is new');
     });
   },
   async 'after Heal, Check remembers what is not as before'() {
@@ -204,6 +212,12 @@ const tests = {
       if (/copy repairs/.test(titles)) assert(Object.keys(numbers(now)).some(k => mask >> (k.startsWith('AMD') ? 3 : +k.split(' ')[1]) & 1), `nothing was copied: ${titles}`);
       if (/names were lost/.test(heal)) assert(was.subarray(640, 704).some(Boolean), 'an empty header had no names');
     });
+  },
+  async 'two healings, and each number comes from another copy'() {
+    const p = open(undefined, KINDS["another CL, and one profile of AMD's"]); await p.press('Connect');
+    p.stick[719] ^= 0x55; await p.press('Check', 'heal'); await p.press('Heal'); assert.match(p.words, /CL 38 is 36 now\. The new number in Intel\u2019s part comes from AMD\u2019s copy/);
+    p.stick[852] ^= 0x55; await p.press('Check', 'heal'); await p.press('Heal'); assert.match(p.words, /there is a new profile \| .*CL 38 is 36 now/);
+    assert.match(p.words, /The new number in Intel\u2019s part comes from AMD\u2019s copy/); assert.match(p.words, /The board made AMD\u2019s new profile from Intel\u2019s copy/); assert.doesNotMatch(p.words, /in AMD\u2019s part|Intel\u2019s new profile/);
   },
   async 'the same card again, and then another one'() {
     const was = KINDS["1 of Intel's and 2 of AMD's"], p = open(undefined, was); await p.press('Connect'); p.stick[900] ^= 0x55;

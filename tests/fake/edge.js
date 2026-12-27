@@ -10,7 +10,8 @@ async function launch() {
   if (!program) throw new Error('This test needs Microsoft Edge or Chrome.');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'keyway-page-')), file = path.join(dir, 'DevToolsActivePort');
   // The page may load a font from the web. The test must not depend on that, so no name but localhost is found.
-  const edge = spawn(program, ['--headless=new', '--remote-debugging-port=0', '--no-first-run', '--disable-extensions', '--mute-audio', '--window-size=1400,900',
+  // A browser gives the clock of a page behind another page only one tick each second. Two of the tests open two pages, so not here.
+  const edge = spawn(program, ['--headless=new', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--remote-debugging-port=0', '--no-first-run', '--disable-extensions', '--mute-audio', '--window-size=1400,900',
     '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1', '--user-data-dir=' + dir, 'about:blank'], { stdio: 'ignore' });
   for (let i = 0; i < 100 && !(fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes('\n')); i++) await sleep(100);
   const [port, way] = fs.readFileSync(file, 'utf8').split('\n'), ws = new WebSocket(`ws://127.0.0.1:${port}${way}`);
