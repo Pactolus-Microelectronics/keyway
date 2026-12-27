@@ -716,8 +716,9 @@ static int the_end(void) {
 }
 
 int main(void) {
+    int somebody = TYPED;                            /* a variable, or Microsoft's compiler warns about an "if" that never changes */
     test_supply();
-    if (!TYPED) { test_nobody_typed(); return the_end(); }
+    if (!somebody) { test_nobody_typed(); return the_end(); }
     test_id();
     test_late_start();
     test_late_supply();
