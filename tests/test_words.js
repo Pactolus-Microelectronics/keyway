@@ -27,7 +27,7 @@ const tag = name => new Proxy(new Tag(name), { get: (t, k, me) => k in t ? Refle
 function open(change = (_, answers) => answers, card) {
   const ids = {}, body = tag('body'), find = id => ids[id] ??= tag(id);
   find('wk').append(tag('p')); find('link').append(tag('i'), tag('span')); find('acts').append(tag('button'));
-  const box = { atob, Uint8Array, Uint16Array, String, setTimeout, clearTimeout, performance, console, location: { hostname: 'test' }, devicePixelRatio: 1, innerWidth: 1280,
+  const box = { atob, AbortController, Uint8Array, Uint16Array, String, setTimeout, clearTimeout, performance, console, location: { hostname: 'test' }, devicePixelRatio: 1, innerWidth: 1280,
     matchMedia: () => ({ matches: true, addEventListener() {} }), addEventListener() {}, requestAnimationFrame() {}, getComputedStyle: () => ({ color: '' }), ResizeObserver: nothing, AudioContext: nothing,
     document: { hidden: true, body, getElementById: find, createElement: tag, createElementNS: (_, t) => tag(t), querySelector: q => find('view').querySelector(q) ?? (q === 'header' ? body : null), querySelectorAll: q => find('view').querySelectorAll(q) } };
   vm.createContext(box);
