@@ -56,6 +56,10 @@ class Show {
     await this.idle();
   }
   async click(text) { await this.press(text); await sleep(50); await this.idle(); }
+  /* Presses the main button also when it is grey. In one step: the page draws its buttons anew when it hears somebody's command, also the dump of stick(). */
+  async anyway(text) {
+    assert.strictEqual(await this.page.eval(`(b => { b.disabled = false; b.click(); return b.textContent; })(document.querySelector('#tools .go'))`), text); await sleep(50); await this.idle();
+  }
   async back() { await until(async () => (await this.words()).startsWith('The board is back'), 'the page says that the board is back'); await this.idle(); }
   script(...args) { return new Promise(r => { let t = ''; const p = spawn(python, [ROOT + '/keyway.py', ...args, '--http', this.port]); p.stdout.on('data', d => t += d); p.stderr.on('data', d => t += d); p.on('close', code => r([code, t])); }); }
   /* What the page shows in act 3 must be what the board holds: a red square for each byte that isn't the factory's. */
@@ -445,7 +449,7 @@ const tests = {
       for (let mask = 1; mask < 16; mask++) {
         put(await s.stick()); await until(async () => (await s.stick()).equals(was), 'the old card is back'); for (const [i, at] of [655, 719, 783, 852].entries()) if (mask >> i & 1) await s.post(`poke ${at} ${(was[at] ^ 0x55).toString(16)}`);
         await until(async () => (await s.words()).startsWith(`Byte ${[655, 719, 783, 852][31 - Math.clz32(mask)]} is broken`), 'the page hears the last damage'); await s.idle(); await s.act(4);
-        for (const press of ['first', 'second']) { const damaged = broken(await s.stick()); await s.page.eval(`document.querySelector('#tools .go').disabled = false`); await s.click('Heal'); await s.truth(was, damaged, `${kind}, damage ${mask}, ${press} press`); met.add((await s.words()).split(' | ')[0].replace(/:.*/, '')); }
+        for (const press of ['first', 'second']) { const damaged = broken(await s.stick()); await s.anyway('Heal'); await s.truth(was, damaged, `${kind}, damage ${mask}, ${press} press`); met.add((await s.words()).split(' | ')[0].replace(/:.*/, '')); }
       }
     }
     assert.deepStrictEqual([...met].sort(), ['A profile is missing now', 'Every key fits, but there is a new profile', 'Nothing to repair', 'Repaired', 'The board can’t repair this', 'The card is healthy again']);
@@ -469,7 +473,7 @@ const tests = {
       s.kw.stdin.write('alone poke 900 11\nalone heal\n'.repeat(heals) + 'alone plug 1\n'); for (let i = 832; i < 960; i++) if (was[i] !== CARD[i]) await s.hand(`alone poke ${i} ${was[i].toString(16)}`);
       await until(async () => (await s.stick()).equals(was), 'the card is ready'); await s.page.close(); await s.open();
       await s.click('Connect'); await s.post('poke 719 55'); await sleep(100); await s.idle(); await s.hand('pull'); await s.hand('alone heal'); await s.hand('plug'); await s.back();
-      await s.act(4); await s.page.eval(`document.querySelector('#tools .go').disabled = false`); await s.click('Heal'); assert.match(await s.words(), /^Nothing to repair \| Every key fits, but a number has changed\. Intel\u2019s Profile 1: CL 38 is 36 now\./, `after ${heals} healings`);
+      await s.act(4); await s.anyway('Heal'); assert.match(await s.words(), /^Nothing to repair \| Every key fits, but a number has changed\. Intel\u2019s Profile 1: CL 38 is 36 now\./, `after ${heals} healings`);
     }
     return s;
   },
