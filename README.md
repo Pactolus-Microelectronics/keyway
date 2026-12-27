@@ -48,7 +48,8 @@ for example `"[3,5,6,8,11,12]"`; the page then shows them as real.
 
 | Send | Answer |
 | --- | --- |
-| `hello`, `map` | who the board is, which cards it holds |
+| `hello` | the processor, the F-RAM's ID, its supply in mV (0 = not measured), and which parts are real |
+| `map` | which cards the board holds |
 | `dump 8` | the 1,024 bytes of a place in the F-RAM; 8 is the stick |
 | `plug 3` | copies card 3 to the stick |
 | `read` | the card, decoded by spdr |
