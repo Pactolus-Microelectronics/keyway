@@ -143,7 +143,8 @@ static void unbuild(void) {
     put("\"}\n");
 }
 /* The F-RAM has two locks (fram.c), and "hello" shows both: "mv" is what the board measures now, and
-   "typed" is what a person has measured and typed at the build. 0: nobody did. */
+   "typed" is what a person has measured and typed at the build. 0: nobody did.
+   "max" is the highest voltage that the board has measured since its start, this measurement included. */
 #ifndef FRAM_HAND_MV
 #define FRAM_HAND_MV 0
 #endif
@@ -151,7 +152,7 @@ static void run(const char *p) {
     if (word(&p, "hello")) {
         put("{\"r\":\"hello\",\"fw\":\"keyway 0.1\",\"cpu\":\""); hex(CPUID, 8);
         put("\",\"fram\":\""); hex(fram_id(), 8); put("\",\"mv\":"); num(rail_mv());
-        put(",\"typed\":"); num(FRAM_HAND_MV);
+        put(",\"max\":"); num(rail_max()); put(",\"typed\":"); num(FRAM_HAND_MV);
         put(",\"new\":"); num((uint32_t)anew); put(",\"real\":"); put(board_real()); put("}\n");
     } else if (word(&p, "map")) {
         put("{\"r\":\"map\",\"slots\":[");

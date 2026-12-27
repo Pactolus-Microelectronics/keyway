@@ -15,6 +15,7 @@ uint32_t millis(void) { return 0; }
 int button(void) { return 0; }
 int button_held(void) { return 0; }
 uint32_t rail_mv(void) { return 0; }
+uint32_t rail_max(void) { return 0; }
 void screen(const char *top, const char *big) { (void)top; (void)big; }
 void board_test(void) { }
 void board_idle(void) { }

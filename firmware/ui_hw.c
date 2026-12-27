@@ -146,7 +146,7 @@ static int measure(uint32_t pull, uint32_t *mv) {
    for the pull resistor, and one of VREFINT 290 to 320. With 16 of each, the arithmetic and the SysTick
    interrupt, that is 0.9 to 1.4 ms for a wrong voltage, and 1.8 to 2.8 ms for a good one. Without a steady voltage
    it's about 4 ms, and with a bad contact up to 9 ms. If the ADC never answers, less than 0.1 ms. */
-static uint32_t last_mv;
+static uint32_t last_mv, max_mv;
 static int ready;
 uint32_t rail_mv(void) {
     if (!ready) return 0;
@@ -157,9 +157,15 @@ uint32_t rail_mv(void) {
         last_mv = rail_ok(down) ? rail_both(down, up) : down;
     }
     change(GPIOC(PUPDR), 3u << 2, 0);         /* the resistors are on only while we measure */
+    if (last_mv > max_mv) max_mv = last_mv;
     return last_mv;
 }
 uint32_t rail_last(void) { return last_mv; }
+/* fram_idle() measures between two questions of the laptop. Without this, a voltage that is too high for a second would stay
+   our secret. "Since the start" can't get lost with an answer, but only the black button ends it.
+   Only results count. A voltage above RAIL_MAX is one after the first measurement already, with the pull-down. If only
+   the pull-up shows a high one, the result is 0: that can come from our own resistor, behind a bad contact. */
+uint32_t rail_max(void) { return max_mv; }
 
 /* ---- the small screen ---- */
 /* Only oled_step() calls this, and only board_idle() calls that: from main.c's loop, never from an interrupt,

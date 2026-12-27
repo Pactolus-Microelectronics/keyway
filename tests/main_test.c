@@ -25,7 +25,7 @@ static int reads, bad_line, gone;     /* bad_line: a 0 after three 1s always arr
 static const char *lines[8];          /* what the laptop sends */
 static int presses[8], next_line, next_press;
 static char said[1 << 16], top[32], big[32];
-static uint32_t said_n, light, mv, now;
+static uint32_t said_n, light, mv, most, now;     /* most: the highest voltage that somebody has measured since the start */
 static jmp_buf off;
 volatile uint32_t uart_interrupts;
 
@@ -37,7 +37,8 @@ static int goes_line;                 /* the F-RAM drops out while nobody uses i
 static int goes_start;                /* or already in the start, before its first read */
 static long looks;                    /* how often somebody looked after its supply */
 int fram_real(void) { return plugged_in && !gone; }
-void fram_idle(void) { looks++; }
+static int high_line;                 /* while the laptop's n-th line is answered, fram_idle() measures 2,600 mV, and later all is well again */
+void fram_idle(void) { looks++; if (high_line && next_line == high_line) most = 2600; }
 void fram_read(uint32_t at, uint8_t *to, uint32_t n) { if (goes_start) gone = 1; memcpy(to, fram + at, n); if (reads < 32 && lies >> reads++ & 1) to[0] ^= 4; }
 static uint8_t arrives(uint8_t b) { for (int i = 4; bad_line && i >= 0; i--) if ((b >> i & 15) == 14) b |= (uint8_t)(1 << i); return b; }
 static int goes_at;                   /* the F-RAM drops out at this write, counted from the start: 1 is the first. 0: never */
@@ -54,7 +55,9 @@ void tone(uint32_t hz) { (void)hz; }
 uint32_t millis(void) { return now; }
 int button(void) { return next_press < 8 ? presses[next_press++] : 0; }
 int button_held(void) { return held; }
-uint32_t rail_mv(void) { return mv; }
+static uint32_t rises;                /* the supply climbs: each measurement shows so many mV more */
+uint32_t rail_mv(void) { mv += rises; if (mv > most) most = mv; return mv; }
+uint32_t rail_max(void) { return most; }
 void screen(const char *a, const char *b) { snprintf(top, sizeof top, "%s", a); snprintf(big, sizeof big, "%s", b); }
 void board_idle(void) { now += 600; if (++idle > 12) longjmp(off, 2); }   /* nothing left to do: the test is over */
 void board_test(void) { }
@@ -99,7 +102,7 @@ uint32_t kw_unbrand(uint8_t *c, const uint8_t *name, size_t n) { memset(c + 521,
 
 /* Power on. Runs until the power fails (1) or until there is nothing left to do (2). */
 static int start_up(long bytes) {
-    power = bytes; written = 0; reads = gone = writes = 0; looks = 0; idle = 0; now = 0; next_line = next_press = 0; said_n = 0; said[0] = 0; top[0] = big[0] = 0;
+    power = bytes; written = 0; reads = gone = writes = 0; looks = 0; idle = 0; now = 0; next_line = next_press = 0; said_n = 0; said[0] = 0; top[0] = big[0] = 0; most = 0;
     repairs = 0; file_len = 0; plugged = 1; news = 1; anew = fram_was = 0;                     /* the RAM of a chip that just got power */
     int how = setjmp(off);
     if (!how) firmware();
@@ -243,6 +246,17 @@ int main(void) {
     memcpy(fram, old, SIZE); laptop("hello", 0, 0); CHECK(start_up(FOREVER) == 2 && strstr(said, ",\"new\":0,\"real\":"));
     fram[7]++; fram[SLOT(SECOND) + 7]++; CHECK(start_up(FOREVER) == 2 && strstr(said, ",\"new\":1,\"real\":") && !fram[SLOT(MADE) + 521]);
     CHECK(start_up(FOREVER) == 2 && strstr(said, ",\"new\":0,"));
+
+    /* hello says what the board measures now, and right behind it the highest voltage since the start. Between two questions
+       only fram_idle() measures, so the third answer must tell what happened during the second one. */
+    laptop("hello", 0, 0); CHECK(start_up(FOREVER) == 2 && strstr(said, "\"fram\":\"00000000\",\"mv\":0,\"max\":0,\"typed\":0,\"new\":0,\"real\":[]}\n"));
+    laptop("hello", "map", "hello"); mv = 1800; high_line = 2;
+    CHECK(start_up(FOREVER) == 2 && strstr(said, "\"mv\":1800,\"max\":1800,\"typed\":") && times("\"mv\":1800,\"max\":2600,\"typed\":") == 1);
+    laptop("map", "hello", "hello"); high_line = 1;                                              /* saying it doesn't end it */
+    CHECK(start_up(FOREVER) == 2 && times("\"mv\":1800,\"max\":2600,") == 2);
+    high_line = 0; rises = 1; laptop("hello", 0, 0);                                             /* max knows the measurement of this very answer */
+    CHECK(start_up(FOREVER) == 2 && strstr(said, "\"mv\":1802,\"max\":1802,"));                  /* the first one was for the screen */
+    mv = rises = 0;
 
     /* A long answer takes 0.2 s. In that time too, somebody looks after the F-RAM's supply. */
     laptop("dump 1", 0, 0); CHECK(start_up(FOREVER) == 2 && looks >= 2048);

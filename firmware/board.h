@@ -18,6 +18,7 @@ uint32_t millis(void);                        /* since start */
 int button(void);                             /* since the last call: 0 nothing, 1 short press, 2 long press (1 s) */
 int button_held(void);                        /* is it down right now? */
 uint32_t rail_mv(void);                       /* the F-RAM's supply in mV, measured against VREFINT; 0 = not measured */
+uint32_t rail_max(void);                      /* the highest result of rail_mv() since the start, so never less than the last one */
 void screen(const char *top, const char *big);  /* a small line and a large line on the OLED */
 void board_test(void);                        /* starts a self-test of 20 seconds for the eyes and returns at once */
 void board_idle(void);                        /* main.c calls it when it has nothing to do. 6 ms at most, about 15 when the self-test changes its text or the F-RAM's supply fails */
