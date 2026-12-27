@@ -1,0 +1,106 @@
+/* What to say to the F-RAM, and when to stay silent. No register here: see fram.h.
+
+   The chip is a CY15V116QSN. Pages are from Infineon's datasheet 002-26981 Rev. *F.
+   It works from 1.71 to 1.89 V (page 93). Above 2.4 V it can be damaged (page 92),
+   so nothing here moves a pin before the supply is known to be right.
+
+   Without a chip that gives the right ID, 16 KB of normal memory take its place.
+   With one, that memory keeps a copy of the first 16 KB, which is all that Keyway
+   uses. If a wire comes loose in the middle of the show, the same cards are there. */
+#include "board.h"
+#include "fram.h"
+
+enum { WREN = 0x06, WRITE = 0x02, READ = 0x03, RDID = 0x9F };   /* pages 32, 47, 58 and 80 */
+#define CHIP_ID   0x06805160u    /* page 108. Its 3 V sister, CY15B116QSN, says 0x06825160 */
+#define CHIP_SIZE 0x200000u      /* 2 MB. After the last byte comes the first one: pages 47 and 58 */
+
+static uint8_t memory[16 * 1024];
+static uint32_t id;              /* the last answer, also a wrong one. 0: nobody asked, or nobody answered */
+static int real;
+
+/* THE RULE FOR THE SUPPLY. Only a measured 1,710 to 1,890 mV opens the pins.
+   rail_mv() says 0 when nothing measures it. Then only a person with a multimeter
+   can know, and says so with: bash flash.sh --i-measured-1v8
+   A wrong value always means no, also in that build. */
+static int supply_ok(void) {
+    uint32_t mv = rail_mv();
+#ifdef FRAM_SUPPLY_BY_HAND
+    if (mv == 0) return 1;
+#endif
+    return mv >= 1710 && mv <= 1890;
+}
+
+/* Reads the ID, 8 bytes, the lowest one first (page 80). No waiting clocks before
+   it: that is the factory setting (page 28). All bits 0 or 1 mean that nothing is there. */
+static int answers(void) {
+    uint32_t low = 0, high = 0;
+    fram_select(1);
+    fram_swap(RDID);
+    for (int i = 0; i < 32; i += 8) low |= (uint32_t)fram_swap(0) << i;
+    for (int i = 0; i < 32; i += 8) high |= (uint32_t)fram_swap(0) << i;
+    fram_select(0);
+    id = low ? low : high;
+    return (low & ~7u) == CHIP_ID && !high;    /* the last 3 bits are the revision of the chip (page 80) */
+}
+
+/* Before every access: is the supply still right, and is the chip still there?
+   One "no" is final until the next start, because from then on its cards are old. */
+static int ready(void) {
+    if (!real) return 0;
+    if (supply_ok()) real = answers();
+    else real = 0, id = 0;
+    if (!real) fram_pins(0);
+    return real;
+}
+
+static void begin(uint8_t what, uint32_t at) {
+    fram_select(1);
+    fram_swap(what);
+    fram_swap((uint8_t)(at >> 16 & 0x1F));      /* 21 bits of address; the chip ignores the 3 bits above (page 46) */
+    fram_swap((uint8_t)(at >> 8));
+    fram_swap((uint8_t)at);
+}
+
+void fram_start(void) {
+    uint32_t t = millis(), wait = 10;           /* ms for the supply to rise */
+    real = 0;
+    id = 0;
+    while (millis() - t < wait) { }
+    if (!supply_ok()) return;
+    fram_pins(1);
+    while (!real && wait < 20) {                /* the chip needs 450 us (tPU, page 107). Some more tries for a slow one */
+        wait += 2;
+        while (millis() - t < wait) { }
+        if (!supply_ok()) break;
+        real = answers();
+    }
+    if (real) fram_read(0, memory, sizeof memory);
+    else fram_pins(0);
+}
+int fram_real(void) { return real; }
+uint32_t fram_id(void) { ready(); return id; }
+
+void fram_read(uint32_t at, uint8_t *to, uint32_t n) {
+    if (!ready()) {
+        while (n--) *to++ = memory[at++ % sizeof memory];
+        return;
+    }
+    begin(READ, at);                            /* no waiting clocks here either: page 20 */
+    while (n--) *to++ = fram_swap(0);
+    fram_select(0);
+}
+void fram_write(uint32_t at, const uint8_t *from, uint32_t n) {
+    if (!ready()) {
+        while (n--) memory[at++ % sizeof memory] = *from++;
+        return;
+    }
+    fram_select(1);                             /* before every write, and in a command of its own (page 32) */
+    fram_swap(WREN);
+    fram_select(0);
+    begin(WRITE, at);
+    for (; n--; at++, from++) {
+        fram_swap(*from);
+        if (at % CHIP_SIZE < sizeof memory) memory[at % CHIP_SIZE] = *from;
+    }
+    fram_select(0);
+}
