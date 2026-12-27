@@ -7,7 +7,7 @@
 #include "cards.h"
 
 #define SLOT(n) ((uint32_t)(n) * 1024u)
-enum { MADE = 7, STICK = 8, LOG = 9 };
+enum { MADE = 7, STICK = 8, LOG = 9, SECOND = 13, TEST = 14 };
 _Static_assert(CARDS < MADE, "the cards would reach the place of the new card");
 
 static uint8_t card[1024], text[2048], from[320];
@@ -231,19 +231,31 @@ static void show(void) {
 }
 
 /* ---- the start ---- */
-/* The F-RAM keeps the cards without power, so they are written only once. The mark in place 0 says
-   that they are all there. It is erased first and written last: a cable that is pulled in between
-   leaves no mark, and the next start begins again. The button, held at power-up, asks for that too. */
+/* The F-RAM keeps the cards without power, so they are written only once. A mark says that they are all
+   there. It is erased first and written last: a cable that is pulled in between leaves no mark, and the
+   next start begins again. The button, held at power-up, asks for that too.
+   A mark that we only fail to read must never cost a card. So there are two marks, far apart, because one
+   wrong address bit can write over one of them. We look at each three times, 10 ms apart, because a wire can
+   be loose for a moment. And before we erase anything, the line must carry every possible byte. */
 static void start(void) {
     static const uint8_t mark[8] = { 'K', 'E', 'Y', 'W', 'A', 'Y', '1', CARDS }, nothing[1024];
     uint8_t m[8];
-    int there = 1;
-    fram_read(0, m, 8);
-    for (int i = 0; i < 8; i++) there &= m[i] == mark[i];
+    int there = 0;
+    for (int look = 0; look < 6 && !there; look++) {
+        uint32_t t = millis();
+        for (volatile uint32_t n = 50000; look && n && millis() - t < 10; n--) { }   /* a limit, because the emulator has no clock */
+        fram_read(look & 1 ? SLOT(SECOND) : 0, m, 8);
+        there = 1;
+        for (int i = 0; i < 8; i++) there &= m[i] == mark[i];
+    }
     if (!there || button_held()) {
+        for (int i = 0; i < 256; i++) card[i] = (uint8_t)i;
+        fram_write(SLOT(TEST), card, 256);         /* on a bad line, fram.c gives the F-RAM up here, and the cards in it stay */
+        fram_write(SLOT(SECOND), nothing, 8);
         fram_write(0, nothing, 1024);
         for (uint32_t s = 1; s <= LOG; s++) fram_write(SLOT(s), s <= CARDS ? cards[s - 1] : s == STICK ? cards[0] : nothing, 1024);
         fram_write(0, mark, 8);
+        fram_write(SLOT(SECOND), mark, 8);
     }
     fram_read(SLOT(LOG), card, 1024);
     while (repairs < 256 && card[repairs * 4 + 3] == 1) repairs++;

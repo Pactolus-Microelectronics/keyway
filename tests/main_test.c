@@ -19,6 +19,8 @@ enum { SIZE = 16 * 1024, FOREVER = 1 << 30 };
 static uint8_t fram[SIZE], good[SIZE], old[SIZE];
 static long power, written;           /* bytes until the power fails; bytes that arrived */
 static int held, idle;
+static uint32_t lies;                 /* bit n: the n-th read after power-up arrives with one wrong bit */
+static int reads, bad_line, gone;     /* bad_line: a 0 after three 1s always arrives as a 1. gone: fram.c noticed, and uses normal memory */
 static const char *lines[8];          /* what the laptop sends */
 static int presses[8], next_line, next_press;
 static char said[1 << 16], top[32], big[32];
@@ -29,9 +31,13 @@ volatile uint32_t uart_interrupts;
 void board_init(void) { }
 const char *board_real(void) { return "[]"; }
 uint32_t fram_id(void) { return 0; }
-void fram_read(uint32_t at, uint8_t *to, uint32_t n) { memcpy(to, fram + at, n); }
+void fram_read(uint32_t at, uint8_t *to, uint32_t n) { memcpy(to, fram + at, n); if (reads < 32 && lies >> reads++ & 1) to[0] ^= 4; }
+static uint8_t arrives(uint8_t b) { for (int i = 4; bad_line && i >= 0; i--) if ((b >> i & 15) == 14) b |= (uint8_t)(1 << i); return b; }
 void fram_write(uint32_t at, const uint8_t *data, uint32_t n) {
-    while (n--) { if (!power) longjmp(off, 1); power--; written++; fram[at++] = *data++; }
+    int wrong = 0;
+    if (gone) return;
+    while (n--) { if (!power) longjmp(off, 1); power--; written++; fram[at] = arrives(*data); wrong |= fram[at++] != *data++; }
+    gone = wrong;                                                         /* fram.c reads everything back */
 }
 void lights(uint32_t mask) { light = mask; }
 void tone(uint32_t hz) { (void)hz; }
@@ -80,7 +86,7 @@ uint32_t kw_unbrand(uint8_t *c, const uint8_t *name, size_t n) { memset(c + 521,
 
 /* Power on. Runs until the power fails (1) or until there is nothing left to do (2). */
 static int start_up(long bytes) {
-    power = bytes; written = 0; idle = 0; now = 0; next_line = next_press = 0; said_n = 0; said[0] = 0; top[0] = big[0] = 0;
+    power = bytes; written = 0; reads = gone = 0; idle = 0; now = 0; next_line = next_press = 0; said_n = 0; said[0] = 0; top[0] = big[0] = 0;
     repairs = 0; file_len = 0; plugged = 1; news = 1;                     /* the RAM of a chip that just got power */
     int how = setjmp(off);
     if (!how) firmware();
@@ -96,12 +102,12 @@ int main(void) {
     memcpy(good, "KEYWAY1", 7); good[7] = CARDS;
     memcpy(good + 1024, cards, sizeof cards);
     memcpy(good + SLOT(STICK), cards[0], 1024);
-    enum { USED = 10 * 1024 };
+    enum { USED = 10 * 1024, BEFORE = 256 + 8 };                  /* the test pattern and the second mark come before the first one */
 
     for (int was = 0; was < 3; was++) {                           /* a new F-RAM can hold anything */
         if (was < 2) memset(fram, was ? 0xFF : 0, SIZE); else noise(7);
         CHECK(start_up(FOREVER) == 2);
-        CHECK(!memcmp(fram, good, USED));
+        CHECK(!memcmp(fram, good, USED) && !memcmp(fram + SLOT(SECOND), good, 8));
     }
 
     /* A second start changes nothing, and writes nothing. */
@@ -120,7 +126,24 @@ int main(void) {
     /* The button held at power-up brings the first cards back. So does a firmware with another number of cards. */
     laptop(0, 0, 0);
     held = 1; CHECK(start_up(FOREVER) == 2 && !memcmp(fram, good, USED)); held = 0;
-    fram[7]++; fram[2000]++; CHECK(start_up(FOREVER) == 2 && !memcmp(fram, good, USED));
+    fram[7]++; fram[SLOT(SECOND) + 7]++; fram[2000]++; CHECK(start_up(FOREVER) == 2 && !memcmp(fram, good, USED));
+
+    /* A loose wire while the mark is read must not cost a card. fram.c reads twice, but a wire that is loose for
+       0.1 ms spoils both. So: any one or two of the first reads are wrong. */
+    memcpy(old, fram, SIZE); memset(old + SLOT(MADE), 0xA5, 1024);
+    for (int a = 0; a < 6; a++) for (int b = a; b < 6; b++) {
+        memcpy(fram, old, SIZE); lies = 1u << a | 1u << b;
+        CHECK(start_up(FOREVER) == 2 && written == 0 && !memcmp(fram, old, SIZE));
+    }
+    lies = 0;
+    /* One wrong address bit writes a card over place 0, where the mark is. The second mark still says that the cards are there. */
+    memcpy(fram, old, SIZE); memcpy(fram, cards[0], 1024);
+    CHECK(start_up(FOREVER) == 2 && !memcmp(fram + 1024, old + 1024, USED - 1024));
+    /* A line that always spoils the same bits: the mark can't be read, and it must not be erased either. */
+    memcpy(fram, old, SIZE); lies = ~0u; bad_line = 1; start_up(FOREVER); lies = 0; bad_line = 0;
+    CHECK(!memcmp(fram, old, USED));
+    CHECK(start_up(FOREVER) == 2 && written == 0 && !memcmp(fram, old, USED));
+    memset(fram, 0, SIZE); CHECK(start_up(FOREVER) == 2 && !memcmp(fram, good, USED));
 
     /* The cable is pulled after any single byte of the start. The next start must put it right. */
     long all = written;
@@ -136,8 +159,7 @@ int main(void) {
         memcpy(fram, old, SIZE);
         held = 1; CHECK(start_up(n) == 1); held = 0;
         CHECK(start_up(FOREVER) == 2);
-        CHECK(!memcmp(fram, memcmp(fram, old, USED) ? good : old, USED));   /* all of the old ones or all of the new ones */
-        CHECK(n == 0 || !memcmp(fram, good, USED));
+        CHECK(!memcmp(fram, n <= BEFORE ? old : good, USED));     /* all of the old ones, or all of the new ones */
     }
     /* The cable is pulled while a card goes on the stick: all other places stay as they were. */
     for (long n = 0; n < 1024; n++) {

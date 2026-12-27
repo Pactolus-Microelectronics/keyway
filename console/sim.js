@@ -7,7 +7,8 @@ class PracticeBoard {
     this.fram = new Uint8Array(16 * 1024);
     cards.forEach((c, i) => this.fram.set(Uint8Array.from(atob(c.data), x => x.charCodeAt(0)), 1024 * (i + 1)));
     this.fram.copyWithin(8 * 1024, 1024, 2048);
-    this.fram.set([...'KEYWAY1'].map(c => c.charCodeAt(0)).concat(cards.length)); // the mark that all cards are there
+    for (const s of [0, 13]) this.fram.set([...'KEYWAY1'].map(c => c.charCodeAt(0)).concat(cards.length), 1024 * s); // the two marks that all cards are there
+    this.fram.set(Array.from({ length: 256 }, (_, i) => i), 1024 * 14); // what main.c writes there to test the line
     this.repairs = 0;
     this.file = '';
     this.img = +core.IMG.value;
