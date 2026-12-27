@@ -7,6 +7,7 @@ import pathlib
 import re
 import sys
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -18,7 +19,12 @@ from side_by_side import main  # noqa: E402
 
 assert pathlib.Path(serial.__file__).parent == HERE / "fake" / "serial", "these tests must never open a real port"
 ALL = ["hello", "serial link", "F-RAM ID", "storage", "voltage", "all acts", "320 of 320", "heal"]
-PARTS = {b'"fram":"00000000"': b'"fram":"12345678"', b'"mv":0': b'"mv":1800', b'"real":[]': b'"real":[3,5,6,7,8,11,12]'}
+PARTS = {b'"fram":"00000000"': b'"fram":"06805160"', b'"mv":0': b'"mv":1800', b'"real":[]': b'"real":[3,5,6,7,8,11,12]'}
+
+
+def card(answer):
+    """The bytes in the answer to dump."""
+    return bytes.fromhex(re.search(rb'"hex":"(\w+)"', answer)[1].decode())
 
 
 class Bench(unittest.TestCase):
@@ -56,7 +62,8 @@ class Truth(Bench):
         self.assertEqual((code, [r for r in rows if rows[r] == "NOT CONNECTED"]), (0, ["F-RAM ID", "storage", "voltage"]), text)
         last = text.splitlines()[-1]
         self.assertRegex(last, r"^Keyway HIL \| \d{4}-\d\d-\d\d \d\d:\d\d \| COM5 \| CPU 410FC241 \| link 300/300 \| acts 11/11 \| bytes 320/320 "
-                               r"\| heal 100/100 \| slowest answer \d+ ms \| 5 PASS \| 0 FAIL \| 3 NOT CONNECTED \(F-RAM ID, storage, voltage\)$")
+                               r"\| heal 100/100 \| slowest answer \d+ ms \| 5 PASS \| 0 FAIL \| 3 NOT CONNECTED \(F-RAM ID, storage, voltage\) "
+                               r"\| not tested: lights, piezo, button and screen need your eyes and ears$")
         self.assertEqual(serial.world.board.commands[-1], "plug 1")
 
     def test_finds_the_port_itself(self):
@@ -91,7 +98,8 @@ class Button(Bench):
                 self.assertEqual((code, len(rows)), (0, 8), text)
                 self.assertIn("The blue button was pressed", text)
                 self.assertTrue(text.splitlines()[-1].endswith("| button pressed"), text)
-        self.assertNotIn("button", self.run_hil()[2])
+        self.assertNotIn("button was pressed", self.run_hil()[2])
+        self.assertNotIn("button pressed", self.run_hil()[2])
 
     def test_half_a_press_before_a_restart(self):
         """The restart is the fault, also when somebody pressed the button right before it."""
@@ -169,33 +177,25 @@ class Storage(Bench):
             self.only(row, "gone now", disguise=PARTS, change=change)
 
     def test_a_heal_that_only_paints_over(self):
-        """The board keeps the damage and writes a new checksum over it, so every key fits."""
-        def crc(data):
-            c = 0
-            for b in data:
-                c ^= b << 8
-                for _ in range(8):
-                    c = (c << 1 ^ 0x1021 if c & 0x8000 else c << 1) & 0xFFFF
-            return c
-
+        """The board keeps the damage and writes a new checksum over it, so every key fits. Its answer and its list of
+        repairs look like those of a real repair. In the header, the painter always leaves the old names there, and
+        Heal always writes new ones: so it can't hide, whatever byte the dice hit."""
         def change(run, line):
             if line != b"heal":
                 return run(line)
-            stick = bytes.fromhex(re.search(rb'"hex":"(\w+)"', run(b"dump 8"))[1].decode())
+            before = card(run(b"dump 8"))
+            answer = run(line)
             for i, (at, n) in enumerate(hil.BLOCKS):
-                new = crc(stick[at:at + n - 2])
-                if i in change.blocks and new != int.from_bytes(stick[at + n - 2:at + n], "little"):
-                    run(b"poke %d %02X" % (at + n - 2, new & 255))
-                    run(b"poke %d %02X" % (at + n - 1, new >> 8))
-                    change.repairs += 1
-                    return b'{"r":"heal","broken":%d,"healed":%d,"left":0,"names":0,"repairs":%d}\n~irq 5\n' % (1 << i, 1 << i, change.repairs)
-            out = run(line)
-            change.repairs += b'"healed":0' not in out
-            return re.sub(rb'"repairs":\d+', b'"repairs":%d' % change.repairs, out)
-        for change.blocks, bad in ((0, 1, 2, 3), ["all acts", "heal"]), ((0,), ["heal"]):
-            change.repairs = 0
+                painted = bytearray(before)
+                painted[at + n - 2:at + n] = hil.sums(before)[i][0].to_bytes(2, "little")
+                if i in blocks and painted != before:
+                    for x in range(at, at + n):
+                        run(b"poke %d %02X" % (x, painted[x]))
+            return answer
+        for blocks, bad in ((0, 1, 2, 3), ["all acts", "heal"]), ((0,), ["heal"]):
             code, rows, text = self.run_hil(change=change)
             self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, bad), text)
+            self.assertRegex(text, r"heal +FAIL +round 5: the keys fit, but \d+ bytes are wrong")
 
     def test_the_marks_stay_as_they_are(self):
         """The places 0 and 13 hold the marks that tell the board that its cards are there."""
@@ -230,6 +230,132 @@ class Storage(Bench):
         self.assertEqual((code, rows["survival"]), (0, "NOT CONNECTED"), text)
 
 
+class Quiet(Bench):
+    """Faults that a table can hide: hil.py once said PASS for each of them. Everything is connected here."""
+
+    def planted(self, row, words, change, rounds=(20, 64, 8)):
+        text = self.only(row, words, disguise=PARTS, change=change, rounds=rounds)
+        self.assertRegex(text, rf"{row} +FAIL .*{re.escape(words)}")
+
+    def test_dump_always_sends_the_stick(self):
+        def change(run, line):
+            return run(b"dump 8").replace(b"~irq 7", b"~irq %d" % (len(line) + 1)) if line.startswith(b"dump") else run(line)
+        code, rows, text = self.run_hil(PARTS, change=change)
+        self.assertEqual((code, rows["storage"]), (1, "FAIL"), text)
+        self.assertIn("asked for place 0, and place 8 came", text)
+
+    def test_a_write_that_also_lands_in_another_place(self):
+        """An address line that sticks. Card 2 isn't on the stick, so nobody looks at it."""
+        wrong = {}
+
+        def change(run, line):
+            if line.startswith(b"poke"):
+                wrong[int(line.split()[1])] = int(line.split()[2], 16)
+            out = run(line)
+            if line != b"dump 2":
+                return out
+            two = bytearray(card(out))
+            for at, value in wrong.items():
+                two[at] = value
+            return out.replace(card(out).hex().upper().encode(), two.hex().upper().encode())
+        self.planted("storage", "writing to the stick also changed place 2", change)
+
+    def test_a_voltage_that_goes_wrong_later(self):
+        late = []
+
+        def change(run, line):
+            late.extend([1] * line.startswith(b"src"))
+            return run(line).replace(b'"mv":1800', b'"mv":3300') if late else run(line)
+        self.planted("all acts", "1800 mV before, 3300 mV now", change)
+
+    def test_a_voltage_that_is_good_only_for_a_moment(self):
+        """The fifth hello is the last one before the voltage is judged."""
+        hellos = []
+
+        def change(run, line):
+            hellos.extend([1] * (line == b"hello"))
+            return run(line).replace(b'"mv":1800', b'"mv":2500') if len(hellos) < 5 else run(line)
+        self.planted("voltage", "2500 mV", change)
+
+    def test_checksums_with_swapped_bytes(self):
+        def change(run, line):
+            swap = lambda m: b'"' + m[1][2:] + m[1][:2] + b'"'  # noqa: E731
+            return re.sub(rb'"([0-9A-F]{4})"', swap, run(line)) if line == b"check" else run(line)
+        self.planted("all acts", "the checksums aren't those of the stick", change)
+
+    def test_a_trace_that_lies(self):
+        """The page draws its locks and lights from these lines."""
+        for old, new in (rb"~crc (\d) (\w+) (\w+)", rb"~crc \1 0000 0000"), (rb"~light 3 1", rb"~light 3 0"), (rb"~tone 1047", rb"~tone 110"):
+            self.planted("all acts", "the lines ~crc, ~light and ~tone are wrong", lambda run, line: re.sub(old, new, run(line)))
+
+    def test_wrong_origins(self):
+        def change(run, line):
+            return re.sub(rb'"from":"\d+"', b'"from":"' + b"1" * 320 + b'"', run(line))
+        code, rows, text = self.run_hil(PARTS, change=change)
+        self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, ["all acts", "320 of 320"]), text)
+        self.assertRegex(text, r"320 of 320 +FAIL +the bytes are right, but \d+ of 320 origins are wrong")
+        self.assertRegex(text, r"write: \d+ of 320 origins are wrong\. make: \d+ of 320 origins are wrong")
+
+    def test_a_wrong_speed(self):
+        self.planted("all acts", "read: the decoded text isn't the one of the public card", lambda run, line: run(line).replace(b"|6000|", b"|0060|"))
+
+    def test_a_restart_in_the_first_hello(self):
+        done = []
+
+        def change(run, line):
+            return b'{"r":"boot"}\n' + run(line) if line == b"hello" and not done and not done.append(1) else run(line)
+        self.planted("hello", "the board has just restarted", change)
+
+    def test_a_restart_behind_a_press(self):
+        """The press excuses the changed card, but not the restart that comes before the second try."""
+        state = {"at": 0}
+
+        def change(run, line):
+            if state["at"] == 0 and line == b"plug 1":
+                state["at"] = 1
+            elif state["at"] == 1 and line == b"dump 8":
+                state["at"] = 2
+                run(b"poke 780 11")
+                return serial.PRESS + run(line)
+            elif state["at"] == 2 and line == b"":
+                state["at"] = 3
+                return run(b"\x01")
+            return run(line)
+        self.planted("storage", "The board also restarted", change)
+        self.assertEqual(state["at"], 3)
+
+    def test_slower_than_keyway_waits(self):
+        def change(run, line):
+            if line == b"make":
+                time.sleep(hil.PATIENCE + 0.5)
+            return run(line)
+        self.planted("all acts", "no full answer to make within 3 s", change)
+
+    def test_a_list_of_repairs_that_stays_empty(self):
+        self.planted("heal", "the list of repairs in place 9 is wrong",
+                     lambda run, line: re.sub(rb'"hex":"\w+"', b'"hex":"' + b"00" * 1024 + b'"', run(line)) if line == b"dump 9" else run(line))
+
+    def test_place_7_still_holds_the_last_card(self):
+        """A second run must not take the card of the first run for its own."""
+        self.run_hil(PARTS)
+        old = []
+
+        def change(run, line):
+            if not old:
+                for text in hil.BOX.replace("TG-6000-38-38-78", first).splitlines():
+                    run(b"src " + text.encode() if text else b"src")
+                run(b"make")
+                old.append(run(b"dump 7"))
+                run(b"plug 1")
+            return old[0] if line == b"dump 7" else run(line)
+        first = "HIL-TEST"
+        self.planted("all acts", "make: the stick and place 7 differ", change)
+        names = set()
+        self.run_hil(change=lambda run, line: names.update(re.findall(rb"src name = \"(HIL-\w+)", line)) or run(line))
+        self.run_hil(change=lambda run, line: names.update(re.findall(rb"src name = \"(HIL-\w+)", line)) or run(line))
+        self.assertEqual(len(names), 2)
+
+
 class Broken(Bench):
     def test_a_restart_at_the_very_end(self):
         """All tests are done, and then the last command fails: that is one FAIL, and no test is missing."""
@@ -254,14 +380,19 @@ class Broken(Bench):
 
     def test_wrong_fram_id(self):
         """Also the right ID, from a chip that the board gave up after a write that didn't come back."""
-        self.only("F-RAM ID", "ID 12345678 answers, but the board doesn't use it", disguise={b'"fram":"00000000"': b'"fram":"12345678"'})
+        self.only("F-RAM ID", "ID 06805160 answers, but the board doesn't use it", disguise={b'"fram":"00000000"': b'"fram":"06805160"'})
+        for chip in b"06825160", b"60518006", b"12345678":  # the 3 V sister, the right ID with its bytes swapped, and any other
+            self.only("F-RAM ID", f"but the ID is {chip.decode()}", disguise={**PARTS, b'"fram":"00000000"': b'"fram":"%s"' % chip})
+        self.assertEqual(self.run_hil({**PARTS, b'"fram":"00000000"': b'"fram":"06805167"'})[0], 0)  # another revision of the right chip
         self.only("F-RAM ID", "but the ID is 00000000", disguise={b'"real":[]': b'"real":[6]'})
         self.assertEqual(self.run_hil({b'"fram":"00000000"': b'"fram":"FFFFFFFF"'})[1]["F-RAM ID"], "NOT CONNECTED")
 
     def test_voltage(self):
-        for mv, status in (1709, "FAIL"), (1710, "PASS"), (1890, "PASS"), (1891, "FAIL"), (0, "NOT CONNECTED"):
+        for mv, status in (1709, "FAIL"), (1710, "PASS"), (1890, "PASS"), (1891, "FAIL"), (0, "FAIL"):
             code, rows, _ = self.run_hil({**PARTS, b'"mv":0': b'"mv":%d' % mv})
             self.assertEqual((code, rows["voltage"]), (int(status == "FAIL"), status), mv)
+        code, rows, text = self.run_hil({**PARTS, b'"mv":0': b'"mv":0', b'"real":[]': b'"real":[3,5,6,8,11,12]'})  # no 7: it doesn't measure
+        self.assertEqual((code, rows["voltage"]), (0, "NOT CONNECTED"), text)
         self.only("voltage", "3300 mV", disguise={b'"mv":0': b'"mv":3300'})  # also when the board doesn't call it real
         self.only("voltage", "sends no value", disguise={b'"mv":0,': b"", b'"real":[]': b'"real":[7]'})
 
@@ -313,4 +444,4 @@ class Broken(Bench):
 
 
 if __name__ == "__main__":
-    main(__file__, Truth, Button, Storage, Broken)
+    main(__file__, Truth, Button, Storage, Quiet, Broken)
