@@ -9,6 +9,7 @@
 PASS            it was done, and the result is right.
 FAIL            it was done, and the result is wrong, or the board didn't answer.
 NOT CONNECTED   the board itself says that this part isn't there. It is not a pass.
+The voltage comes last, because the highest one of the whole run counts.
 The lights, the piezo, the button and the screen have no line in the table: no program can see or hear them.
 
 The exit code is 0 only if nothing failed. The test writes over the stick (place 8 of the F-RAM) and
@@ -20,6 +21,7 @@ import datetime
 import json
 import pathlib
 import random
+import re
 import sys
 import time
 
@@ -33,6 +35,9 @@ BLOCKS = [(640, 64), (704, 64), (768, 64), (832, 128)]  # where each block start
 SPI, ADC = 6, 7  # the weeks that board_real() lists when the F-RAM and the voltage are real
 CHIP = 0x06805160  # the ID of a CY15V116QSN. Its last 3 bits are the revision. firmware/fram.c asks for the same
 LOW, HIGH = 1710, 1890  # mV, the supply that the F-RAM needs
+ORDER = "SWITCH THE 1.8 V STICK OFF NOW"
+MULTIMETER = "Measure with the multimeter before you turn anything"
+WIRING = "wire|contact|cable|ground|loose"  # words that send a person to a wire
 PATIENCE = Wire.PATIENCE  # an answer that comes later than this is lost for the page too
 # What the firmware must say about the public card. The practice board says the same (tests/test_hil.py).
 READ = """part|UD5-6000
@@ -58,12 +63,15 @@ FULL, QUICK = (2000, 320, 500), (300, 64, 100)  # lines, stored bytes, healed bl
 
 def supply(mv):
     """What a person must do about this voltage at the F-RAM, or "" if it is good. The first order stops the danger: the F-RAM
-    gets its power from the 1.8 V stick and not from the board, so the stick goes off first, and USB comes later."""
+    gets its power from the 1.8 V stick and not from the board, so the stick goes off first, and USB comes later.
+    A low value, or none, is no proof of a low voltage: through a bad contact, 2.6 V can look like 1.4 V (firmware/rail.h)."""
     if mv > HIGH:
-        return (f"SWITCH THE 1.8 V STICK OFF NOW. The board measures {mv} mV, and above 2400 mV the F-RAM can break. Pulling USB doesn't help, "
+        return (f"{ORDER}. The board measured {mv} mV, and above 2400 mV the F-RAM can break. Pulling USB doesn't help, "
                 "because the stick feeds the F-RAM. Then unplug USB, set the stick to 1.8 V, and measure it before you use it again")
+    if not mv:
+        return f"The board can't measure the 1.8 V any more: the stick is off, or a contact is loose. {MULTIMETER}"
     if mv < LOW:
-        return f"{mv} mV is too low, but not dangerous: the 1.8 V stick is set too low, or a contact is loose. The F-RAM needs {LOW} to {HIGH} mV"
+        return f"{mv} mV is too low: the F-RAM needs {LOW} to {HIGH} mV. A loose contact can also make a HIGH voltage look low. {MULTIMETER}"
     return ""
 
 
@@ -215,14 +223,13 @@ def need(true, otherwise):
 class Bench:
     def __init__(self, board, emulated, quick, pull=False):
         self.b, self.emulated, self.info, self.counts = board, emulated, {}, {}
-        self.volts = []  # every voltage that the board said, because one good value between bad ones is no good supply
+        self.volts = [0]  # every voltage that the board said, because one good value between bad ones is no good supply. 0 is no value
         self.links, self.bytes, self.heals = QUICK if quick else FULL
         self.dice = random.Random()
         self.progress, self.tell, self.button = lambda done, of: None, print, False
         self.tests = [("hello", self.hello), ("serial link", self.link), ("F-RAM ID", self.fram_id), ("storage", self.storage),
-                      ("voltage", self.voltage), ("all acts", self.acts), ("320 of 320", self.bytes_320), ("heal", self.heal)]
-        if pull:
-            self.tests.append(("survival", self.survival))
+                      ("all acts", self.acts), ("320 of 320", self.bytes_320), ("heal", self.heal), *[("survival", self.survival)] * pull,
+                      ("the end", self.end), ("voltage", self.voltage)]
 
     def real(self, week):
         return week in self.info.get("real", [])
@@ -233,14 +240,21 @@ class Bench:
         return int(r["was"], 16)
 
     def know(self, info):
+        """Every answer to hello comes through here, so no voltage gets lost."""
         self.info = info
         mv = info.get("mv") or 0
-        if mv > HIGH and max(self.volts, default=0) <= HIGH:  # the table comes much too late for this
+        if mv > HIGH and not self.high():  # the table comes much too late for this
             self.tell(f"\n  {supply(mv)}.\n")
-        self.volts += [mv] if mv else []
+        self.volts.append(mv)
+
+    def high(self):
+        return max(self.volts) > HIGH
+
+    def sync(self):
+        self.know(self.b.sync())
 
     def hello(self):
-        self.know(self.b.sync())
+        self.sync()
         cpu = self.info["cpu"]
         need(self.info["fw"].startswith("keyway"), f"the board says \"{self.info['fw']}\": write the show on it with flash.sh")
         if self.emulated:
@@ -293,15 +307,16 @@ class Bench:
         return ABSENT, "normal memory stands in for the F-RAM, and it works"
 
     def voltage(self):
+        """The last test, so it knows every answer of this run. attempt() asks once more after it, and verdict() knows what was too high."""
+        said = [mv for mv in self.volts if mv]
+        need(not said or min(said) >= LOW, supply(min(said, default=0)))
         mv = self.info.get("mv")
         if mv is None:
             need(not self.real(ADC), "the board calls it real, but sends no value")
             return ABSENT, "this firmware doesn't report a voltage"
         if not mv:
             need(not self.real(ADC), "the board says that it measures, but the value is 0")
-            return ABSENT, "the board doesn't measure it" + (", so only a multimeter can say if the F-RAM is safe" if self.real(SPI) else "")
-        for x in max(self.volts), min(self.volts):  # the dangerous one first
-            need(not supply(x), supply(x))
+            return ABSENT, "the board doesn't measure it" + (", so only a multimeter can say if the F-RAM is safe" if said or self.real(SPI) else "")
         return PASS, f"{mv} mV, allowed are {LOW} to {HIGH}"
 
     def origins(self, answer, right=ORIGINS):
@@ -376,7 +391,7 @@ class Bench:
                 go()
             except ODD as e:
                 bad.append(f"{act}: {words(e)}")
-                b.sync()  # so that a late answer doesn't spoil the next act too
+                self.sync()  # so that a late answer doesn't spoil the next act too
             self.progress(i, len(plan))
         self.counts["acts"] = f"{len(plan) - len(bad)}/{len(plan)}"
         need(not bad, f"{len(plan) - len(bad)} of {len(plan)}. " + ". ".join(bad))
@@ -436,6 +451,7 @@ class Bench:
         """A card that was made just now must still be there after a restart without power."""
         if not self.real(SPI):
             return ABSENT, "only the real F-RAM keeps a card without power"
+        need(not self.high(), "this test didn't run, because it needs the stick once more")
         b, name = self.b, f"HIL-{self.dice.randrange(10 ** 6):06}"
         b.ask("src")
         for line in filter(None, BOX.replace("TG-6000-38-38-78", name).splitlines()):
@@ -453,40 +469,68 @@ class Bench:
                 b.pressed = True
             if line.endswith('{"r":"boot"}'):
                 break
-        b.sync()
+        self.sync()
         need((b.dump(7), b.dump(8)) == before, "the board restarted, and the new card is gone or damaged")
         return PASS, "the new card is still there. This counts only if the 1.8 V stick was off too"
 
-    def still_there(self):
-        """The board changes to normal memory by itself when the F-RAM stops answering, and the show goes on.
-        So a test is only worth something if the same parts are real after it."""
-        old = self.info
-        self.know(self.b.ask("hello"))
-        need(SPI not in old["real"] or self.real(SPI), "the F-RAM was there before, and it is gone now: look for a loose wire")
-        need((self.info["real"], self.info["fram"]) == (old["real"], old["fram"]), "the board's list of real parts changed during the test")
+    def end(self):
+        self.b.ask("plug 1")
+        return PASS, "the public card is on the stick again"
+
+    def worse(self, old):
+        """What got worse since this older answer to hello, or "". The board changes to normal memory by itself when the F-RAM
+        stops answering, and the show goes on. So a test is only worth something if the same parts are real after it."""
+        if not old:
+            return ""
         was, now = old.get("mv") or 0, self.info.get("mv") or 0
-        what = supply(now) if now else "The board can't measure the 1.8 V any more: the stick is off, or a contact is loose"
-        need(not what or supply(was) and not was <= HIGH < now, f"{what} ({was} mV before, {now} mV now)")  # a supply that was wrong before has its FAIL already
+        change = f"{was} mV before, {now} mV now"
+        if SPI in old["real"] and not self.real(SPI):
+            return "The F-RAM was there before, and it is gone now. " + (change if now > HIGH else supply(now) or "Look for a loose wire")
+        if was <= HIGH < now:
+            return change  # verdict() adds the order
+        if supply(now) and not supply(was):  # a supply that was wrong before has its FAIL already
+            return f"{supply(now)} ({change})"
+        same = (self.info["real"], self.info["fram"]) == (old["real"], old["fram"])
+        return "" if same else "The board's list of real parts changed during the test"
+
+    def verdict(self, name, status, words):
+        """One line of the table. After a voltage that was too high, the stick comes first: the row "voltage" fails whatever the
+        board says later, and no other row sends the person to a wire."""
+        if not self.high():
+            return name, status, words
+        if name == "voltage":
+            return name, FAIL, supply(max(self.volts))
+        if status != PASS:
+            words = f"{ORDER}. The board measured {max(self.volts)} mV, see the row voltage" + ("" if re.search(WIRING, words) else f". Also: {words}")
+        return name, status, words
 
     def attempt(self, test):
         """Returns (status, words). If somebody pressed the blue button during a test that failed, the test runs again,
         because the press changed the card. It can't damage an answer, restart the board or remove a part.
-        After a failure, sync finds out if the board is still there, and if it has restarted meanwhile."""
+        After a failure, sync finds out if the board is still there, and if it has restarted or lost a part meanwhile."""
+        old = self.info
         for last in False, False, True:
             self.b.pressed = self.b.damaged = self.b.restarted = finished = False
             try:
                 result = test()
                 finished = True  # from here on, a press is no excuse
-                self.still_there()
+                old = old or self.info  # before the first test, nobody knew anything
+                self.know(self.b.ask("hello"))
+                need(not self.worse(old), self.worse(old))
                 self.button |= self.b.pressed
                 return result
             except ODD as e:
                 why, again = words(e), self.b.pressed and not (self.b.damaged or finished or last)
                 self.button |= self.b.pressed
             try:
-                self.b.sync()
+                self.sync()
+                worse = self.worse(old)
             except Trouble as e:
                 raise Trouble(f"{why}. {e}") from None
+            except ODD as e:
+                worse = words(e)
+            if worse and worse not in why:
+                why = f"{why}. {worse}"
             if self.b.restarted and "restarted" not in why:
                 return FAIL, f"{why}. The board also restarted"
             if not again:
@@ -496,11 +540,12 @@ class Bench:
         """Yields (name, status, words). Stops when the board can't be used any more."""
         for name, test in self.tests:
             try:
-                yield name, *self.attempt(test)
+                result = self.attempt(test)
             except Trouble as e:
-                yield name, FAIL, str(e)
+                yield self.verdict(name, FAIL, str(e))
                 return
-        self.b.ask("plug 1")
+            if name != "the end" or result[0] != PASS:  # the end is no test, so it has a row only if it fails
+                yield self.verdict(name, *result)
 
 
 def words(e):
@@ -544,16 +589,18 @@ def main():
             bench.progress = lambda done, of: print(f"\r  {done} of {of} ", end="", flush=True)
         for result in bench.run():
             row(*result)
-    except (Trouble, Wrong) as e:
-        row("the port" if bench is None else "the end", FAIL, str(e))
+    except Trouble as e:
+        row("the port", FAIL, str(e))
     except KeyboardInterrupt:
         row("stopped", FAIL, "you pressed Ctrl+C, so the other tests didn't run")
     finally:
         if link:
             link.close()
 
+    if bench and bench.high() and "voltage" not in dict(results):  # the run ended early
+        row(*bench.verdict("voltage", FAIL, ""))
     count = {s: [n for n, x in results if x == s] for s in (PASS, FAIL, ABSENT)}
-    done = bench and len(results) >= len(bench.tests)  # one more if the last command after them failed
+    done = bench and {n for n, _ in bench.tests} <= {"the end", *dict(results)}
     if not done:
         print("\n  The other tests didn't run.")
     parts = [f"{datetime.datetime.now():%Y-%m-%d %H:%M}", place, "CPU " + (bench.info.get("cpu", "unknown") if bench else "unknown")]
