@@ -1,6 +1,6 @@
 /* What does the page say about the place where the cards are? "In the F-RAM" is only right when the board has just said so.
    The real console/app.js runs here with a small stand-in for the browser. The practice board answers, and each case changes
-   the answers the way a real board would. Run: node tests/test_page.js */
+   the answers the way a real board would. No browser needed. Run: node tests/test_words.js */
 const fs = require('fs'), vm = require('vm'), assert = require('assert'), site = __dirname + '/../console/';
 const source = Object.fromEntries(['core.js', 'cards.js', 'sim.js', 'app.js'].map(f => [f, fs.readFileSync(site + f, 'utf8')]));
 
