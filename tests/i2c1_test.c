@@ -1,0 +1,166 @@
+/* firmware/i2c1.c on the laptop. Its registers are a model of I2C1, the two pins, the SysTick and a screen.
+   The model does what RM0090 rev 23, section 27.3.3 and 27.6 say, as far as i2c1.c uses it. It can't prove
+   that the real chip does the same.
+   Run: cc -std=c11 -Wall -Wextra -Werror -O2 tests/i2c1_test.c -o i2c1_test && ./i2c1_test */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static volatile uint32_t *reg(uint32_t address);
+#define REG(a) (*reg(a))
+#include "../firmware/i2c1.c"
+
+#define CHECK(x) do { if (!(x)) { printf("FAILED line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
+
+/* ---- what can go wrong ---- */
+static int absent;              /* no I2C1 and no port B, as in an emulator: they read 0 */
+static int systick_stopped;
+static int refuse;              /* this byte gets no acknowledge: 0 the address, 1 the first byte ... -1 none */
+static int hang;                /* at this byte the unit stops working until it is reset. -1 never */
+static int hang_low;            /* and when it stops, a part holds the data line for 9 clocks */
+static int busy_locked;         /* "busy" stays on until the unit is reset */
+static int false_bus_error;     /* ES0182, 2.10.1 */
+static int sda_low, scl_low;    /* something pulls the line: for so many clocks by hand. -1 for ever */
+
+/* ---- the model ---- */
+enum { BIT = 160, LOOK = 12 };  /* cycles for a bit at 100 kHz, and for one access with the code around it */
+static uint32_t mem[16][12];
+static uint32_t now, cr1, sr1, sr2, resets, hand_scl = 1, hand_sda = 1;
+static uint32_t shift_end, buffer, buffer_full, saw_sr1;
+static enum { OFF, STARTING, WAIT_ADDRESS, ADDRESS, WAIT_SR2, IDLE_TX, SENDING, STOPPING } state;
+static uint8_t got[64], shifting; static int got_n, starts, stops, hand_stops, byte_no, dead;
+
+static uint32_t *cell(uint32_t a) {
+    uint32_t base = a >> 8 == 0x400238 ? 0 : a >> 8 == 0x400204 ? 1 : a >> 8 == 0x400054 ? 2 : 3;
+    return &mem[base][(a & 0xFF) / 4 % 12];
+}
+static int by_hand(void) { return (mem[1][0] >> 12 & 3) == 1 && (mem[1][0] >> 18 & 3) == 1; }
+static int scl(void) { return !scl_low && (!by_hand() || hand_scl); }
+static int sda(void) { return !sda_low && (!by_hand() || hand_sda); }
+static void unit_reset(void) { cr1 = sr1 = 0; sr2 = sda() && scl() ? 0 : BUSY; state = OFF; buffer_full = 0; dead = busy_locked = 0; memset(mem[2], 0, sizeof mem[2]); }
+
+static void written(uint32_t a, uint32_t v) {       /* i2c1.c wrote v */
+    if (absent) return;
+    switch (a) {
+    case 0x40020418: {
+        uint32_t c = scl(), d = sda();
+        if (v & SCL) hand_scl = 1; else if (v & SCL << 16) hand_scl = 0;
+        if (v & SDA) hand_sda = 1; else if (v & SDA << 16) hand_sda = 0;
+        if (c && !hand_scl && sda_low > 0) sda_low--;
+        if (c && scl() && !d && sda()) hand_stops++;
+        break; }
+    case 0x40023820: if (v & 1u << 21) { unit_reset(); resets++; } break;
+    case 0x40005400:
+        CHECK(!(cr1 & (START | STOP)));             /* p. 857: no write while one of them is pending */
+        if ((v & PE) && !(cr1 & PE)) CHECK(mem[2][7] == 80 && mem[2][8] == 17 && mem[2][1] == 16);
+        cr1 = v;
+        if (v & START && !dead) { if (sr2 & BUSY) break; state = STARTING; shift_end = now + BIT; }
+        if (v & STOP && !dead) { state = STOPPING; shift_end = now + BIT; }
+        break;
+    case 0x4000541C: case 0x40005420: CHECK(!(cr1 & PE)); break;        /* p. 865, 866 */
+    case 0x40005410:
+        if (state == WAIT_ADDRESS && saw_sr1) { sr1 &= ~SB; state = ADDRESS; shifting = (uint8_t)v; shift_end = now + 9 * BIT; }
+        else if (state == IDLE_TX) { shifting = (uint8_t)v; sr1 = (sr1 | TXE) & ~BTF; state = SENDING; shift_end = now + 9 * BIT; }
+        else if (state == SENDING) { CHECK(!buffer_full); buffer = v; buffer_full = 1; sr1 &= ~TXE; }
+        else CHECK(!"DR written at the wrong time");
+        break;
+    }
+}
+static void step(void) {                            /* time goes on */
+    now += LOOK;
+    if (!systick_stopped) mem[3][6] = 15999 - now % 16000;
+    if (state != OFF && state != STOPPING && hang >= 0 && byte_no == hang && !dead) { dead = 1; if (hang_low) sda_low = 9; }
+    if (dead || absent || now < shift_end) return;
+    if (state != OFF && !sda()) { sr1 |= ARLO; state = OFF; return; }
+    if (!scl()) return;                             /* the clock is held: nothing moves */
+    int refused = byte_no == refuse;
+    switch (state) {
+    case STARTING: cr1 &= ~START; sr1 |= SB; sr2 |= BUSY; state = WAIT_ADDRESS; starts++; saw_sr1 = 0; if (false_bus_error) sr1 |= 1 << 8; break;
+    case ADDRESS:
+        byte_no++;
+        if (refused || shifting != 0x3C << 1) { sr1 |= AF; state = OFF; } else { sr1 |= ADDR; state = WAIT_SR2; saw_sr1 = 0; }
+        break;
+    case SENDING:
+        byte_no++;
+        if (refused) { sr1 |= AF; sr1 &= ~TXE; state = OFF; break; }
+        got[got_n++ % 64] = shifting;
+        if (buffer_full) { shifting = (uint8_t)buffer; buffer_full = 0; sr1 |= TXE; shift_end = now + 9 * BIT; }
+        else { sr1 |= TXE | BTF; state = IDLE_TX; }
+        break;
+    case STOPPING: cr1 &= ~STOP; sr1 &= ~(TXE | BTF); sr2 &= ~BUSY; state = OFF; stops++; break;
+    default: break;
+    }
+}
+static volatile uint32_t *reg(uint32_t a) {
+    static uint32_t last_a, given; static uint32_t slot;
+    /* The access before this one may have been a write. For DR, BSRR and CR1 every write counts, even of the same value. */
+    if (last_a && slot != given) {
+        if (!absent && last_a != 0x40020418 && last_a != 0x40005410) *cell(last_a) = slot;
+        written(last_a, slot);
+    }
+    step();
+    last_a = a;
+    if (a == 0xE000E018) { slot = mem[3][6]; last_a = 0; return &slot; }
+    if (a == 0xE000E014) { slot = 15999; last_a = 0; return &slot; }
+    if (absent) slot = 0;
+    else if (a == 0x40020410) slot = (scl() ? SCL : 0u) | (sda() ? SDA : 0u);
+    else if (a == 0x40005414) { slot = sr1; saw_sr1 = 1; }
+    else if (a == 0x40005418) {
+        if (!sda() || !scl()) sr2 |= BUSY;
+        slot = sr2 | (busy_locked ? BUSY : 0u);
+        if (state == WAIT_SR2 && saw_sr1) { sr1 = (sr1 & ~ADDR) | TXE; state = IDLE_TX; }
+    } else if (a == 0x40005400) slot = cr1;
+    else if (a == 0x40005410 || a == 0x40020418) slot = 0xFFFFFFFF;         /* only written, and never this value */
+    else slot = *cell(a);
+    given = slot;
+    return &slot;
+}
+
+/* ---- the tests ---- */
+static const uint8_t text[17] = { 0x40, 1, 2, 3, 3, 3, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 255 };
+static double worst;
+static int send(uint8_t address, uint32_t n) {
+    uint32_t t = now;
+    got_n = starts = stops = hand_stops = byte_no = 0;
+    int r = i2c1_send(address, text, n);
+    (void)REG(0xE000E014);                          /* the model sees the last write */
+    double ms = (now - t) / 16000.0;
+    if (ms > worst) worst = ms;
+    CHECK(ms <= 2.0);
+    if (r == 0) CHECK(got_n == (int)n && !memcmp(got, text, n) && starts == 1 && stops == 1);
+    return r;
+}
+static void healthy(void) { refuse = hang = -1; hang_low = busy_locked = false_bus_error = sda_low = scl_low = absent = systick_stopped = 0; }
+static void good(void) { CHECK(send(0x3C, 17) == 0); CHECK(sda() && scl() && !by_hand()); }
+
+int main(void) {
+    healthy(); good(); CHECK(resets == 1); good(); CHECK(resets == 1);          /* it sets itself up, and only once */
+    printf("17 bytes: %.2f ms\n", worst);
+    for (uint32_t n = 0; n < 17; n++) CHECK(send(0x3C, n) == 0);
+    /* nobody answers */
+    worst = 0; CHECK(send(0x3D, 17)); CHECK(hand_stops == 1); printf("nobody answers: %.2f ms\n", worst); CHECK(worst < 0.4); good();
+    /* a byte without an acknowledge, the last one too */
+    for (int k = 0; k <= 17; k++) { refuse = k; CHECK(send(0x3C, 17)); CHECK(hand_stops == 1); healthy(); good(); }
+    /* the unit stops in the middle */
+    worst = 0;
+    for (int k = 0; k <= 17; k++) { hang = k; CHECK(send(0x3C, 17)); healthy(); good(); }
+    for (int k = 0; k <= 17; k++) { sda_low = 9; hang = k; hang_low = 1; CHECK(send(0x3C, 17)); healthy(); good(); }   /* the longest way */
+    printf("the unit hangs: %.2f ms at most\n", worst);
+    busy_locked = 1; good();                                                    /* a wrong "busy" is repaired at once */
+    false_bus_error = 1; good(); healthy();
+    /* a line is low before we start: a part waits for 1 to 9 clocks, or it is a short */
+    worst = 0;
+    for (int k = 1; k <= 9; k++) { sda_low = k; good(); }
+    printf("first free the bus, then 17 bytes: %.2f ms at most\n", worst);
+    worst = 0;
+    sda_low = -1; CHECK(send(0x3C, 17)); CHECK(send(0x3C, 17)); sda_low = 0; good();
+    scl_low = -1; CHECK(send(0x3C, 17)); CHECK(send(0x3C, 17)); scl_low = 0; good();
+    /* an emulator without I2C1, with and without a SysTick */
+    worst = 0;
+    absent = 1; CHECK(send(0x3C, 17)); CHECK(send(0x3C, 17)); absent = 0;
+    systick_stopped = 1; absent = 1; CHECK(send(0x3C, 17)); absent = 0; hang = 3; CHECK(send(0x3C, 17)); healthy();
+    printf("no I2C1 at all, or no SysTick: %.2f ms at most\n", worst);
+    good();
+    puts("i2c1: ok");
+    return 0;
+}
