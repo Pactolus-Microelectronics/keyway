@@ -55,7 +55,11 @@ class Show {
     }, 'the page has heard everything', 40000);
     await this.idle();
   }
-  async click(text) { await this.press(text); await sleep(50); await this.idle(); }
+  /* As a person does it: a grey button is waited for. A page is grey for a moment when it looks at the card again, 0.3 s after another page has changed it. */
+  async click(text) {
+    for (const t = Date.now(); ; await sleep(30)) try { await this.press(text); break; } catch (e) { if (Date.now() - t > 5000) throw e; }
+    await sleep(50); await this.idle();
+  }
   /* Presses the main button also when it is grey. In one step: the page draws its buttons anew when it hears somebody's command, also the dump of stick(). */
   async anyway(text) {
     assert.strictEqual(await this.page.eval(`(b => { b.disabled = false; b.click(); return b.textContent; })(document.querySelector('#tools .go'))`), text); await sleep(50); await this.idle();

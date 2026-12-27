@@ -120,10 +120,10 @@ list of repairs.
 - The drivers for the F-RAM, lights, sound, button, voltage and screen (`firmware/*.c`): only on a laptop, with the
   C tests in `tests/`. They run against models of the registers and of the F-RAM, which we wrote from the datasheets.
   A model can have the same mistake as the driver, so only the real board can prove them.
-- `keyway.py`, `hil.py` and the `.bat` files: 159 tests on Windows 11 with a fake serial port that is busy,
+- `keyway.py`, `hil.py` and the `.bat` files: 165 tests on Windows 11 with a fake serial port that is busy,
   silent, noisy, pulled out in the middle of a line, or restarts. The `.bat` files ran in `cmd`, also from
   folders with a space, `ş`, `%`, `^` and `&` in the name.
-- The page: 42 tests in Microsoft Edge without a window (`node tests/test_page.js`, Node.js 22 or newer), on the same
+- The page: 46 tests in Microsoft Edge without a window (`node tests/test_page.js`, Node.js 22 or newer), on the same
   fake serial port: after a restart or a pulled cable, does it show the card that the board holds now? After every mix
   of damaged blocks, do its words fit the bytes?
 - **Not tested:** the real STM32F407, the F-RAM, the level shifter, any wire, and a real serial port.
