@@ -9,6 +9,7 @@ import io
 import json
 import os
 import pathlib
+import queue
 import re
 import socket
 import struct
@@ -215,8 +216,8 @@ class Faults(Bench):
     def test_another_usb_socket_gives_another_number(self):
         self.begin("COM5=cp2102 COM9=cp2102", port="COM5")
         self.world.pull("COM5")
-        soon(lambda: self.hub.board.why)
-        time.sleep(1)
+        with mock.patch.object(keyway, "cp2102", wraps=keyway.cp2102) as look:
+            soon(lambda: look.call_count > 2, 10)  # Keyway has looked for the board again and again
         self.assertNotIn("COM9", self.world.opened)  # it was there before, so it is something else
         self.world.ports["COM7"] = "cp2102"
         soon(lambda: not self.hub.board.why)
@@ -265,7 +266,7 @@ class Button(Bench):
     def test_half_a_press_before_a_pulled_cable(self):
         self.begin()
         self.world.open["COM5"].push(b"~press heal\n~fram r 0020")
-        time.sleep(0.2)
+        soon(lambda: self.hub.pressed)
         self.world.pull("COM5")
         soon(lambda: self.hub.board.why)
         self.world.ports["COM5"] = "cp2102"
@@ -326,18 +327,22 @@ class Noise(Bench):
         """Its own cable was pulled, and the CP2102 stayed in. When the power is back, the board says boot."""
         board = self.begin()
         self.silent()
-        time.sleep(1)
-        with mock.patch.object(serial.Serial, "write", lambda port, data: port.push(b'{"r":"boot"}\n') or board.heard(data) and len(data)):
+        write, starts = serial.Serial.write, [b'{"r":"boot"}\n']
+
+        def with_power(port, data):
+            if starts:  # it says boot once, whenever Keyway tries again
+                port.push(starts.pop())
+            return write(port, data)
+        with mock.patch.object(serial.Serial, "write", with_power):
             board.asleep = False
-            time.sleep(1.2)
-        soon(lambda: not self.hub.board.why, 5)
+            soon(lambda: not self.hub.board.why, 10)
         self.assertEqual(self.hub.counts, {"reconnects": 0, "restarts": 1})
 
     def test_silent_and_then_the_cable_is_pulled(self):
         board = self.begin()
         self.silent()
         self.world.pull("COM5")
-        time.sleep(1)
+        soon(lambda: self.hub.board.count, 10)  # Keyway has noticed that the port is gone
         board.asleep = False
         self.world.ports["COM5"] = "cp2102"
         soon(lambda: not self.hub.board.why, 5)
@@ -379,8 +384,8 @@ class Noise(Bench):
         self.begin()
         self.world.pull("COM5")
         soon(lambda: self.hub.board.why)
-        with mock.patch("serial.tools.list_ports.comports", side_effect=OSError("no more data")):
-            time.sleep(1)
+        with mock.patch("serial.tools.list_ports.comports", side_effect=OSError("no more data")) as look:
+            soon(lambda: look.call_count > 1, 10)
             self.world.ports["COM5"] = "cp2102"
             soon(lambda: not self.hub.board.why)
         self.healthy()
@@ -390,8 +395,8 @@ class Noise(Bench):
         self.world.pull("COM5")
         soon(lambda: self.hub.board.why)
         half = [mock.Mock(device=x, vid=0x10C4, pid=0xEA60) for x in (None, "", "COM5")]
-        with mock.patch("serial.tools.list_ports.comports", return_value=half):
-            time.sleep(1)
+        with mock.patch("serial.tools.list_ports.comports", return_value=half) as look:
+            soon(lambda: look.call_count > 1, 10)
         self.world.ports["COM5"] = "cp2102"
         soon(lambda: not self.hub.board.why)
         self.healthy()
@@ -497,16 +502,21 @@ class Emulated(Bench):
         self.assertNotIn("cable", self.said.getvalue())
 
     def test_a_rehearsal_with_an_emulator_that_ends(self):
-        links = []
+        links, sent = [], []
 
         class Short(Chip):
             def __init__(self):
                 super().__init__()
                 links.append(self)
-        threading.Timer(1.5, lambda: links[0].q.kill()).start()
+
+            def write(self, data):
+                sent.append(data)
+                if len(sent) == 100:  # in the second show: one has about 80 commands
+                    self.q.kill()
+                super().write(data)
         said = io.StringIO()
-        with mock.patch.object(keyway, "Emulator", Short), contextlib.redirect_stdout(said):
-            code = keyway.rehearse(argparse.Namespace(port=None, emu=True, practice=False, http=free_port(), minutes=4 / 60))
+        with mock.patch.object(keyway, "Emulator", Short), contextlib.redirect_stdout(said), only(3):
+            code = keyway.rehearse(argparse.Namespace(port=None, emu=True, practice=False, http=free_port(), minutes=10))
         self.assertEqual((code, len(links)), (0, 2), said.getvalue())
         self.assertRegex(said.getvalue(), r"0 errors \| 0 reconnects \| 1 restarts")
         self.assertNotRegex(said.getvalue(), "cable|reset|supply")
@@ -655,9 +665,24 @@ class Practice(Bench):
         self.assertEqual([{"do": "check"} in p.heard for p in pages], [False, True])
 
 
+def only(shows):
+    """keyway.show, but somebody presses Ctrl+C after so many shows. So a test needs no time, however slow this computer is."""
+    begun, show = [], keyway.show
+
+    def one(ask):
+        if len(begun) == shows:
+            raise KeyboardInterrupt
+        begun.append(ask)
+        return show(ask)
+    return mock.patch.object(keyway, "show", one)
+
+
 class Rehearsing(Bench):
-    def rehearse(self, seconds=4, plan=(), disguise=None, during=None, change=None):
-        """Returns the exit code, the counts of the last line, and the whole text."""
+    def rehearse(self, seconds=4, plan=(), disguise=None, during=None, change=None, shows=None):
+        """Returns the exit code, the counts of the last line, and the whole text. With shows, the seconds don't matter."""
+        if shows:
+            with only(shows):
+                return self.rehearse(600, plan, disguise, during, change)
         serial.world.__init__(LAPTOP)
         begin, said = serial.Board.__init__, io.StringIO()
 
@@ -691,12 +716,12 @@ class Rehearsal(Rehearsing):
             soon(lambda: "COM5" not in serial.world.ports, 20)
             time.sleep(0.5)
             serial.world.ports["COM5"] = "cp2102"
-        code, n, text = self.rehearse(8, plan=[(b'{"r":"heal"', "pull")], during=hand)
+        code, n, text = self.rehearse(plan=[(b'{"r":"heal"', "pull")], during=hand, shows=3)
         self.assertGreater(n.pop("shows"), 0)
         self.assertEqual((code, n), (0, {"errors": 0, "reconnects": 1, "restarts": 0}), text)
 
     def test_a_restart_counts_as_a_restart(self):
-        code, n, text = self.rehearse(6, plan=[(b"~crc 3", "restart")])
+        code, n, text = self.rehearse(plan=[(b"~crc 3", "restart")], shows=3)
         self.assertEqual((code, n["errors"], n["reconnects"], n["restarts"]), (0, 0, 0, 1), text)
 
     def test_the_blue_button_is_not_an_error(self):
@@ -710,7 +735,7 @@ class Rehearsal(Rehearsing):
                     run(b"poke 780 %02X" % (CARD[780] ^ 0xFF))
                     return serial.PRESS + run(line)
             return run(line)
-        code, n, text = self.rehearse(4, change=change)
+        code, n, text = self.rehearse(change=change, shows=4)
         self.assertGreater(n["shows"], 0)
         self.assertEqual((code, n["errors"], n["reconnects"], n["restarts"]), (0, 0, 0, 0), text)
         self.assertRegex(text.splitlines()[-1], r" \| [1-9]\d* shows disturbed by the blue button$")
@@ -748,48 +773,66 @@ class Rehearsal(Rehearsing):
         self.assertIn("A rehearsal needs a board", str(e.exception))
 
 
+class Clock:
+    """The clock of the computer, but a test can make it jump."""
+    jump = 0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def monotonic(self):
+        return time.monotonic() + self.jump
+
+
 class Minutes(Rehearsing):
     """Only time in which the board really worked counts."""
 
+    def setUp(self):
+        super().setUp()
+        self.begun = time.monotonic()
+
+    def counted(self, text):
+        """The minutes of the last line can't be more than those that have really gone by, but they are rounded to 0.1."""
+        self.assertLessEqual(float(re.search(r"\| (\d+\.\d) minutes \|", text.splitlines()[-1])[1]), (time.monotonic() - self.begun) / 60 + 0.05, text)
+
     def test_a_laptop_that_sleeps(self):
-        """Four seconds were asked for. After the first one the laptop sleeps for an hour, and that is no rehearsal."""
-        class Clock:
-            jump = 0
+        """In the second show the laptop sleeps for an hour, and that is no rehearsal. Then there is a third show."""
+        clock, heard = Clock(), []
 
-            def __getattr__(self, name):
-                return getattr(time, name)
-
-            def monotonic(self):
-                return time.monotonic() + self.jump
-        clock = Clock()
-
-        def sleep():
-            time.sleep(1)
-            clock.jump = 3600
+        def change(run, line):
+            heard.append(line)
+            if len(heard) == 100:  # one show has about 80 commands
+                clock.jump = 3600
+            return run(line)
         with mock.patch.object(keyway, "time", clock):
-            code, n, text = self.rehearse(4, during=sleep)
-        self.assertEqual((code, n["errors"]), (0, 0), text)
-        self.assertRegex(text.splitlines()[-1], r"\| 0\.1 minutes \|.* \| the computer slept for 60 minutes, not counted$")
+            code, n, text = self.rehearse(change=change, shows=3)
+        self.assertEqual((code, n["errors"], n["shows"]), (0, 0, 2), text)
+        self.assertRegex(text.splitlines()[-1], r" \| the computer slept for 60 minutes, not counted$")
+        self.counted(text)
         self.assertLess(int(re.search(r"slowest answer (\d+) ms", text)[1]), 3000)
 
     def test_a_window_held_at_the_end(self):
-        """A click into the window at the end can hold the last lines for as long as it likes."""
-        free = threading.Event()
+        """A click into the window at the end can hold the last lines for as long as it likes. Here, for 10 seconds."""
+        clock, free, join = Clock(), threading.Event(), queue.Queue.join
+
+        def wait_for_the_window(q):
+            clock.jump = 10  # a longer jump would look like a laptop that slept
+            free.set()
+            join(q)
 
         class Window(io.StringIO):
             def write(self, text):
                 if "is out" in text:
-                    free.wait(20)
+                    free.wait(60)
                 return super().write(text)
 
         def hand():
             soon(lambda: "COM5" not in serial.world.ports, 20)
             serial.world.ports["COM5"] = "cp2102"
-            time.sleep(8)
-            free.set()
-        with mock.patch.object(io, "StringIO", Window):
-            code, n, text = self.rehearse(3, plan=[(b'{"r":"heal"', "pull")], during=hand)
-        self.assertRegex(text.splitlines()[-1], r"\| 0\.[01] minutes \|")
+        with mock.patch.object(io, "StringIO", Window), mock.patch.object(keyway, "time", clock), mock.patch.object(queue.Queue, "join", wait_for_the_window):
+            code, n, text = self.rehearse(plan=[(b'{"r":"heal"', "pull")], during=hand, shows=2)
+        self.assertIn("is out", text)
+        self.counted(text)
 
 
 class Web(Bench):

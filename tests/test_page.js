@@ -1,18 +1,24 @@
 // Does the page tell the truth about the board? A real browser without a window plays the show, and a fake serial port
 // does the harm. Needs Python, and Microsoft Edge or Chrome. Run: node tests/test_page.js [part of a name]
-const assert = require('assert'), fs = require('fs'), net = require('net'), path = require('path'), { spawn } = require('child_process'), { launch, sleep } = require('./fake/edge.js');
+const assert = require('assert'), fs = require('fs'), net = require('net'), os = require('os'), path = require('path'), { spawn } = require('child_process'), { launch, sleep } = require('./fake/edge.js');
 const ROOT = path.join(__dirname, '..'), CARD = fs.readFileSync(ROOT + '/cards/teamgroup-6000.spd'), BARE = '5,8,11,12', ALL = '3,5,6,7,8,9,10,11,12,13';
 const python = process.platform === 'win32' ? 'python' : 'python3';
+const SLOW = +process.env.KW_SLOW || 40; // how many ms a slow browser waits before each question, and again before it hears the answer
 const until = async (true_, what, ms = 15000) => { for (const t = Date.now(); !await true_(); await sleep(30)) assert(Date.now() - t < ms, 'this never happened: ' + what); };
 const freePort = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
 
+const BLOCKS = [['XMP header', 640, 64], ['Profile 1', 704, 64], ['Profile 2', 768, 64], ['EXPO', 832, 128]];
+const crc = (c, at, len) => { let k = 0; for (let j = at; j < at + len; j++) { k ^= c[j] << 8; for (let b = 0; b < 8; b++) k = (k & 0x8000 ? k << 1 ^ 0x1021 : k << 1) & 0xffff; } return k; };
+const broken = c => BLOCKS.filter(([, at, len]) => crc(c, at, len - 2) !== c.readUInt16LE(at + len - 2)).map(b => b[0]);
+const speeds = c => [[709, 773], [846, 886]].map(places => places.map(at => c.readUInt16LE(at)).filter(Boolean).map(ps => Math.round(2e4 / ps) * 100)); // Intel's, and AMD's
+
 /* One Keyway with a fake board, and a page in the browser. */
 class Show {
-  static async start(browser, { real = BARE, still = true } = {}) {
+  static async start(browser, { real = BARE, still = true, mv = '0 0' } = {}) {
     const s = new Show(); Show.all.push(s); s.browser = browser; s.port = await freePort(); s.said = '';
     s.kw = spawn(python, ['-u', __dirname + '/fake/bench.py', 'start', '--quiet', '--http', s.port], { stdio: ['pipe', 'pipe', 'pipe'] });
     s.kw.stdout.on('data', d => s.said += d); s.kw.stderr.on('data', d => s.said += d);
-    await s.hand('real ' + real);
+    await s.hand('real ' + real); await s.hand('mv ' + mv);
     await until(() => s.said.includes('Now try this'), 'start');
     await s.open(still);
     return s;
@@ -55,6 +61,21 @@ class Show {
     assert(other[1] > 1.2 * other[2], `the test looks at the wrong pixels: ${other}`); // here, place 1 has a card and place 2 hasn't
     assert(mine.every((v, i) => Math.abs(v - other[i]) < .1 * v), `an old picture of the chip: ${mine.map(Math.round)} is not ${other.map(Math.round)}`);
   }
+  /* After Heal, the words must fit what is on the stick, whatever the core can heal. was: the card before the damage. */
+  async truth(was, damaged, what) {
+    const now = await this.stick(), bad = broken(now), words = await this.words(), and = l => l.length < 2 ? l[0] : l.slice(0, -1).join(', ') + ' and ' + l.at(-1);
+    const say = (true_, why) => assert(true_, `${what}: ${why}: ${words}`), same = JSON.stringify(speeds(now)) === JSON.stringify(speeds(was)), but = (from, to) => now.subarray(from, to).equals(was.subarray(from, to));
+    if (!damaged.length) return say(/^Nothing to repair/.test(words), 'nothing was broken');
+    say(/healthy again/.test(words) === (!bad.length && same), 'healthy is only a card with all its keys and all its profiles');
+    say(!/finer values/.test(words) || same && !bad.length && !but(704, 960), 'only the profiles can have finer values');
+    say(/Every byte is the same/.test(words) === (!bad.length && but(640, 960)), 'every byte');
+    say(!/both copies are broken/.test(words) && !/ has no | have no /.test(words), 'a healthy or a missing copy is not a broken one');
+    if (bad.length) say(words.includes(`${and(bad)} ${bad.length > 1 ? 'are' : 'is'} still broken`), 'it names what is still broken');
+    else if (speeds(now).flat().length < speeds(was).flat().length) say(/^A profile is missing now/.test(words) && speeds(was).flat().every(v => words.includes(v.toLocaleString('en-US'))), 'a profile is gone');
+    else if (!same) say(/^Every key fits, but the profiles are not the same/.test(words), 'a profile is new, or another one');
+  }
+  /* The big lines of the log that speak of memory, without the small line below them. */
+  memory() { return this.page.eval(`[...document.querySelectorAll('#log li')].map(l => l.firstChild.textContent).filter(t => /^(Read|Wrote) /.test(t))`); }
   dark() { return this.page.eval(`[...document.querySelectorAll('#weeks .real')].map(l => +l.dataset.w)`); }
   async end() { this.kw.kill(); await this.page.close(); }
 }
@@ -163,14 +184,42 @@ const tests = {
     return s;
   },
   async 'the page and a script send a file at the same time'(b) {
-    const s = await Show.start(b); await s.click('Connect'); await s.act(5);
-    await s.page.eval(`(f => { window.fetch = async (...a) => { await new Promise(r => setTimeout(r, 40)); return f(...a); }; })(window.fetch);
+    const s = await Show.start(b); await s.click('Connect'); await s.act(5); await s.hand('slow 15');
+    await s.page.eval(`(f => { const late = () => new Promise(r => setTimeout(r, ${SLOW})); window.fetch = async (...a) => { await late(); const r = await f(...a); await late(); return r; }; })(window.fetch);
       window.titles = []; new MutationObserver(() => titles.push(document.getElementById('say').textContent)).observe(document.getElementById('say'), { childList: true }); 0`); // a slow browser
     for (let i = 0; i < 4; i++) {
       const other = s.script('write', ROOT + '/cards/teamgroup-6000.ofp.toml'); await sleep(60 * i); await s.press('Write both');
       const [code, said] = await other; assert.strictEqual(code, 0, said); await sleep(100); await s.idle();
       assert.doesNotMatch(await s.page.eval('titles.join()'), /refused|said no|wrong/); assert.match(await s.words(), /One open file, both formats/); assert.strictEqual(await s.honest(), 0); await s.act(5);
     }
+    return s;
+  },
+  async 'the page hears its answer when a script’s file has already begun'(b) {
+    const s = await Show.start(b), box = () => s.page.eval(`document.getElementById('ofp').value`); await s.click('Connect'); await s.act(5);
+    // The answer to the first write waits in the page until it has heard five lines of the script's file. On a slow computer, this happens by itself.
+    await s.page.eval(`{ const parse = JSON.parse, real = window.fetch; let n = 0, go; const five = new Promise(r => go = r); window.wrote = false;
+      JSON.parse = t => { const m = parse(t); if (m?.from === 'script' && m.cmd.startsWith('src ') && ++n === 5) go(); return m; };
+      window.fetch = async (...a) => { const r = await real(...a); if (wrote || !a[1]?.body?.endsWith('\\nwrite')) return r; const j = await r.json(); window.wrote = true; await five; return { json: async () => j }; }; } 0`);
+    await s.press('Write both'); await until(() => s.page.eval('wrote'), 'the board has written the file of the page');
+    const [code, said] = await s.script('write', ROOT + '/cards/teamgroup-6000.ofp.toml'); assert.strictEqual(code, 0, said); await sleep(100); await s.idle();
+    const file = fs.readFileSync(ROOT + '/cards/teamgroup-6000.ofp.toml', 'utf8').split(/\r?\n/).filter(l => l && l[0] !== '#').join('\n');
+    assert.strictEqual((await box()).trim(), file); await s.click('Write both'); assert.match(await s.words(), /One open file, both formats/);
+    return s;
+  },
+  async 'a script’s file that the board refuses stays away from the page'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(5); const before = await s.page.eval(`document.getElementById('ofp').value`), words = await s.words();
+    const file = path.join(os.tmpdir(), `keyway-bad-${process.pid}.toml`); fs.writeFileSync(file, 'ofp = "0.1"\n[[profile]]\ncolour = 3\n');
+    const [code, said] = await s.script('write', file); fs.rmSync(file); assert.strictEqual(code, 1); assert.match(said, /line 3/); await sleep(300); await s.idle();
+    assert.strictEqual(await s.page.eval(`document.getElementById('ofp').value`), before); assert.strictEqual(await s.words(), words); assert.match(await s.text('#log'), /refused the script’s file/);
+    await s.click('Write both'); assert.match(await s.words(), /One open file, both formats/);
+    return s;
+  },
+  async 'the page hears only the end of a script’s file'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(5); await s.hand('slow 60');
+    const other = s.script('write', ROOT + '/cards/teamgroup-6000.ofp.toml'); await until(async () => /src trcd/.test(await s.text('#log')), 'the file has begun');
+    await s.hand('hang up');
+    const [code, said] = await other; assert.strictEqual(code, 0, said); await sleep(200); await s.idle();
+    assert.match(await s.page.eval(`document.getElementById('ofp').value`), /^ofp = "0.1"[^]*speed = 6000[^]*speed = 5600/); await s.click('Write both'); assert.doesNotMatch(await s.words(), /refused/); assert.strictEqual(await s.honest(), 0);
     return s;
   },
   async 'a file that the board refuses'(b) {
@@ -184,6 +233,8 @@ const tests = {
   async 'without the F-RAM, the page says so'(b) {
     const s = await Show.start(b); assert.match(await s.words(), /^Connect to the board/); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/);
     assert.match(await s.text('#sub'), /^The F-RAM is one chip/); await s.click('Connect'); assert.match(await s.words(), /^6 places are in use \| The board holds 1 real RAM card, /); assert.doesNotMatch(await s.words(), /F-RAM holds/);
+    await s.act(3); await s.post('poke 900 11'); await sleep(300); const said = await s.memory(); assert(said.includes('Wrote 1 byte to ordinary memory') && said.includes('Read 1,024 bytes from ordinary memory'), said.join(' | ')); assert.deepStrictEqual(said.filter(t => /F-RAM/.test(t)), []);
+    assert.match(await s.text('#log'), /It stands in for the F-RAM/);
     await s.act(6); await s.click('Make it'); await sleep(300);
     assert.deepStrictEqual(await s.dark(), [5, 8, 11, 12]); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/);
     return s;
@@ -191,8 +242,84 @@ const tests = {
   async 'with the F-RAM, and then it is gone'(b) {
     const s = await Show.start(b, { real: ALL }); await s.click('Connect'); assert.match(await s.words(), /^6 of 2,048 places are in use \| The F-RAM holds 1 real RAM card, /);
     await sleep(300); assert.match(await s.text('#wk'), /10 of 11 weeks run on the real chip/); assert((await s.dark()).includes(6));
+    await s.post('poke 900 11'); await sleep(300); const said = await s.memory(); assert(said.includes('Wrote 1 byte to the F-RAM')); assert.deepStrictEqual(said.filter(t => !/F-RAM$/.test(t)), []); assert.doesNotMatch(await s.text('#log'), /stands in/);
     await s.hand('gone make'); await s.act(6); await s.click('Make it'); assert.match(await s.words(), /exists.*With the real F-RAM it would stay/);
-    await sleep(300); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/); assert.deepStrictEqual((await s.dark()).filter(w => ![5, 8, 11, 12].includes(w)), []);
+    await sleep(300); await s.post('poke 901 11'); await sleep(300); assert.match((await s.memory())[0], /ordinary memory$/); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/); assert.deepStrictEqual((await s.dark()).filter(w => ![5, 8, 11, 12].includes(w)), []);
+    return s;
+  },
+  async 'a voltage that is too high stands above everything, and the first order is the 1.8 V stick'(b) {
+    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 1800' }), OFF = /^Switch the 1\.8 V stick off now\. .*2,600 mV.*Pulling USB does not help/;
+    const seen = () => s.page.eval(`(e => { const r = e.getBoundingClientRect(), c = getComputedStyle(e); return r.height > 40 && r.width > innerWidth * .9 && r.bottom <= innerHeight && r.top <= document.querySelector('h1').getBoundingClientRect().top && parseFloat(c.fontSize) >= 20 && c.visibility === 'visible'; })(document.getElementById('alarm'))`);
+    await until(async () => OFF.test(await s.text('#alarm')), 'the order, before anybody has pressed a button', 3000); assert(await seen());
+    await s.click('Connect'); for (const n of [1, 2, 3, 4, 5, 6]) { await s.act(n); assert.match(await s.text('#alarm'), OFF); assert(await seen(), 'act ' + n); }
+    assert.doesNotMatch(await s.words(), /not dangerous/);
+    // 0 is also what a loose contact gives, so it is no proof that the stick is off. The page goes on asking, and nobody clicks here.
+    await s.hand('mv 0 1800'); await until(async () => /^The board measures no high voltage now\. Either the stick is off, or a contact is loose\. Make sure that the stick is off\. Then unplug USB/.test(await s.text('#alarm')), 'what 0 means, and what comes next', 8000);
+    await s.hand('mv 2600 1800'); await until(async () => OFF.test(await s.text('#alarm')), 'the contact is back, and so is the order', 8000);
+    await s.hand('mv 0 1800'); await until(async () => /Make sure that the stick is off/.test(await s.text('#alarm')), 'and again', 8000);
+    await s.hand('mv 1800 1800'); await until(async () => await s.text('#alarm') === '', 'a good voltage ends it', 8000); assert.strictEqual(await s.page.eval(`document.getElementById('alarm').getBoundingClientRect().height`), 0);
+    return s;
+  },
+  async 'a voltage that is too low is not dangerous'(b) {
+    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '1000 1800' }); await s.click('Connect');
+    assert.match(await s.words(), /1,000 mV, and that is too low, but not dangerous: the 1\.8 V stick is set too low, or a contact is loose/); assert.doesNotMatch(await s.words(), /off now/i);
+    assert.strictEqual(await s.page.eval(`document.getElementById('alarm').getBoundingClientRect().height`), 0);
+    return s;
+  },
+  async 'the order stays while the cable is out, and goes when the voltage is good again'(b) {
+    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 1800' }), order = () => s.text('#alarm'); await until(async () => /off now/.test(await order()), 'the order', 3000);
+    await s.hand('pull'); await sleep(4000); assert.match(await order(), /off now/); // longer than the pause between two questions
+    await s.hand('mv 1800 1800'); await s.hand('plug'); await until(async () => await order() === '', 'the page asks again when the board is back', 8000);
+    await s.hand('mv 2600 1800'); await s.act(1); await s.click('Connect'); assert.match(await order(), /off now/);
+    await s.hand('plan {"r":"hel|"'); await sleep(3500); // a broken line: keyway.py keeps the link, so nothing else makes the page ask
+    await s.hand('mv 1800 1800'); await until(async () => await order() === '', 'one lost answer does not end the questions', 8000);
+    return s;
+  },
+  async 'the voltage goes up in the middle of the show'(b) {
+    const s = await Show.start(b, { real: ALL, mv: '1800 1800' }); await s.click('Connect'); await s.act(3);
+    await s.hand('mv 2600 1800'); await s.hand('real 5,7,8,11,12'); await s.hand('plan |~fram lost\\n'); // main.c says it before the line of the access that showed it
+    await s.post('poke 900 11');
+    await until(async () => /^Switch the 1\.8 V stick off now/.test(await s.text('#alarm')), 'the board gives the F-RAM up, and the page asks why', 3000);
+    await s.idle(); await sleep(300); assert.match((await s.memory())[0], /ordinary memory$/);
+    return s;
+  },
+  async 'the words after Heal, for every damage and four kinds of cards'(b) {
+    const s = await Show.start(b), KINDS = { 'two and two': '2,2', 'two and one': '2,1', 'one and two': '1,2', 'one and one': '1,1' }, met = new Set(); await s.click('Connect'); // Intel's profiles and AMD's
+    for (const kind in KINDS) {
+      const was = Buffer.from(CARD), [intel, amd] = KINDS[kind].split(','), seal = (at, len) => was.writeUInt16LE(crc(was, at, len - 2), at + len - 2);
+      if (intel < 2) { was[643] = 1; was.fill(0, 768, 832); seal(640, 64); }
+      if (amd < 2) { was[837] = 3; was[838] = 1; was.fill(0, 882, 922); seal(832, 128); }
+      assert.deepStrictEqual([broken(was), '' + speeds(was).map(l => l.length)], [[], KINDS[kind]]);
+      const put = now => { for (let i = 640; i < 960; i++) if (now[i] !== was[i]) s.kw.stdin.write(`alone poke ${i} ${was[i].toString(16)}\n`); };
+      if (kind !== 'two and two') { const now = await s.stick(); await s.hand('pull'); put(now); await s.hand('plug'); await s.back(); } // the page finds this card on the stick, and takes it for the original
+      for (let mask = 1; mask < 16; mask++) {
+        put(await s.stick()); await until(async () => (await s.stick()).equals(was), 'the old card is back'); for (const [i, at] of [655, 719, 783, 852].entries()) if (mask >> i & 1) await s.post(`poke ${at} ${(was[at] ^ 0x55).toString(16)}`);
+        await sleep(20); await s.idle(); await s.act(4);
+        for (const press of ['first', 'second']) { const damaged = broken(await s.stick()); await s.page.eval(`document.querySelector('#tools .go').disabled = false`); await s.click('Heal'); await s.truth(was, damaged, `${kind}, damage ${mask}, ${press} press`); met.add((await s.words()).split(' | ')[0].replace(/:.*/, '')); }
+      }
+    }
+    assert.deepStrictEqual([...met].sort(), ['A profile is missing now', 'Every key fits, but the profiles are not the same', 'Nothing to repair', 'Repaired', 'The board can’t repair this', 'The card is healthy again']);
+    return s;
+  },
+  async 'Heal, when the page never saw the healthy card'(b) {
+    const s = await Show.start(b); await s.post('plug 1'); await s.hand('alone poke 900 11'); await s.click('Connect'); await s.act(4); await s.click('Check'); await s.click('Heal');
+    assert.match(await s.words(), /^Every key fits again \| This page did not see the card before the damage/); assert.strictEqual(await s.red(), 0); assert.doesNotMatch(await s.text('#view'), /bytes (are back|match)/);
+    await s.end();
+    const t = await Show.start(b); await t.post('plug 1'); await t.hand('alone poke 900 11'); await t.click('Connect'); await t.act(4); await t.click('Check'); await t.click('Rebuild');
+    assert.match(await t.words(), /^The card has the numbers from the box now \| Every key fits\. This page did not see the card before the damage/); assert.strictEqual(await t.red(), 0); assert.doesNotMatch(await t.text('#view'), /bytes (are back|match)/);
+    return t;
+  },
+  async 'after a rebuild from the box, the words are about the box and not about the maker'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(4); await s.post('poke 900 11'); await sleep(100); await s.idle(); await s.click('Rebuild'); assert.match(await s.words(), /^All 320 bytes, from a label/); assert.match(await s.text('#view'), /320 of 320 bytes match/);
+    // A script puts other numbers on the stick while the page shows Heal: these are not the box's numbers.
+    const file = path.join(os.tmpdir(), 'keyway-other-' + process.pid + '.toml'), other = async speed => { fs.writeFileSync(file, `ofp = "0.1"\n[[profile]]\nname = "OTHER"\nspeed = ${speed}\ncl = 40\ntrcd = 40\ntrp = 40\ntras = 84\nvdd_mv = 1300\n`); assert.strictEqual((await s.script('write', file))[0], 0); await sleep(300); await s.idle(); };
+    try {
+      for (const speed of [5600, 6000]) {
+        await s.act(4); await other(speed); assert.doesNotMatch(await s.words(), /the box|healthy|finer/);
+        await s.act(4); await s.post('poke 900 11'); await sleep(100); await s.idle(); await s.click('Rebuild');
+        assert.match(await s.words(), /^The card has the numbers from the box now \| Every key fits\. Before: /); assert.doesNotMatch(await s.words(), /can bring|finer|healthy/);
+      }
+    } finally { fs.rmSync(file); }
     return s;
   },
   async 'a name with a line in it'(b) {

@@ -56,6 +56,17 @@ PASS, FAIL, ABSENT = "PASS", "FAIL", "NOT CONNECTED"
 FULL, QUICK = (2000, 320, 500), (300, 64, 100)  # lines, stored bytes, healed blocks
 
 
+def supply(mv):
+    """What a person must do about this voltage at the F-RAM, or "" if it is good. The first order stops the danger: the F-RAM
+    gets its power from the 1.8 V stick and not from the board, so the stick goes off first, and USB comes later."""
+    if mv > HIGH:
+        return (f"SWITCH THE 1.8 V STICK OFF NOW. The board measures {mv} mV, and above 2400 mV the F-RAM can break. Pulling USB doesn't help, "
+                "because the stick feeds the F-RAM. Then unplug USB, set the stick to 1.8 V, and measure it before you use it again")
+    if mv < LOW:
+        return f"{mv} mV is too low, but not dangerous: the 1.8 V stick is set too low, or a contact is loose. The F-RAM needs {LOW} to {HIGH} mV"
+    return ""
+
+
 class Wrong(Exception):
     """This test failed. The next one can still run. After Trouble, nothing else can."""
 
@@ -223,7 +234,10 @@ class Bench:
 
     def know(self, info):
         self.info = info
-        self.volts += filter(None, [info.get("mv")])
+        mv = info.get("mv") or 0
+        if mv > HIGH and max(self.volts, default=0) <= HIGH:  # the table comes much too late for this
+            self.tell(f"\n  {supply(mv)}.\n")
+        self.volts += [mv] if mv else []
 
     def hello(self):
         self.know(self.b.sync())
@@ -286,8 +300,8 @@ class Bench:
         if not mv:
             need(not self.real(ADC), "the board says that it measures, but the value is 0")
             return ABSENT, "the board doesn't measure it" + (", so only a multimeter can say if the F-RAM is safe" if self.real(SPI) else "")
-        for x in self.volts:
-            need(LOW <= x <= HIGH, f"{x} mV. The F-RAM needs {LOW} to {HIGH}: unplug USB now")
+        for x in max(self.volts), min(self.volts):  # the dangerous one first
+            need(not supply(x), supply(x))
         return PASS, f"{mv} mV, allowed are {LOW} to {HIGH}"
 
     def origins(self, answer, right=ORIGINS):
@@ -451,7 +465,8 @@ class Bench:
         need(SPI not in old["real"] or self.real(SPI), "the F-RAM was there before, and it is gone now: look for a loose wire")
         need((self.info["real"], self.info["fram"]) == (old["real"], old["fram"]), "the board's list of real parts changed during the test")
         was, now = old.get("mv") or 0, self.info.get("mv") or 0
-        need(not LOW <= was <= HIGH or LOW <= now <= HIGH, f"{was} mV before, {now} mV now. The F-RAM needs {LOW} to {HIGH}: unplug USB now")
+        what = supply(now) if now else "The board can't measure the 1.8 V any more: the stick is off, or a contact is loose"
+        need(not what or supply(was) and not was <= HIGH < now, f"{what} ({was} mV before, {now} mV now)")  # a supply that was wrong before has its FAIL already
 
     def attempt(self, test):
         """Returns (status, words). If somebody pressed the blue button during a test that failed, the test runs again,

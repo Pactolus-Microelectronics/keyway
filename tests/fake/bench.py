@@ -1,13 +1,16 @@
 """keyway.py with the fake serial port, for tests/test_page.js. Each line on stdin does something to the board:
 
   real 5,8,11,12      from now on the board lists these weeks as real
+  mv 2600 1800        from now on the board measures 2,600 mV, and somebody has typed 1,800
   gone COMMAND        the F-RAM stops answering when this command comes
-  plan TEXT|FAULT     right after TEXT in an answer comes the fault, see Board.heard in serial/__init__.py
+  plan TEXT|FAULT     right after TEXT in an answer comes the fault, see Board.heard in serial/__init__.py. \n is a line end
   pull, plug          the cable of the CP2102 goes out, or in again
   press COMMAND       somebody presses the blue button, and the board runs this command
   alone COMMAND       the same while the cable is out, so nobody hears it
   after THIS|COMMAND  the same, once, right after the answer to THIS: nothing can come between them
   restart             the board starts again, and its memory is new
+  hang up             the stream to each page ends, and the page opens a new one 0.3 s later
+  slow 15             from now on the board needs 15 ms more for each command, as a slow computer or a real cable
 """
 import os
 import pathlib
@@ -22,7 +25,8 @@ import keyway  # noqa: E402
 import serial  # noqa: E402
 
 assert pathlib.Path(serial.__file__).parent == HERE / "serial", "this must never open a real port"
-begin, state = serial.Board.__init__, {"real": b"", "gone at": None, "after": None}
+hubs, hub_begin = [], keyway.Hub.__init__
+begin, state = serial.Board.__init__, {"real": b"", "gone at": None, "after": None, "slow": 0, "mv": (b"0", b"0")}
 
 
 def pressed(run, command):
@@ -31,12 +35,17 @@ def pressed(run, command):
 
 def disguised(board):
     begin(board)
-    run = board.run
+    plain, one = board.run, threading.Lock()
+
+    def run(line):  # hands() and the reader of the port use the board at the same time
+        with one:
+            return plain(line)
 
     def answer(line):
         if state["gone at"] and line.startswith(state["gone at"]):  # the F-RAM stops answering just now
             state["real"], state["gone at"] = b"5,8,11,12", None
-        out = run(line).replace(b'"real":[]', b'"real":[%s]' % state["real"])
+        time.sleep(state["slow"] / 1000)
+        out = run(line).replace(b'"real":[]', b'"real":[%s]' % state["real"]).replace(b'"mv":0,"typed":0', b'"mv":%s,"typed":%s' % state["mv"])
         if state["after"] and line == state["after"][0]:
             command, state["after"] = state["after"][1], None
             out += pressed(run, command)
@@ -50,6 +59,11 @@ def port():
     return serial.world.open["COM5"]
 
 
+def noted(hub, *rest):
+    hubs.append(hub)
+    hub_begin(hub, *rest)
+
+
 def hands():
     world = serial.world
     for text in sys.stdin:
@@ -57,13 +71,19 @@ def hands():
         rest = rest.encode()
         if word == "real":
             state["real"] = rest
+        elif word == "mv":
+            state["mv"] = tuple(rest.split())
         elif word == "gone":
             state["gone at"] = rest
+        elif word == "hang":
+            hubs[0].tell(None)
+        elif word == "slow":
+            state["slow"] = int(rest)
         elif word == "after":
             state["after"] = rest.split(b"|")
         elif word == "plan":
-            before, fault = rest.split(b"|")
-            world.board.plan.append((before, fault.decode()))
+            before, fault = rest.replace(b"\\n", b"\n").split(b"|")
+            world.board.plan.append((before, fault.decode() if fault.isalpha() else fault))
         elif word == "pull":
             world.pull("COM5")
         elif word == "plug":
@@ -76,6 +96,6 @@ def hands():
             port().push(world.board.run(b"\x01"))
 
 
-serial.Board.__init__ = disguised
+serial.Board.__init__, keyway.Hub.__init__ = disguised, noted
 threading.Thread(target=hands, daemon=True).start()
 sys.exit(keyway.main())

@@ -236,6 +236,7 @@ class Quiet(Bench):
     def planted(self, row, words, change, rounds=(20, 64, 8)):
         text = self.only(row, words, disguise=PARTS, change=change, rounds=rounds)
         self.assertRegex(text, rf"{row} +FAIL .*{re.escape(words)}")
+        return text
 
     def test_dump_always_sends_the_stick(self):
         def change(run, line):
@@ -266,7 +267,18 @@ class Quiet(Bench):
         def change(run, line):
             late.extend([1] * line.startswith(b"src"))
             return run(line).replace(b'"mv":1800', b'"mv":3300') if late else run(line)
-        self.planted("all acts", "1800 mV before, 3300 mV now", change)
+        text = self.planted("all acts", "1800 mV before, 3300 mV now", change)
+        self.assertRegex(text, r"all acts +FAIL +SWITCH THE 1\.8 V STICK OFF NOW")
+
+    def test_a_voltage_that_is_low_and_then_too_high(self):
+        late = []
+
+        def change(run, line):
+            late.extend([1] * line.startswith(b"src"))
+            return run(line).replace(b'"mv":1800', b'"mv":2600' if late else b'"mv":300')
+        code, rows, text = self.run_hil(PARTS, change=change)
+        self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, ["voltage", "all acts"]), text)
+        self.assertRegex(text, r"all acts +FAIL +SWITCH THE 1\.8 V STICK OFF NOW.*300 mV before, 2600 mV now")
 
     def test_a_voltage_that_is_good_only_for_a_moment(self):
         """The fifth hello is the last one before the voltage is judged."""
@@ -395,6 +407,39 @@ class Broken(Bench):
         self.assertEqual((code, rows["voltage"]), (0, "NOT CONNECTED"), text)
         self.only("voltage", "3300 mV", disguise={b'"mv":0': b'"mv":3300'})  # also when the board doesn't call it real
         self.only("voltage", "sends no value", disguise={b'"mv":0,': b"", b'"real":[]': b'"real":[7]'})
+
+    def test_a_voltage_that_is_too_high(self):
+        """The F-RAM has a supply of its own, the 1.8 V stick. So USB comes second, and the order can't wait for the table."""
+        for mv in 1891, 2600:
+            text = self.only("voltage", f"{mv} mV", disguise={**PARTS, b'"mv":0': b'"mv":%d' % mv})
+            self.assertRegex(text, r"voltage +FAIL +SWITCH THE 1\.8 V STICK OFF NOW\. .*Pulling USB doesn't help.*Then unplug USB")
+            self.assertLess(text.index("SWITCH THE 1.8 V STICK OFF NOW"), text.index("  hello  "), text)
+            self.assertEqual((text.count("SWITCH THE"), "dangerous" in text), (2, False), text)  # at once, and in the table
+
+    def test_a_voltage_that_is_too_low(self):
+        for mv in 1709, 300:
+            text = self.only("voltage", f"{mv} mV", disguise={**PARTS, b'"mv":0': b'"mv":%d' % mv})
+            self.assertRegex(text, r"voltage +FAIL +.* too low, but not dangerous: the 1\.8 V stick is set too low, or a contact is loose")
+            self.assertNotRegex(text, "(?i)unplug|switch the|now")
+
+    def test_a_voltage_that_was_too_high_and_is_low_now(self):
+        """Somebody has switched the stick off meanwhile. The table must still say what was wrong."""
+        heard = []
+
+        def change(run, line):
+            heard.extend([line] * (line == b"hello"))
+            return run(line).replace(b'"mv":1800', b'"mv":2600' if len(heard) < 4 else b'"mv":300')
+        text = self.run_hil(PARTS, change=change)[2]
+        self.assertRegex(text, r"voltage +FAIL +SWITCH THE 1\.8 V STICK OFF NOW\. .*2600 mV")
+
+    def test_a_voltage_that_the_board_cannot_measure_any_more(self):
+        late = []
+
+        def change(run, line):
+            late.extend([1] * line.startswith(b"src"))
+            return run(line).replace(b'"mv":1800', b'"mv":0') if late else run(line)
+        text = self.only("all acts", "1800 mV before, 0 mV now", disguise=PARTS, change=change)
+        self.assertRegex(text, r"all acts +FAIL +The board can't measure the 1\.8 V any more: the stick is off, or a contact is loose")
 
     def test_a_write_that_does_nothing(self):
         lie = b'{"r":"write","err":0,"line":0,"from":"' + b"1" * 320 + b'"}\n~irq 6\n'
