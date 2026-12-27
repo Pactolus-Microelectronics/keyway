@@ -29,13 +29,16 @@ class DoubleClick(unittest.TestCase):
             if name and (ROOT / name).is_file():
                 (cls.folder / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(ROOT / name, cls.folder / name)
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            cls.port = s.getsockname()[1]
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.temp, ignore_errors=True)
+
+    def setUp(self):
+        """A new free port right before each test: Windows gives these numbers to other programs too."""
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
 
     def env(self, fake="COM3=bluetooth COM5=cp2102", path=None):
         env = {**os.environ, "PYTHONPATH": str(self.folder / "tests" / "fake"), "KW_FAKE": fake, "PYTHONIOENCODING": "utf-8"}
