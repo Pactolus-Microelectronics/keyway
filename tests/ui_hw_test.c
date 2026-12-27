@@ -17,7 +17,11 @@ static void chip_unmask(uint32_t was);
 #define PAUSE chip_pause
 #define IRQ_OFF chip_mask
 #define IRQ_BACK chip_unmask
+#define oled_draw drawn                    /* the texts for the screen end here */
 #include "../firmware/ui_hw.c"
+#undef oled_draw
+static char texts[400];
+void drawn(const char *small, const char *big) { size_t n = strlen(texts); snprintf(texts + n, sizeof texts - n, "%s/%s ", small, big); }
 
 static int checks, failed;
 #define CHECK(x) do { checks++; if (!(x)) { failed++; printf("%s:%d: wrong: %s\n", __FILE__, __LINE__, #x); } } while (0)
@@ -256,6 +260,19 @@ static void test_selftest(void) {
     w.rail = 2.5; board_test();
     int on = 0; for (int i = 0; i < 9001; i++) { ui_board_ms(++now); board_idle(); on += i > 8000 && t4[13] == UI_BRIGHT; }
     CHECK(on > 400 && on < 600);
+
+    /* What the screen shows, once each, and at the end again what main.c wanted. */
+    board(); w.wire = 1; w.rail = 2.4; w.noise = 0; now = 0;
+    screen("TG-6000", "6000"); board_test(); texts[0] = 0;
+    for (int i = 0; i < 21000; i++) { pa[4] = i > 15000 && i < 16000; ui_board_ms(++now); board_idle(); }
+    CHECK(!strcmp(texts, "LIGHT/GREEN LIGHT/ORANGE LIGHT/RED LIGHT/BLUE SUPPLY mV/2400 PRESS BLUE/UP PRESS BLUE/DOWN PRESS BLUE/UP TG-6000/6000 "));
+    w.rail = 0; texts[0] = 0; board_test();
+    for (int i = 0; i < 9000; i++) { ui_board_ms(++now); board_idle(); }
+    CHECK(strstr(texts, "BLUE NO VOLTAGE/- ") != 0);
+    /* A command in the middle ends the test: its lights and its text count. A text that is too long is cut. */
+    texts[0] = 0; lights(3); screen("a line that is much longer than the screen", "OK");
+    ui_board_ms(++now); board_idle(); ui_board_ms(++now); board_idle();
+    CHECK(!strcmp(texts, "a line that is much longer than the screen/OK a line that is much l/OK "));
 }
 
 int main(void) {
