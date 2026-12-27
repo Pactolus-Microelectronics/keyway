@@ -112,6 +112,7 @@ class Typed(unittest.TestCase):
                 self.assertNotIn("from before", text)
                 self.assertTrue(all(f.read_text().startswith("yesterday") for f in old), "those belong to build-hw.sh")
                 self.assertEqual(list(self.folder.glob("ffi/target/flash*")), [])
+                self.assertEqual("no capacitor" in text, "--h6" in options)
                 if "--h6" not in options:  # the light looks the same with every program, the answer doesn't
                     self.assertRegex(text, rf'(?s)green light.*Only .* hello .*"typed":{mv or 0}\b')
 
