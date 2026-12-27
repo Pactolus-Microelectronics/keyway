@@ -88,22 +88,42 @@ void SysTick_Handler(void) {
 }
 uint32_t millis(void) { return ms; }
 
-/* The weeks of the course whose hardware is real right now. The page
-   (console/app.js) shows these dark, and the others light. What it means by them:
-      3 I/O          an access to the F-RAM, or a light       not yet
-      4 Button       the blue button on PA0                   not yet
-      5 USART        USART2 to the laptop                     real
-      6 SPI, I2C     the F-RAM on SPI2                        real when the F-RAM gives its ID
-      7 ADC          the 1.8 V monitor                        not yet
-      8 Interrupts   the receive interrupt of USART2          real
-      9 Timers       TIM4 for the lights, TIM3 for the piezo  not yet
-     10 PWM          the brightness of the lights             not yet
-     11 ARM Cortex   the processor                            real
-     12 GPIO         PA2 and PA3 given to USART2              real
-     13 PWM on ARM   the same lights and piezo                not yet
-   Week 3 stays out, also with a real F-RAM and a blinking light: the page would
-   then say that the four lights of the show are real too. */
-const char *board_real(void) { return fram_real() ? "[5,6,8,11,12]" : "[5,8,11,12]"; }
+/* The weeks of the course whose hardware is real right now. The page (console/app.js) shows
+   these dark and the others light, and tests/hil.py tests only what is in this list:
+      3 I/O          the four lights                          with ui_hw.c
+      4 Button       the blue button on PA0                   with ui_hw.c
+      5 USART        USART2 to the laptop                     always
+      6 SPI, I2C     the F-RAM on SPI2                        while the F-RAM gives its ID
+      7 ADC          the 1.8 V monitor                        while the last measurement gave a voltage
+      8 Interrupts   the receive interrupt of USART2          always
+      9 Timers       TIM4 for the lights, TIM3 for the piezo  with ui_hw.c
+     10 PWM          the brightness of the lights             with ui_hw.c
+     11 ARM Cortex   the processor                            always
+     12 GPIO         PA2 and PA3 given to USART2              always
+     13 PWM on ARM   the same lights and piezo                with ui_hw.c
+   Without ui_hw.c a light blinks too, but week 3 stays out: the page would then say that
+   the four lights of the show are real. */
+STUB int ui_real(void) { return 0; }          /* ui_hw.c says 1 */
+STUB uint32_t rail_last(void) { return 0; }   /* the last result of rail_mv() in ui_hw.c, without a new measurement */
+
+/* The text stays as it is until the next call. */
+const char *board_real(void) {
+    static char list[] = "[3,4,5,6,7,8,9,10,11,12,13]";   /* the longest one */
+    uint32_t weeks = 1u << 5 | 1u << 8 | 1u << 11 | 1u << 12;
+    char *p = list, sign = '[';
+    if (fram_real()) weeks |= 1u << 6;
+    if (rail_last()) weeks |= 1u << 7;
+    if (ui_real()) weeks |= 1u << 3 | 1u << 4 | 1u << 9 | 1u << 10 | 1u << 13;
+    for (int week = 3; week <= 13; week++) if (weeks >> week & 1) {
+        *p++ = sign;
+        sign = ',';
+        if (week > 9) *p++ = '1';
+        *p++ = (char)('0' + week % 10);
+    }
+    *p++ = ']';
+    *p = 0;
+    return list;
+}
 
 /* ---- the wires of the F-RAM: PB12 select, PB13 clock, PB14 in, PB15 out ----
    A level shifter stands between them and the chip, and PB11 is its switch (OE). While
