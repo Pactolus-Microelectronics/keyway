@@ -169,7 +169,7 @@ const millivolt = mv => `${big(mv)} mV${mv > 2800 ? ' or more' : ''}`;    // the
    contact makes a high voltage look low. Only a person ends it, who has measured. */
 let band = null; // the last message about it, while the order stands here
 const page = (path, body) => fetch(path, { method: 'POST', body, headers: { 'X-Page': ME } }).catch(() => {}); // without a link, the next stream brings the news
-const order = el('b'), details = document.createTextNode(''), measured = el('button', 'b', 'I measured at the F-RAM\u2019s own contacts, and it is between 1.71 and 1.89 V'); measured.onclick = () => page('/api/measured');
+const order = el('b'), details = el('span'), measured = el('button', 'b', 'I measured at the F-RAM\u2019s own contacts, and it is between 1.71 and 1.89 V'); measured.onclick = () => page('/api/measured');
 function supply(m) {
   if (m.supply !== 'high' && band && m.run !== band.run) { page('/api/high', String(band.high)); m = { ...m, supply: 'high', high: band.high, free: false, run: band.run }; } // keyway.py has started again, and it doesn't know of the order
   band = m.supply === 'high' ? m : null;
@@ -177,7 +177,7 @@ function supply(m) {
   const t = !band ? '' : now ? ` The board measures ${millivolt(m.mv)}, and above 2,400 mV the F-RAM can break. Pulling USB does not help, because the stick feeds the F-RAM. Switch the stick off first. Then unplug USB, set the stick to 1.8 V, and measure it before you use it again.`
     : ` ${m.mv === null ? 'Now there is no number from the board' : `Now the board reads ${millivolt(m.mv)}`}. A loose contact can make a high voltage look low, so only the multimeter at the F-RAM\u2019s own contacts can tell. Switch the stick off first. Then unplug USB, set the stick to 1.8 V, and measure there.`;
   const news = order.textContent !== b, parts = !band ? [] : m.free ? [order, details, measured] : [order, details];
-  order.textContent = b; details.data = t; // in place: a supply is never quite still, and a new button would take the click or the focus away
+  order.textContent = b; details.textContent = t; // in place: a supply is never quite still, and a new button would take the click or the focus away
   if (parts.length !== $('alarm').childNodes.length) $('alarm').replaceChildren(...parts);
   const r = $('alarm').getBoundingClientRect(), q = $('tools').getBoundingClientRect();
   if (band && news && q.top < r.bottom && q.bottom > r.top) scrollBy(0, q.top - r.bottom - 8); // the band has just come over the buttons of the act
