@@ -19,12 +19,13 @@ const FIELDS = [['Voltage', 1, 0, 1], ['Voltage 2', 2, 1, 1], ['Pump voltage', 0
 let card = new Uint8Array(1024), ref = card.slice(), origin = null, slots = {}, thumbs = {}, state = [0, 0, 0, 0], act = 'connect', connected = false, stick = 1;
 
 /* ------------------------------------------------ the board */
+const ME = Math.random().toString(36).slice(2, 12); // two pages can be open, and each one must know its own commands
 let kind = 'practice', bridge = false, sim = new PracticeBoard(KW_CORE, KW_CARDS), real = [];
 const run = line => { let a; for (const l of sim.exec(line)) { heard(l); if (l[0] === '{') a = l; } return a; };
 /* The answer to one command, or to the last of several lines. Nobody else's command gets between them, and an error ends them. */
 async function send(line) {
   if (kind === 'practice') { let a; for (const l of line.split('\n')) { logCmd(l, 'page'); a = JSON.parse(run(l)); if (a.r === 'err') break; } return a; }
-  const r = await fetch('/api/cmd', { method: 'POST', body: line });
+  const r = await fetch('/api/cmd', { method: 'POST', body: line, headers: { 'X-Page': ME } });
   const a = await r.json();
   if ('lost' in a) throw new Error(a.m); // keyway.py says why there is no answer; the board itself never sends "lost"
   return a;
@@ -32,7 +33,7 @@ async function send(line) {
 async function findBridge() {
   if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return;
   try { kind = (await (await fetch('/api/info')).json()).kind; bridge = true; } catch { return; }
-  let remote = null, pressed = null; // whose answer comes next: the script's, or the blue button's
+  let remote = null, pressed = null, other = null; // whose answer comes next: the script's, the blue button's, or another page's
   /* The script's file, as far as we have heard it. null: we missed its beginning. It must stay apart from the page's own file:
      a slow page hears the answer to its own file when the script's next file has already begun. */
   let theirs = null, stream = 0; // stream: which one is this? It is another one as soon as something is lost
@@ -44,12 +45,13 @@ async function findBridge() {
   };
   es.onmessage = e => {
     const m = JSON.parse(e.data);
-    if (m.lost) { stream++; remote = pressed = null; say('Connection lost', m.why); return link('lost'); }
-    if (m.cmd) { logCmd(m.cmd, m.from); remote = m.from === 'script' ? m.cmd : null; }
+    if (m.lost) { stream++; remote = pressed = other = null; say('Connection lost', m.why); return link('lost'); }
+    if (m.cmd) { logCmd(m.cmd, m.from); remote = m.from === 'script' ? m.cmd : null; other = !remote && m.from !== 'page ' + ME ? m.cmd.split(' ')[0] : null; }
     let line = m.line;
     if (m.do) { line = run(m.do); fetch('/api/answer', { method: 'POST', body: line }); }
     else if (line) heard(line);
     if (line?.startsWith('~press ')) pressed = line.slice(7);
+    if (line?.[0] === '{' && !pressed && other) { otherPage(other); other = null; }
     if (line?.[0] === '{' && (pressed || remote)) {
       const c = pressed || remote, a = JSON.parse(line); if (pressed) pressed = null; else remote = null;
       if (c === 'src') theirs = ''; else if (c.startsWith('src ')) { if (theirs !== null) theirs += c.slice(4) + '\n'; }
@@ -73,22 +75,33 @@ async function sameBoard() {
    is still running. A script or the blue button can come between these questions, but then its answer is drawn after them.
    So the health comes from the same bytes as the picture: a check of its own could already see the card after a healing. */
 const fits = (c, { at, len }) => { let k = 0; for (let j = at; j < at + len - 2; j++) { k ^= c[j] << 8; for (let b = 0; b < 8; b++) k = (k & 0x8000 ? k << 1 ^ 0x1021 : k << 1) & 0xffff; } return k === (c[at + len - 2] | c[at + len - 1] << 8); };
+let later, fresh = false; // fresh: the other page has put another card there, and not only healed this one
+function otherPage(c) { // it can send many commands, so we look once, when it has been silent for a moment
+  if (!['poke', 'plug', 'heal', 'write', 'make'].includes(c)) return;
+  fresh ||= c !== 'poke' && c !== 'heal'; clearTimeout(later);
+  later = setTimeout(() => connected && queueUp(() => lookAgain('The card on the stick has changed', '', 'Another page did that, and this page shows it now.')), 300);
+}
 async function look(lost) {
   if (kind === 'practice') return lost && say('The board is back', 'Do the last step again.'); // the page itself is the board
   await send('hello'); if (!lost) return;
   if (!connected) return say('The board is back', 'Now connect to it.');
+  await lookAgain('The board is back', 'Do the last step again.', 'The card on its stick has changed, and the page shows it now.');
+}
+async function lookAgain(title, same, changed) {
   const now = await fetchCard(), marks = BLOCKS.map(b => fits(now, b) ? 1 : 2), far = c => c.reduce((n, v, i) => n + (v !== now[i]), 0), old = thumbs[7]; // far: how many bytes differ
   const mended = repairs(); // how many healings do we know of?
   slots = Object.fromEntries((await send('map')).slots); for (const i of [7, 9]) thumbs[i] = await fetchCard(i);
-  if (!far(card)) { state = marks; lampPaint(); library(); drawChip(); return say('The board is back', 'Do the last step again.'); }
+  const put = fresh; fresh = false;
+  if (!far(card)) { library(); drawChip(); if (same) { state = marks; lampPaint(); say(title, same); } return; }
   let at = 8; // where in the library is this card? Its open half tells. 8: nowhere
   for (const i of [stick, 1, 2, 3, 4, 5, 6, 7]) if (at === 8 && slots[i] && i < 8) { thumbs[i] ||= await fetchCard(i); if (thumbs[i].every((v, a) => a >= 640 || v === now[a])) at = i; }
   if (at !== 7) made = null; else if (!made || !old || far(old)) { const { text } = await send('file'); made = text ? label(text) : null; }
   stick = at; ref = (!marks.includes(2) ? now : [ref, thumbs[at]].filter(Boolean).sort((a, b) => far(a) - far(b))[0]).slice(); // the healthy card that is nearest
-  // Healed meanwhile, it is still the old card. The log has 256 places: if it is full, nobody can say, and the old card stays the measure.
-  if (!sameCard(now) || repairs() <= mended && mended < 256) another(now);
-  await take(now, true); state = marks; go(act);
-  say('The board is back', 'The card on its stick has changed, and the page shows it now.');
+  // Damaged or healed meanwhile, it is still the old card. The log has 256 places: if it is full, nobody can say, and the old card stays the measure.
+  if (!sameCard(now) || put || !marks.includes(2) && repairs() <= mended && mended < 256) another(now);
+  await take(now, true); state = marks; lampPaint();
+  if (act === 'decode') { facts = []; opened = 0; } ACTS[act][0](); // only the picture. The buttons stay, with the name that somebody types
+  say(title, changed + (fileText !== loaded ? ' The text that you typed stays.' : ''));
 }
 function link(s) {
   $('link').className = s || kind;

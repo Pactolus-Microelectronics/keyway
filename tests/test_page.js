@@ -184,6 +184,21 @@ const tests = {
     await s.click('Connect'); assert.strictEqual(await s.honest(), 0); assert.deepStrictEqual(await s.dark(), [5, 8, 11, 12]);
     return s;
   },
+  async 'two pages: each one shows what the other has done to the card'(b) {
+    const s = await Show.start(b), one = s.page, use = p => { s.page = p; }; await s.click('Connect'); await s.act(4);
+    await s.open(); const two = s.page; await s.click('Connect'); await s.act(4);
+    const other = /^The card on the stick has changed \| Another page did that, and this page shows it now\.$/, seen = async (p, n) => { use(p); await until(async () => other.test(await s.words()) && await s.red() === n, `the other page shows ${n} red squares`); await s.idle(); };
+    await one.eval(`window.asked = 0; { const real = window.fetch; window.fetch = (...a) => { asked++; return real(...a); }; } 0`);
+    use(two); await s.click('Wreck both'); await seen(one, 22); assert(await one.eval('asked') < 15, 'one look for all 22 bytes, and not one for each');
+    use(two); await s.press('Rebuild'); await seen(one, 0); await s.click('Check'); assert.match(await s.words(), /This card is healthy/);
+    await s.act(3); await s.click('Break 5'); await seen(two, 5); await s.click('Heal'); assert.match(await s.words(), /healthy again/); await seen(one, 0);
+    // The other page's Check changes nothing, so these words stay. A page that shows no card yet says nothing either.
+    await s.click('Check'); const words = await s.words(); use(two); await s.click('Check'); await sleep(600); use(one); assert.strictEqual(await s.words(), words);
+    await s.act(6); await one.eval(`{ const n = document.getElementById('nm'); n.focus(); n.value = 'MERT'; } 0`); await s.open(); const three = s.page, hello = await s.words();
+    use(two); await s.act(3); await s.click('Break 5'); await seen(one, 5); assert.strictEqual(await one.eval(`document.getElementById('nm').value`), 'MERT', 'the name that somebody types stays');
+    use(three); assert.strictEqual(await s.words(), hello);
+    await one.close(); await two.close(); return s;
+  },
   async 'a restart while an act is still drawing'(b) {
     const s = await Show.start(b, { still: false }); await s.click('Connect'); await s.act(6); await s.press('Make it');
     await until(async () => (await s.words()).startsWith('Writing a card'), 'the act begins'); await s.hand('restart'); await s.back();

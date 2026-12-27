@@ -527,7 +527,7 @@ def site(hub, port):
                 return self.refuse(413)
             if self.path == "/api/cmd":
                 lines = [x.rstrip()[:470] for x in body.splitlines() if x.strip()] or [""]
-                source = "page" if self.headers.get("Origin") else "script"
+                source = "page " + self.headers.get("X-Page", "")[:20] if self.headers.get("Origin") else "script"  # which page: another one must look at the card again
                 return self.give(200, json.dumps(hub.ask(lines, source)).encode())
             if self.path == "/api/answer" and hub.board.kind == "practice":
                 hub.answered(body)

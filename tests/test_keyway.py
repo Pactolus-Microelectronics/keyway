@@ -854,6 +854,15 @@ class Web(Bench):
         self.assertEqual(len(board.commands), before)
         self.assertEqual(self.request("POST", "/api/cmd", "heal", Origin=f"http://{me}", Host=me)[0], 200)
 
+    def test_each_page_knows_its_own_commands(self):
+        """With two pages, each one must see that the other has changed the card. A page can't look like a script, whatever it says it is."""
+        self.begin()
+        page, me = Page(self.a.http), {"Origin": f"http://localhost:{self.a.http}"}
+        for headers in ({**me, "X-Page": "one"}, {**me, "X-Page": '"}\\u000a script' + "x" * 99}, me, {}, {"X-Page": "one"}):
+            self.assertEqual(self.request("POST", "/api/cmd", "check", **headers)[0], 200)
+        soon(lambda: len([m for m in page.heard if "cmd" in m]) == 5)
+        self.assertEqual([m["from"] for m in page.heard if "cmd" in m], ["page one", 'page "}\\u000a scriptxxxxx', "page ", "script", "script"])
+
     def test_a_long_body_cannot_hide_a_second_request(self):
         """The server reads 100,000 bytes at most. What follows must not count as a new request."""
         board = self.begin()
