@@ -1,6 +1,6 @@
 //! Wreck real cards, heal them, and compare every byte with the original.
 use keyway::*;
-use ofp::{BLOCKS, check, write};
+use ofp::{BLOCKS, EXPO, check, seal, write};
 /// The public card, or a private one if this computer has it. Tests skip a card
 /// that isn't there.
 fn card(name: &str) -> Option<Vec<u8>> {
@@ -90,6 +90,74 @@ fn both_copies_gone_is_reported_and_nothing_is_invented() {
     // The numbers on the box bring everything back.
     write(include_str!("../../cards/teamgroup-6000.ofp.toml"), &mut c).unwrap();
     assert_eq!(c, b);
+}
+/// The public card with this many XMP and EXPO profiles. Real cards exist with fewer than two of each.
+fn shape(xmp: usize, expo: usize) -> Vec<u8> {
+    let mut b = card("teamgroup-6000").unwrap();
+    if xmp == 1 {
+        b[643] = 0b01;
+        b[768..832].fill(0);
+        seal(&mut b[640..704]);
+    }
+    if expo == 1 {
+        b[EXPO + 5..EXPO + 7].copy_from_slice(&[0x03, 0x01]);
+        b[EXPO + 50..EXPO + 90].fill(0);
+        seal(&mut b[EXPO..EXPO + 128]);
+    } else if expo == 0 {
+        b[EXPO..EXPO + 128].fill(0);
+    }
+    assert_eq!(check(&b), 15);
+    b
+}
+#[test]
+fn nobody_can_say_if_there_was_a_second_profile() {
+    let b = card("teamgroup-6000").unwrap();
+    let mut noise = Noise(13);
+    for _ in 0..500 {
+        let mut c = b.clone();
+        for i in [0, 2, 3] {
+            noise.wreck(&mut c, i);
+        }
+        let (wrecked, lost) = (c.clone(), HEADER | PROFILE_2 | EXPO_BLOCK);
+        for _ in 0..3 {
+            assert_eq!(heal(&mut c), Healed { broken: lost, healed: 0, left: lost, names_lost: false });
+            assert_eq!(c, wrecked);
+        }
+    }
+}
+/// However often somebody presses "heal": a profile that was there has its old bytes and is on the list, or its block is
+/// still reported as broken. And the second press finds nothing more to do.
+#[test]
+fn healing_again_never_loses_a_profile() {
+    let mut noise = Noise(17);
+    for (xmp, expo) in [(2, 2), (2, 1), (2, 0), (1, 1), (1, 0)] {
+        let b = shape(xmp, expo);
+        for round in 0..2_000 {
+            let mut c = b.clone();
+            if round % 2 == 0 {
+                (0..4).filter(|i| (round / 2 % 15 + 1) >> i & 1 == 1).for_each(|i| noise.wreck(&mut c, i));
+            } else {
+                for _ in 0..1 + noise.next() % 6 {
+                    c[640 + noise.next() as usize % 320] = noise.next() as u8;
+                }
+            }
+            // 1 in 65,536 damages keeps its checksum, and then nobody can see it.
+            if BLOCKS.iter().enumerate().any(|(i, &(at, len))| check(&c) >> i & 1 == 1 && c[at..at + len] != b[at..at + len]) {
+                continue;
+            }
+            let first = heal(&mut c);
+            let once = c.clone();
+            assert_eq!(heal(&mut c), Healed { broken: first.left, left: first.left, ..Healed::default() }, "{xmp}/{expo}, round {round}");
+            assert!(c == once, "{xmp}/{expo}, round {round}: the second press changed something");
+            let (good, same) = (|bit: u8| first.left & bit == 0, |at: usize, len: usize| c[at..at + len] == b[at..at + len]);
+            assert!(!good(HEADER) || c[643] == b[643], "{xmp}/{expo}, round {round}: the header lists other profiles");
+            assert!(!good(PROFILE_1) || same(704, 64));
+            assert!(!good(PROFILE_2) || same(768, 64), "{xmp}/{expo}, round {round}: XMP profile 2 is another one");
+            for n in 0..expo {
+                assert!(!good(EXPO_BLOCK) || same(EXPO + 10 + 40 * n, 40) && c[EXPO + 5] & b[EXPO + 5] == b[EXPO + 5]);
+            }
+        }
+    }
 }
 #[test]
 fn garbage_never_panics_and_healed_blocks_always_match() {

@@ -33,10 +33,12 @@ void board_init(void) { }
 const char *board_real(void) { return "[]"; }
 uint32_t fram_id(void) { return 0; }
 static int plugged_in = 1;            /* is there a real F-RAM at all? */
+static int goes_line;                 /* the F-RAM drops out while nobody uses it, just before the laptop's n-th line */
+static int goes_start;                /* or already in the start, before its first read */
 static long looks;                    /* how often somebody looked after its supply */
 int fram_real(void) { return plugged_in && !gone; }
 void fram_idle(void) { looks++; }
-void fram_read(uint32_t at, uint8_t *to, uint32_t n) { memcpy(to, fram + at, n); if (reads < 32 && lies >> reads++ & 1) to[0] ^= 4; }
+void fram_read(uint32_t at, uint8_t *to, uint32_t n) { if (goes_start) gone = 1; memcpy(to, fram + at, n); if (reads < 32 && lies >> reads++ & 1) to[0] ^= 4; }
 static uint8_t arrives(uint8_t b) { for (int i = 4; bad_line && i >= 0; i--) if ((b >> i & 15) == 14) b |= (uint8_t)(1 << i); return b; }
 static int goes_at;                   /* the F-RAM drops out at this write, counted from the start: 1 is the first. 0: never */
 static int writes;
@@ -61,6 +63,7 @@ void uart_put(char c) { if (said_n < sizeof said - 1) said[said_n++] = c; said[s
 int uart_line(char *to, int cap) {
     if (next_line == 8 || !lines[next_line]) return 0;
     snprintf(to, (size_t)cap, "%s", lines[next_line++]);
+    if (next_line == goes_line) gone = 1;
     return 1;
 }
 
@@ -97,7 +100,7 @@ uint32_t kw_unbrand(uint8_t *c, const uint8_t *name, size_t n) { memset(c + 521,
 /* Power on. Runs until the power fails (1) or until there is nothing left to do (2). */
 static int start_up(long bytes) {
     power = bytes; written = 0; reads = gone = writes = 0; looks = 0; idle = 0; now = 0; next_line = next_press = 0; said_n = 0; said[0] = 0; top[0] = big[0] = 0;
-    repairs = 0; file_len = 0; plugged = 1; news = 1; anew = 0;                     /* the RAM of a chip that just got power */
+    repairs = 0; file_len = 0; plugged = 1; news = 1; anew = fram_was = 0;                     /* the RAM of a chip that just got power */
     int how = setjmp(off);
     if (!how) firmware();
     return how;
@@ -191,6 +194,17 @@ int main(void) {
         CHECK(strstr(said, "~fram lost\n") < strstr(said, "{\"r\":\"make\""));
     }
     goes_at = 0;
+    /* The supply goes away between the start and the first access that the laptop hears of. "hello" has just called the
+       F-RAM real, so the page must hear the news too. */
+    for (goes_line = 1; goes_line <= 3; goes_line++) {
+        memcpy(fram, good, SIZE); laptop("hello", "map", "dump 1");
+        CHECK(start_up(FOREVER) == 2 && times("~fram lost\n") == 1 && strstr(said, "\"r\":\"boot\"") < strstr(said, "~fram lost\n"));
+        CHECK(strstr(said, "~fram lost\n~fram r 000400 1024\n"));
+    }
+    goes_line = 0;
+    /* Lost before the start has ended: then "hello" never called it real, and there is no news. */
+    memcpy(fram, good, SIZE); goes_start = 1; CHECK(start_up(FOREVER) == 2 && !strstr(said, "lost")); goes_start = 0;
+    laptop("make", "map", "dump 7");
     plugged_in = 0; memcpy(fram, good, SIZE);
     CHECK(start_up(FOREVER) == 2 && strstr(said, "\"stays\":0,") && !strstr(said, "lost"));      /* it was never there */
     plugged_in = 1;

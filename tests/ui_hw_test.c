@@ -315,7 +315,8 @@ static void test_contact(void) {
             if (e > off) off = e;
             CHECK(pulled_up <= 0); CHECK(strange == 0); CHECK(pull() == 0);
         }
-        /* Any contact, with any capacitor at the pin: a wrong voltage never looks good. The leak also runs through the contact. */
+        /* One measurement through any contact, with any capacitor at the pin: a wrong voltage never looks good. The leak also
+           runs through the contact. For more than one measurement see test_capacitor(). */
         for (unsigned r = 0; r < sizeof ohm / sizeof *ohm; r++) for (unsigned c = 0; c < sizeof pf / sizeof *pf; c++) for (int mv = 1900; mv <= 5000; mv += mv < 1990 ? 5 : mv < 3300 ? 131 : 1700) {
             board(); w.wire = 1; w.down = down; w.up = up; w.vdda = vdda; w.leak = leak; w.ohm = ohm[r]; w.pf = pf[c]; w.rail = mv / 1000.;
             pin = cap = w.rail;
@@ -330,6 +331,27 @@ static void test_contact(void) {
     /* The pull-up never feeds a supply that is off or wrong. */
     static const double bad[] = { 0, .5, .9, 1.2, 1.6, 1.68, 1.93, 2.5, 3.3, 5 };
     for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) { board(); w.wire = 1; w.ohm = 4.7; w.rail = bad[i]; rail_mv(); CHECK(ups == 0); }
+}
+
+/* fram.c measures up to five times, 2 ms apart, and two good values in a row are enough (supply_stays). A capacitor at
+   the pin keeps its charge from one measurement to the next. */
+static int looks_good(double volt, double kohm, double farad_p, int corner) {
+    board(); w.wire = 1; w.down = corner & 1 ? 50 : 30; w.up = corner & 2 ? 50 : 30; w.vdda = corner & 4 ? 3.1 : 2.9; w.leak = corner & 8 ? 1 : -1;
+    w.ohm = kohm; w.pf = farad_p; w.rail = volt; pin = cap = volt;
+    int good = 0;
+    for (int tries = 5; tries && good < 2; tries--) { pass(1.5e6); good = rail_ok(rail_mv()) ? good + 1 : 0; }
+    CHECK(strange == 0);
+    return good == 2;
+}
+static void test_capacitor(void) {
+    static const double pf[] = { 15, 100, 1000, 1e4, 1e5 }, ohm[] = { 4.7, 47, 220, 1000 }, volt[] = { 1.96, 2.1, 2.5, 3.1, 4.2, 5 };
+    for (int corner = 0; corner < 16; corner += 5) for (int c = 0; c < 5; c++) for (int r = 0; r < 4; r++) for (int v = 0; v < 6; v++)
+        CHECK(!looks_good(volt[v], ohm[r], pf[c], corner));
+    /* rail.h warns that a larger one makes a wrong voltage look good. If this fails, somebody has made it better: change rail.h. */
+    int good = 0;
+    for (int mv = 2500; mv <= 3300; mv += 50) good += looks_good(mv / 1000., 100, 2e5, 2);
+    printf("ui_hw: with 200 nF and a bad contact, %d of 17 wrong voltages look good\n", good);
+    CHECK(good > 0);
 }
 
 /* Without a wire: every leak that the datasheet allows, both signs, a bare pin or a long wire that hangs in
@@ -443,6 +465,7 @@ int main(void) {
     test_voltage();
     test_noise();
     test_contact();
+    test_capacitor();
     test_open();
     test_dead();
     test_selftest();

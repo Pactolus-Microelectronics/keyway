@@ -34,7 +34,7 @@ enum { OE = 1 << 11, SELECT = 1 << 12, CLOCK = 1 << 13, FROM_FRAM = 14, DATA = 1
 enum { STEPS = 9, NOTHING = 0, LET_GO = 6, FOLLOW = 7 };
 
 static const struct { uint16_t high; uint8_t lights; const char *text; } step[STEPS] = {
-    { 0, 9, "Stick on. The board drives nothing. OE must show less than 0.15 V, and no contact of the F-RAM more than 1.89 V." },
+    { 0, 9, "Stick on. The board drives nothing. OE must show less than 0.15 V, and no contact of the F-RAM more than 1.89 V. And look at PC1: no capacitor may sit there." },
     { 0, 1, "Select, clock and data in are low. Each must show below 0.15 V at the F-RAM's place." },
     { SELECT, 2, "Only select is high: 1.71 to 1.89 V. Clock and data in: below 0.15 V." },
     { CLOCK, 3, "Only clock is high: 1.71 to 1.89 V. Select and data in: below 0.15 V." },

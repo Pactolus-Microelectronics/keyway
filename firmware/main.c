@@ -29,11 +29,11 @@ static void num(uint32_t v) { char b[11]; int i = 10; b[10] = 0; do b[--i] = (ch
 static void hex(uint32_t v, int digits) { while (digits--) letter("0123456789ABCDEF"[v >> 4 * digits & 15]); }
 
 /* ---- F-RAM, with a trace line for every access ---- */
+static int fram_was;           /* was it in use at the end of the start, or at the last access that the laptop has heard of? */
 static void trace(const char *what, uint32_t at, uint32_t n) {
-    static int was;
     int is = fram_real();
-    if (was && !is) put("~fram lost\n");      /* once: from here on, normal memory stands in for it */
-    was = is;
+    if (fram_was && !is) put("~fram lost\n"); /* once: from here on, normal memory stands in for it */
+    fram_was = is;
     put(what); hex(at, 6); letter(' '); num(n); put("\n");
 }
 static void load(uint32_t at, uint8_t *to, uint32_t n) { fram_read(at, to, n); trace("~fram r ", at, n); }
@@ -302,6 +302,7 @@ static void start(void) {
     }
     fram_read(SLOT(LOG), card, 1024);
     while (repairs < 256 && card[repairs * 4 + 3] == 1) repairs++;
+    fram_was = fram_real();                    /* "hello" can call it real from now on, so the laptop must hear when it goes */
 }
 int main(void) {
     static char line[480];
