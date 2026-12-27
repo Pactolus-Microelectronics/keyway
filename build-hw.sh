@@ -50,7 +50,8 @@ PY=python3; $PY -c "" 2>/dev/null || PY=python
 $PY make_cards.py
 (cd ffi && cargo rustc --release --target thumbv7em-none-eabihf --crate-type staticlib $KW_STD)
 arm-none-eabi-gcc $F $SUPPLY \
-  firmware/startup.s firmware/main.c firmware/uart.c firmware/board_hw.c firmware/fram.c firmware/rail.c ffi/target/thumbv7em-none-eabihf/release/libkw.a -lgcc -o $ELF
+  firmware/startup.s firmware/main.c firmware/uart.c firmware/board_hw.c firmware/fram.c \
+  firmware/ui.c firmware/ui_hw.c firmware/rail.c firmware/oled.c firmware/i2c1.c ffi/target/thumbv7em-none-eabihf/release/libkw.a -lgcc -o $ELF
 arm-none-eabi-size $ELF
 if [ -n "$SUPPLY" ]; then
   echo "You typed $2 V, so the first lock of the F-RAM is open. That counts for today: on another day, measure again and type the new value."

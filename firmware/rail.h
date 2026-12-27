@@ -24,7 +24,8 @@
    - It can't decide the last 30 mV at each end of the window. A result from 1,740
      to 1,860 mV is surely inside. Closer to the ends only a multimeter knows.
    - It can't protect by itself. The F-RAM has the voltage before we measure it, we
-     can't switch it off, and we don't see short peaks. The multimeter comes first.
+     can't switch it off, and we don't see short peaks. The multimeter comes first: without
+     a typed voltage, fram.c never opens the pins, however good this measurement is.
    - A supply that stays closer than about 10 mV to an end is sometimes in and sometimes out,
      because of noise. Such a supply needs a repair, not a better measurement.
    - A slow swing of less than RAIL_SPREAD in one millisecond isn't noticed. Whoever asks once
@@ -71,6 +72,7 @@ uint32_t rail_from_adc(uint32_t pin, uint32_t vrefint, uint32_t calibration);
 /* The last result of rail_mv(), without a new measurement. ui_hw.c has it, for board_real(). */
 uint32_t rail_last(void);
 
-/* May we talk to the F-RAM? Not measured (0) means no. */
+/* Is this voltage right for the F-RAM? Not measured (0) means no. fram.c asks this for the measured
+   voltage and for the one that a person has typed, and the F-RAM's pins open only after two times yes. */
 int rail_ok(uint32_t mv);
 #endif

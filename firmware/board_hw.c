@@ -75,8 +75,7 @@ void board_init(void) {
     STK_VAL = 0;
     STK_CTRL = 7;                             /* processor clock, interrupt, on (PM0214, 4.5.1) */
 
-    /* A driver that measures the supply must start here, before the F-RAM: fram_start() asks rail_mv(). */
-    fram_start();                             /* needs millis(), so it comes after SysTick */
+    fram_start();                             /* last: it needs millis(), and rail_mv(), whose ADC ui_board_start() has started */
 }
 
 /* Every millisecond. */
@@ -188,6 +187,7 @@ STUB void tone(uint32_t hz) { (void)hz; }
 STUB int button(void) { return 0; }
 STUB int button_held(void) { return 0; }
 STUB uint32_t rail_mv(void) { return 0; }     /* not measured, so the F-RAM stays off: see fram.c */
+STUB void board_test(void) { }
 STUB void screen(const char *top, const char *big) { (void)top; (void)big; }
 STUB void board_idle(void) { fram_idle(); }   /* a driver that has its own must call fram_idle() too */
 STUB int stick_read(uint32_t at, uint8_t *to, uint32_t n) { (void)at; (void)to; (void)n; return -1; }
