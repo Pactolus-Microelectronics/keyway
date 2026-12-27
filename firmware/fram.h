@@ -18,6 +18,10 @@
 /* Once, after millis() runs and before the first fram_read. Takes at most 50 ms
    without an F-RAM, and about 0.4 s with one, because it reads the cards twice. */
 void fram_start(void);
+/* From board_idle(), as often as you like. Every 100 ms it measures the supply once, and switches the
+   level shifter off if the value is bad. So nobody drives the F-RAM for long after its supply is gone.
+   It never switches anything on: the next access does that, if it can. */
+void fram_idle(void);
 int fram_real(void);             /* 1: the F-RAM holds the cards. 0: normal memory does */
 
 /* 1: take the four pins, select line high first, then switch the level shifter on.

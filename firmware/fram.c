@@ -128,6 +128,12 @@ void fram_start(void) {
     fram_read(0, memory, sizeof memory);
     if (!real) for (uint32_t i = 0; i < sizeof memory; i++) memory[i] = 0;   /* half a copy is worse than none */
 }
+void fram_idle(void) {
+    static uint32_t last;
+    if (!open || millis() - last < 100) return;
+    last = millis();
+    if (!supply_ok()) let_go();
+}
 int fram_real(void) { return real; }
 uint32_t fram_id(void) { ready(); return id; }
 

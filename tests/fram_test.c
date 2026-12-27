@@ -45,7 +45,7 @@ static struct {
     uint32_t n, at;                  /* bytes in this conversation; the next cell */
     uint8_t op;
     int broken;                      /* rules that fram.c broke */
-    uint32_t opened, bytes;          /* how often the pins opened; all bytes on the wire */
+    uint32_t opened, bytes, measured;   /* how often the pins opened; all bytes on the wire; all measurements */
 } chip;
 static uint32_t now = 1;
 static int stands;                   /* the clock stands still, as in board_emu.c */
@@ -84,6 +84,7 @@ uint32_t rail_mv(void) {
     uint32_t from = chip.us, mv = chip.mv;
     int fine;
     after_bad();
+    chip.measured++;
     pass(1000);
     if (dip(from, chip.us, 0, !chip.dip_seen)) mv = 1;
     if (chip.noise_in) chip.noise_in--;
@@ -466,6 +467,39 @@ static void test_dip(int seen, int idle) {
         for (uint32_t again = 3000; again < 14000 && !failed; again += 80) one_dip(what ? idle ? 3 : 2 : 0, 1050, 1300, again);
     CHECK(lost > 5);
 }
+/* Nobody uses the F-RAM, and somebody pulls the stick. main.c has nothing to do and calls fram_idle()
+   again and again. It switches off, and nothing more: the next access decides how it goes on. */
+static void idle_for(uint32_t time) { for (uint32_t t = now; now - t < time; millis()) fram_idle(); }
+static void test_idle(void) {
+    uint8_t a[64], b[64];
+    uint32_t bytes, start;
+    for (int again = 0; again < 2; again++) {        /* 1: the supply comes back */
+        fresh(1);
+        fram_start();
+        fill(a, sizeof a);
+        fram_write(3000, a, sizeof a);
+        bytes = chip.bytes; chip.measured = chip.opened = 0;
+        idle_for(1000);
+        CHECK(chip.measured >= 9 && chip.measured <= 11 && chip.pins);
+        chip.mv = 1950;
+        start = now;
+        while (chip.pins && now - start < 1000) fram_idle();
+        CHECK(!chip.pins && now - start <= 110);
+        chip.measured = 0;
+        idle_for(1000);
+        if (again) chip.mv = 1800;
+        idle_for(1000);
+        CHECK(!chip.measured && !chip.opened && !chip.pins && chip.bytes == bytes && !chip.broken);
+        fram_read(3000, b, sizeof b);
+        CHECK(!memcmp(a, b, sizeof a) && fram_real() == again && chip.pins == again && !chip.broken);
+    }
+    fram_start();
+    chip.mv = 1950;
+    fram_start();                                    /* without an F-RAM there is nothing to look after */
+    chip.measured = chip.opened = 0;
+    idle_for(1000);
+    CHECK(!chip.measured && !chip.opened && !chip.broken);
+}
 /* A clock that stands still must not stop the board. */
 static void test_no_clock(void) {
     fresh(1);
@@ -650,6 +684,7 @@ int main(void) {
     test_wrap();
     test_noise();
     for (int i = 0; i < 4; i++) test_dip(i & 1, i & 2 ? 0xFF : 0);
+    test_idle();
     test_no_clock();
     test_loose_wire();
     test_half_copy();

@@ -195,6 +195,6 @@ STUB
 #endif
 uint32_t rail_mv(void) { return 0; }
 STUB void screen(const char *top, const char *big) { (void)top; (void)big; }
-STUB void board_idle(void) { }
+STUB void board_idle(void) { fram_idle(); }   /* a driver that has its own must call fram_idle() too */
 STUB int stick_read(uint32_t at, uint8_t *to, uint32_t n) { (void)at; (void)to; (void)n; return -1; }
 STUB int stick_write(uint32_t at, const uint8_t *from, uint32_t n) { (void)at; (void)from; (void)n; return -1; }

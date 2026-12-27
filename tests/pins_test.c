@@ -97,6 +97,15 @@ static void test_supply_lost(void) {
     uint8_t b[4];
     start(1800);
     mv = 900;
+    for (int i = 0; i < 200; i++) board_idle();      /* nobody uses it right now */
+    CHECK_RULES();
+    check_released();
+    mv = 1800;
+    fram_read(0, b, 4);
+    CHECK(!memcmp(b, cells, 4) && fram_real() && port.oe);
+    CHECK_RULES();
+    start(1800);
+    mv = 900;
     fram_read(0, b, 4);
     CHECK(!memcmp(b, cells, 4));
     CHECK_RULES();
