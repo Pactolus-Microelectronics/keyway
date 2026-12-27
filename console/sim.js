@@ -7,6 +7,7 @@ class PracticeBoard {
     this.fram = new Uint8Array(16 * 1024);
     cards.forEach((c, i) => this.fram.set(Uint8Array.from(atob(c.data), x => x.charCodeAt(0)), 1024 * (i + 1)));
     this.fram.copyWithin(8 * 1024, 1024, 2048);
+    this.fram.set([...'KEYWAY1'].map(c => c.charCodeAt(0)).concat(cards.length)); // the mark that all cards are there
     this.repairs = 0;
     this.file = '';
     this.img = +core.IMG.value;

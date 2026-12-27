@@ -27,7 +27,7 @@ async function send(line) {
 async function findBridge() {
   if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return;
   try { kind = (await (await fetch('/api/info')).json()).kind; bridge = true; } catch { return; }
-  let remote = null;
+  let remote = null, pressed = null; // whose answer comes next: the script's, or the blue button's
   const es = new EventSource('/api/events');
   es.onerror = () => link('lost');
   es.onopen = () => link();
@@ -38,8 +38,9 @@ async function findBridge() {
     let line = m.line;
     if (m.do) { line = run(m.do); fetch('/api/answer', { method: 'POST', body: line }); }
     else if (line) heard(line);
-    if (line?.[0] === '{' && remote) {
-      const c = remote; remote = null;
+    if (line?.startsWith('~press ')) pressed = line.slice(7);
+    if (line?.[0] === '{' && (pressed || remote)) {
+      const c = pressed || remote; if (pressed) pressed = null; else remote = null;
       if (c === 'src') { sent = ''; lineNo = [0]; } else if (c.startsWith('src ')) { sent += c.slice(4) + '\n'; lineNo.push(lineNo.length); }
       else { const text = sent; queueUp(() => { if (c === 'write' || c === 'make') sent = text; return play(c, JSON.parse(line)); }); }
     }
@@ -101,6 +102,7 @@ function heard(l) {
   const w = l.slice(1).split(' ');
   if (w[0] === 'fram') { const n = +w[3]; log(`${w[1] === 'r' ? 'Read' : 'Wrote'} ${big(n)} byte${n === 1 ? '' : 's'} ${w[1] === 'r' ? 'from' : 'to'} the F-RAM`, `${realFram() ? '' : 'ordinary memory stands in for: '}SPI ${w[1] === 'r' ? '03h read' : '02h write'}, address 0x${w[2]}`, [3, 6], ['cpu', 'spi', 'fram']); }
   else if (w[0] === 'crc') log(`${BLOCKS[w[1]].n}: the key ${w[2] === w[3] ? 'fits' : 'does not fit'}`, `calculated ${w[2]}, stored ${w[3]}`, [], ['cpu']);
+  else if (w[0] === 'press') log(`The blue button: ${COMMANDS[w[1]] || w[1]}`, '> ' + w.slice(1).join(' '), [4], ['cpu'], 'cmd');
   else if (w[0] === 'light') lamp = w;
   else if (w[0] === 'tone' && lamp) { log(`${BLOCKS[lamp[1]].n} light ${lamp[2] === '1' ? 'on' : 'blinks'}, note ${big(+w[1])} Hz`, real.includes(9) ? '' : 'only on this page, nothing is connected to the board yet', [3, 9, 10, 13], ['cpu', 'out', 'lamps']); lamp = null; }
   else if (w[0] === 'irq') log(`Receive interrupt ran ${w[1]} times`, 'USART2_IRQHandler, once per letter', [8], ['usart', 'cpu']);
@@ -157,7 +159,8 @@ const connect = () => queueUp(async () => {
   for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 9]) { thumbs[i] = await fetchCard(i); drawChip(); await wait(90); }
   await take(await fetchCard()); drawChip();
   const real = Object.keys(slots).filter(i => i < 7).length;
-  say(`${real + 4} of 2,048 places are in use`, `The F-RAM holds ${real} real RAM card${real > 1 ? 's' : ''}, a list, a repair log and the card that is on the stick now.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : '') + (realFram() ? '' : ' Ordinary memory stands in for the F-RAM here, so nothing stays without power.'));
+  say(`${real + 4} of 2,048 places are in use`, `The F-RAM holds ${real} real RAM card${real > 1 ? 's' : ''}, a list, a repair log and the card that is on the stick now.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : '') + (realFram() ? '' : ' Ordinary memory stands in for the F-RAM here, so nothing stays without power.')
+    + (!h.mv ? '' : h.mv < 1710 || h.mv > 1890 ? ` The F-RAM's supply is ${big(h.mv)} mV, but it needs 1,710 to 1,890.` : ` The board measures ${big(h.mv)} mV for the F-RAM.`));
 });
 async function take(c, keep) { card = c; orig = null; if (!keep) ref = c.slice(); state = [0, 0, 0, 0]; if (document.querySelector('.rows')) rowsPaint(); }
 
