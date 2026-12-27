@@ -25,7 +25,7 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(1, str(ROOT))
-from keyway import PYSERIAL, Emulator, Port, Trouble, Wire, cp2102, greet, which  # noqa: E402
+from keyway import PYSERIAL, Emulator, NoPort, Port, Trouble, Wire, cp2102, greet, which  # noqa: E402
 CARD = (ROOT / "cards" / "teamgroup-6000.spd").read_bytes()  # the public card, place 1 of the library
 BOX = (ROOT / "cards" / "teamgroup-6000.ofp.toml").read_text("utf-8")
 REAL_CPU, QEMU_CPU = "410FC241", "410FC240"  # the ID register of a Cortex-M4: revision r0p1, and QEMU's r0p0
@@ -54,7 +54,6 @@ ORIGINS = ("4441022555000011111111111111111111111111111111333333333333333366"
 NAMES = b"6000-38-38-38-785600-40-40-40-84"  # Heal can't find the names of the profiles, so it makes new ones: speed, CL, tRCD, tRP, tRAS
 PASS, FAIL, ABSENT = "PASS", "FAIL", "NOT CONNECTED"
 FULL, QUICK = (2000, 320, 500), (300, 64, 100)  # lines, stored bytes, healed blocks
-GONE = "The link broke: is the cable still in?"
 
 
 class Wrong(Exception):
@@ -100,6 +99,7 @@ class Board:
 
     def __init__(self, link):
         self.link, self.rest = link, b""
+        self.gone = "The emulator stopped" if isinstance(link, Emulator) else "The link broke: is the cable still in?"
         self.trace = []  # the lines with ~ of the last answer
         self.pressed = self.damaged = self.restarted = False  # the blue button, a bad answer, a restart, since somebody last set these back
         self.commands = self.bytes = 0
@@ -112,7 +112,7 @@ class Board:
             try:
                 self.rest += self.link.read()
             except OSError as e:
-                raise Trouble(GONE) from e
+                raise Trouble(self.gone) from e
         line, self.rest = self.rest.split(b"\n", 1)
         return line.decode("latin-1").strip()
 
@@ -120,13 +120,16 @@ class Board:
         try:
             self.link.write(data)
         except OSError as e:
-            raise Trouble(GONE) from e
+            raise Trouble(self.gone) from e
         self.bytes += len(data)
 
     def sync(self):
         """Who is there? It also throws away what is still on its way."""
         self.rest = b""
-        info = greet(self.link)
+        try:
+            info = greet(self.link)
+        except NoPort:  # its sentence says that Keyway goes on by itself, but this test doesn't
+            raise Trouble(self.gone) from None
         self.restarted |= self.link.booted
         return info
 

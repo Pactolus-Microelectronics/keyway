@@ -136,6 +136,12 @@ class Finding(Bench):
         self.assertIn("it isn't Keyway", self.trouble("COM5=stranger", port="COM5"))
         self.assertEqual(serial.world.open, {})  # and the port is free again
 
+    def test_a_driver_that_is_not_ready_is_not_busy(self):
+        for number in 22, 31:  # the device doesn't know this command, and it isn't working
+            self.assertIn("COM5 isn't ready", self.trouble(f"COM5={number}", port="COM5"))
+        for number in 5, 32:  # access denied, and another program uses it
+            self.assertIn("COM5 is busy", self.trouble(f"COM5={number}", port="COM5"))
+
     def test_without_pyserial(self):
         env = {**os.environ, "PYTHONPATH": str(FAKE), "KW_FAKE": "missing"}
         r = subprocess.run([sys.executable, str(ROOT / "keyway.py"), "start", "--port", "COM5", "--http", str(free_port())], env=env, capture_output=True, text=True, timeout=20)
@@ -379,6 +385,17 @@ class Noise(Bench):
             soon(lambda: not self.hub.board.why)
         self.healthy()
 
+    def test_windows_lists_the_board_before_it_has_a_name(self):
+        self.begin()
+        self.world.pull("COM5")
+        soon(lambda: self.hub.board.why)
+        half = [mock.Mock(device=x, vid=0x10C4, pid=0xEA60) for x in (None, "", "COM5")]
+        with mock.patch("serial.tools.list_ports.comports", return_value=half):
+            time.sleep(1)
+        self.world.ports["COM5"] = "cp2102"
+        soon(lambda: not self.hub.board.why)
+        self.healthy()
+
     def test_the_port_is_closed_while_another_thread_reads(self):
         """Then pyserial can raise a TypeError, because its buffers are gone."""
         self.begin()
@@ -399,6 +416,169 @@ class Noise(Bench):
         self.hub.board.close()
         time.sleep(0.8)
         self.assertEqual((self.world.open, len(self.world.opened)), ({}, 1))
+
+
+class Driver(Bench):
+    """The driver of the CP2102 can hang. Then pyserial waits without a limit, in a read, in a write and in close."""
+
+    def hangs(self, call, *more):
+        board = self.begin()
+        page = Page(self.a.http)
+        with mock.patch.object(keyway.Wire, "HANGS", 5):
+            self.world.stuck = {call, *more}
+            begin = time.monotonic()
+            self.assertEqual(self.ask("check")["r"], "err")
+            self.assertEqual(self.ask("check")["r"], "err")
+            self.assertLess(time.monotonic() - begin, 5)  # nobody waits for a driver that hangs
+            if more:
+                soon(lambda: page.heard[-1:] == [{"lost": True, "why": keyway.HUNG}], 9)
+                self.assertIn("restart Keyway", self.ask("check")["m"])
+            self.world.stuck = set()
+            self.world.free.set()
+            board.half = b""
+            soon(lambda: not self.hub.board.why, 9)
+        self.healthy()
+
+    def test_a_write_that_never_comes_back(self):
+        self.hangs("write")
+
+    def test_a_write_and_a_close_that_never_come_back(self):
+        self.hangs("write", "close")
+
+    def test_a_read_that_never_comes_back(self):
+        self.hangs("read", "close")
+
+    def test_the_end_does_not_wait_for_the_driver(self):
+        self.begin()
+        self.world.stuck = {"close"}
+        begin = time.monotonic()
+        self.hub.board.close()
+        self.assertLess(time.monotonic() - begin, 7)
+
+
+class Chip(keyway.Emulator):
+    """The class for QEMU, with the practice board in place of QEMU."""
+
+    def __init__(self):
+        self.s, there = socket.socketpair()
+        self.s.settimeout(0.1)
+        board = serial.Board()
+
+        def kill():
+            with contextlib.suppress(OSError):
+                there.shutdown(socket.SHUT_RDWR)
+        self.q = mock.Mock(kill=kill)
+
+        def play():
+            with contextlib.suppress(OSError):
+                while data := there.recv(4096):
+                    there.sendall(board.heard(data)[0])
+            there.close()
+            board.node.kill()
+            board.node.wait()
+        threading.Thread(target=play, daemon=True).start()
+
+
+class Emulated(Bench):
+    def begin(self):
+        with mock.patch.object(keyway, "Emulator", Chip):
+            return super().begin("", emu=True)
+
+    def test_an_emulator_that_ends_is_not_a_cable(self):
+        self.begin()
+        page = Page(self.a.http)
+        self.healthy()
+        self.hub.board.link.q.kill()
+        soon(lambda: page.heard and "lost" in page.heard[-1])
+        self.assertEqual(page.heard[-1]["why"], "The emulator stopped: Keyway starts a new one by itself.")
+        soon(lambda: not self.hub.board.why)
+        self.healthy()
+        self.assertEqual(self.hub.counts, {"reconnects": 0, "restarts": 1})
+        self.assertNotIn("cable", self.said.getvalue())
+
+    def test_a_rehearsal_with_an_emulator_that_ends(self):
+        links = []
+
+        class Short(Chip):
+            def __init__(self):
+                super().__init__()
+                links.append(self)
+        threading.Timer(1.5, lambda: links[0].q.kill()).start()
+        said = io.StringIO()
+        with mock.patch.object(keyway, "Emulator", Short), contextlib.redirect_stdout(said):
+            code = keyway.rehearse(argparse.Namespace(port=None, emu=True, practice=False, http=free_port(), minutes=4 / 60))
+        self.assertEqual((code, len(links)), (0, 2), said.getvalue())
+        self.assertRegex(said.getvalue(), r"0 errors \| 0 reconnects \| 1 restarts")
+        self.assertNotRegex(said.getvalue(), "cable|reset|supply")
+
+
+class Together(Bench):
+    """The page, a script and another script want something at the same time."""
+
+    def test_the_next_command_comes_after_the_last_answer(self):
+        """The page gives each answer to the command before it. Here, the news for the page is slow."""
+        self.begin()
+        page, tell = Page(self.a.http), self.hub.tell
+
+        def slow(message):
+            time.sleep(0.05 if "{" in str(message.get("line")) else 0)
+            tell(message)
+        with mock.patch.object(self.hub, "tell", slow):
+            both = [threading.Thread(target=lambda c=c: [self.ask(c) for _ in range(5)]) for c in ("map", "src")]
+            [t.start() for t in both]
+            [t.join() for t in both]
+        soon(lambda: len([m for m in page.heard if "{" in str(m.get("line"))]) == 10)
+        order = [m.get("cmd") or json.loads(m["line"])["r"] for m in page.heard if "cmd" in m or m["line"].startswith("{")]
+        self.assertEqual(order[::2], order[1::2])
+
+    def files(self, n, how):
+        """Two files at once, n times: both must arrive whole, one after the other."""
+        self.begin()
+        for i in range(n):
+            one = ['ofp = "0.1"', "[[profile]]", 'name = "ONE%05d"' % i, "speed = 6000", "cl = 38", "trcd = 38", "trp = 38", "tras = 78", "vdd_mv = 1250"]
+            two = [x.replace("ONE", "TWO").replace("6000", "5600").replace("= 38", "= 40").replace("78", "84") for x in one]
+            errors, cards = [], []
+
+            def send(put, lines):
+                try:
+                    put(lines)
+                except BaseException as e:
+                    errors.append(repr(e))
+            both = [threading.Thread(target=send, args=x) for x in ((self.script, one), (how, two))]
+            [t.start() for t in both]
+            [t.join() for t in both]
+            self.assertEqual(errors, [])
+            cards = self.ask("file")["text"].replace(" ", "")
+            for x in one, two:
+                if x[2].replace(" ", "") in cards:
+                    self.assertTrue(all(line.replace(" ", "") in cards for line in x), cards)
+                    break
+            else:
+                self.fail(cards)
+
+    def script(self, lines):
+        keyway.put_file(self.a, "\n".join(lines), "write")
+
+    def page(self, lines):
+        """As sendFile in console/app.js does it."""
+        c = http.client.HTTPConnection("127.0.0.1", self.a.http, timeout=10)
+        c.request("POST", "/api/cmd", "\n".join(["src", *("src " + x for x in lines), "write"]), {"Origin": f"http://localhost:{self.a.http}"})
+        r = json.loads(c.getresponse().read())
+        c.close()
+        self.assertEqual((r["r"], r.get("err")), ("write", 0), r)
+
+    def test_two_scripts_send_a_file(self):
+        self.files(15, self.script)
+
+    def test_the_page_and_a_script_send_a_file(self):
+        self.files(15, self.page)
+
+    def test_a_file_stops_at_the_first_error(self):
+        """What comes after it would make another file."""
+        board = self.begin()
+        long = "\n".join(["src", *["src " + "x" * 400] * 9, "write"])
+        self.assertIn("too long", self.ask(long)["m"])
+        self.assertEqual((board.commands[-1][:5], "write" in board.commands), ("src x", False))
 
 
 class Sentences(unittest.TestCase):
@@ -468,7 +648,7 @@ class Practice(Bench):
         self.assertEqual([{"do": "check"} in p.heard for p in pages], [False, True])
 
 
-class Rehearsal(Bench):
+class Rehearsing(Bench):
     def rehearse(self, seconds=4, plan=(), disguise=None, during=None, change=None):
         """Returns the exit code, the counts of the last line, and the whole text."""
         serial.world.__init__(LAPTOP)
@@ -490,6 +670,8 @@ class Rehearsal(Bench):
         counts = {k: int(n) for n, k in re.findall(r"(\d+) (shows|errors|reconnects|restarts)", text.splitlines()[-1])}
         return code, counts, text
 
+
+class Rehearsal(Rehearsing):
     def test_a_good_day(self):
         code, n, text = self.rehearse(3)
         self.assertGreater(n.pop("shows"), 0)
@@ -557,6 +739,50 @@ class Rehearsal(Bench):
             serial.world.__init__("COM3=bluetooth")
             keyway.rehearse(argparse.Namespace(port=None, emu=False, practice=False, http=free_port(), minutes=1))
         self.assertIn("A rehearsal needs a board", str(e.exception))
+
+
+class Minutes(Rehearsing):
+    """Only time in which the board really worked counts."""
+
+    def test_a_laptop_that_sleeps(self):
+        """Four seconds were asked for. After the first one the laptop sleeps for an hour, and that is no rehearsal."""
+        class Clock:
+            jump = 0
+
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            def monotonic(self):
+                return time.monotonic() + self.jump
+        clock = Clock()
+
+        def sleep():
+            time.sleep(1)
+            clock.jump = 3600
+        with mock.patch.object(keyway, "time", clock):
+            code, n, text = self.rehearse(4, during=sleep)
+        self.assertEqual((code, n["errors"]), (0, 0), text)
+        self.assertRegex(text.splitlines()[-1], r"\| 0\.1 minutes \|.* \| the computer slept for 60 minutes, not counted$")
+        self.assertLess(int(re.search(r"slowest answer (\d+) ms", text)[1]), 3000)
+
+    def test_a_window_held_at_the_end(self):
+        """A click into the window at the end can hold the last lines for as long as it likes."""
+        free = threading.Event()
+
+        class Window(io.StringIO):
+            def write(self, text):
+                if "is out" in text:
+                    free.wait(20)
+                return super().write(text)
+
+        def hand():
+            soon(lambda: "COM5" not in serial.world.ports, 20)
+            serial.world.ports["COM5"] = "cp2102"
+            time.sleep(8)
+            free.set()
+        with mock.patch.object(io, "StringIO", Window):
+            code, n, text = self.rehearse(3, plan=[(b'{"r":"heal"', "pull")], during=hand)
+        self.assertRegex(text.splitlines()[-1], r"\| 0\.[01] minutes \|")
 
 
 class Web(Bench):
@@ -634,4 +860,4 @@ class Web(Bench):
 
 
 if __name__ == "__main__":
-    main(__file__, Noise, Rehearsal, Faults, Finding, Web, Button, Sentences, Practice)
+    main(__file__, Noise, Rehearsal, Minutes, Faults, Driver, Finding, Web, Together, Button, Emulated, Sentences, Practice)

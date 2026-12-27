@@ -85,6 +85,8 @@ def pip(python):
 
 
 PULLED = "The cable is out: plug it in again, and Keyway goes on by itself."
+STOPPED = "The emulator stopped: Keyway starts a new one by itself."
+HUNG = "The driver of the CP2102 hangs: unplug the CP2102, plug it in again, and restart Keyway."
 SILENT = "The board is silent: is it on, is the firmware flashed, and do PA2 to RXD, PA3 to TXD and ground to ground sit right?"
 RUBBISH = "Something answers, but it is rubbish: is the speed 115200 baud, and is ground connected?"
 STRANGER = "Something answers, but it isn't Keyway: is this the right port?"
@@ -96,13 +98,16 @@ def cp2102():
     """The names of the ports with a CP2102. Bluetooth ports have no USB numbers, so they never match."""
     from serial.tools import list_ports
     try:
-        return sorted(p.device for p in list_ports.comports() if (p.vid, p.pid) == (0x10C4, 0xEA60))
+        return sorted(p.device for p in list_ports.comports() if (p.vid, p.pid) == (0x10C4, 0xEA60) and p.device)  # a new one can be without a name
     except OSError:  # Windows is setting up a new USB device just now
         return []
 
 
 class Port:
-    """A serial port. read gives what has arrived, or b"" after 0.1 s. After a pulled cable, both raise OSError."""
+    """A serial port. read gives what has arrived, or b"" after 0.1 s. After a pulled cable, both raise OSError.
+    GONE says that to the user, and COUNT is the counter that goes up when the link is back."""
+
+    GONE, COUNT = PULLED, "reconnects"
 
     def __init__(self, name):
         try:
@@ -113,6 +118,9 @@ class Port:
         try:
             self.s = serial.Serial(name, 115200, timeout=0.1, write_timeout=2)
         except (OSError, ValueError) as e:
+            # Python makes a PermissionError of many errors of Windows. Only these two mean that another program has the port.
+            if "PermissionError" in str(e) and not any(f", {n})" in str(e) for n in (5, 32)):
+                raise Trouble(f"{name} isn't ready: wait a moment, or unplug the CP2102 and plug it in again.") from None
             if "PermissionError" in str(e):
                 raise Trouble(f"{name} is busy: close the other Keyway window, or any other program that uses this port.") from None
             if "FileNotFoundError" in str(e):
@@ -139,6 +147,7 @@ class Emulator:
     """The real firmware in QEMU. It looks like a Port."""
 
     name = "the emulator"
+    GONE, COUNT = STOPPED, "restarts"
 
     def __init__(self):
         program = shutil.which("qemu-system-arm") or shutil.which("qemu-system-arm", path=r"C:\Program Files\qemu")
@@ -207,36 +216,52 @@ def greet(link):
                 break
     except OSError:
         link.close()
-        raise NoPort(PULLED) from None
+        raise NoPort(link.GONE) from None
     link.close()
     if not seen.strip():
         raise Trouble(SILENT)
     raise Trouble(RUBBISH if sum(b > 126 or b < 9 for b in seen) * 5 > len(seen) else STRANGER)
 
 
+def within(seconds, do):
+    """Runs do() and waits for its end, but only so long. Is it done? A driver that hangs never comes back."""
+    t = threading.Thread(target=do, daemon=True)
+    t.start()
+    t.join(seconds)
+    return not t.is_alive()
+
+
 class Wire:
     """The real board or the emulator. After any trouble it opens the link again by itself."""
 
     PATIENCE = 3  # seconds. The slowest answer takes a quarter of a second
+    HANGS = 20  # seconds. A listener that is well comes back after 0.1 s, or after 16 s when somebody else answers with rubbish
     LONGEST = 8192  # no line is longer. The longest is an OFP file: 2,048 letters, and two for some of them
 
     def __init__(self, hub, kind, connect):
         self.hub, self.kind, self.connect, self.why, self.count = hub, kind, connect, None, None
-        self.over = False
+        self.over, self.quiet = False, 0
         self.link = connect()
         greet(self.link)
         self.listener = threading.Thread(target=self.listen, daemon=True)
         self.listener.start()
+        threading.Thread(target=self.watch, daemon=True).start()
 
     @property
     def name(self):
         return self.link.name
 
     def send(self, line):
-        try:
-            self.link.write(line.encode("ascii", "replace") + b"\n")
-        except OSError:
-            self.drop(PULLED, "reconnects")
+        link = self.link
+
+        def write():
+            try:
+                link.write(line.encode("ascii", "replace") + b"\n")
+            except OSError:
+                if link is self.link:  # and not one that hung for so long that there is a new link
+                    self.drop(link.GONE, link.COUNT)
+        if not within(self.PATIENCE, write):
+            self.drop(SILENT)
 
     def drop(self, why, count=None):
         """The link can't be used any more. Whoever waits for an answer hears it at once. count is the counter that
@@ -245,9 +270,20 @@ class Wire:
             self.why, self.count = why, count
             self.hub.lost(why, count)
 
+    def watch(self):
+        """pyserial waits for the driver without a limit, also in close, and then the listener stands still. The page must
+        say so. This counts seconds of its own, because the clock jumps when the laptop sleeps."""
+        while not self.over:
+            time.sleep(1)
+            self.quiet += 1
+            if self.quiet == self.HANGS:
+                self.why = HUNG
+                self.hub.lost(HUNG, self.count)
+
     def listen(self):
         rest = b""
         while True:
+            self.quiet = 0
             try:
                 *lines, rest = (rest + self.link.read()).split(b"\n")
                 for x in lines:
@@ -257,7 +293,7 @@ class Wire:
             except OSError:
                 if self.over:
                     return
-                self.drop(PULLED, "reconnects")
+                self.drop(self.link.GONE, self.link.COUNT)
             if self.why:
                 rest = b""
                 self.again()
@@ -270,20 +306,20 @@ class Wire:
 
     def close(self):
         self.over = True
-        self.link.close()
+        within(3, self.link.close)
         self.listener.join(3)  # it may be opening the port again just now
 
     def again(self):
         self.link.close()
         while not self.over:
-            begin = time.monotonic()
+            self.quiet, begin = 0, time.monotonic()
             try:
                 link = self.connect()
                 greet(link)
             except Trouble as e:
                 self.why = str(e)
                 if not self.count and isinstance(e, NoPort):
-                    self.count = "reconnects"
+                    self.count = self.link.COUNT
                 time.sleep(max(0, 0.5 - (time.monotonic() - begin)))  # a silent board took longer: listen again at once, or we miss its start
                 continue
             if self.over:
@@ -321,14 +357,16 @@ class Hub:
         for q in list(self.pages):
             q.put(message)
 
-    def answered(self, line):
-        """Is it a whole answer? Then ask gets it. If not, ask gets an error, at once."""
+    def answered(self, line, page=None):
+        """Is it a whole answer? Then the pages get their message, and ask gets the answer. If not, ask gets an error, at once.
+        The pages come first: they must hear this answer before the next command."""
         try:
-            self.answers.put(json.loads(line))
-            return True
+            answer = json.loads(line)
+            if page:
+                self.tell(page)
         except (ValueError, RecursionError):
-            self.answers.put({"r": "err", "m": "The board sent a broken line: try that again.", "lost": None})
-            return False
+            answer = {"r": "err", "m": "The board sent a broken line: try that again.", "lost": None}
+        self.answers.put(answer)
 
     def heard(self, line):
         """The board sends plain ASCII. The page never sees a line with anything else, or half an answer.
@@ -344,8 +382,8 @@ class Hub:
                 json.loads(clean)
             except (ValueError, RecursionError):
                 clean = '{"r":"err","m":"noise"}'  # the page waits for the end of the press, so it gets one
-        elif line[:1] == "{" and not self.answered(clean):
-            return
+        elif line[:1] == "{":
+            return self.answered(clean, {"line": clean})
         if clean:
             self.tell({"line": clean})
 
@@ -361,27 +399,36 @@ class Hub:
             self.counts[count] += 1
         self.tell(None)  # ends the stream to each page. The page opens a new one by itself, and shows the board again
 
-    def ask(self, line, source):
+    def ask(self, lines, source):
+        """Runs these commands with nobody else's in between, and stops at the first error. Returns the last answer.
+        A file for the board is many commands, src and src and then write: two files at once would make a mixture."""
+        with self.lock:
+            for line in lines:
+                answer = self.one(line, source)
+                if answer.get("r") == "err":
+                    break
+            return answer
+
+    def one(self, line, source):
         """The answer to one command. An error with "lost" in it comes from here and not from the board: "lost" names
         the counter of a pulled cable or a restart, and it is None if the answer was late or broken."""
-        with self.lock:
-            while not self.answers.empty():
-                self.answers.get()
-            if self.board.kind == "practice" and not self.pages:
-                return {"r": "err", "m": f"Please open http://localhost:{self.port} first: without a board, the page plays the board.", "lost": None}
-            if self.board.why:
-                return {"r": "err", "m": self.board.why, "lost": self.board.count}
-            self.tell({"cmd": line, "from": source})
-            self.board.send(line)
-            until = time.monotonic() + self.board.PATIENCE
-            while True:
-                try:
-                    answer = self.answers.get(timeout=max(0, until - time.monotonic()))
-                except queue.Empty:
-                    self.board.drop(SILENT)
-                    return {"r": "err", "m": f"The board didn't answer within {self.board.PATIENCE} seconds.", "lost": None}
-                if answer.get("r") in (line.split(" ")[0], "err"):  # anything else is a late answer to an older command
-                    return answer
+        while not self.answers.empty():
+            self.answers.get()
+        if self.board.kind == "practice" and not self.pages:
+            return {"r": "err", "m": f"Please open http://localhost:{self.port} first: without a board, the page plays the board.", "lost": None}
+        if self.board.why:
+            return {"r": "err", "m": self.board.why, "lost": self.board.count}
+        self.tell({"cmd": line, "from": source})
+        self.board.send(line)
+        until = time.monotonic() + self.board.PATIENCE
+        while True:
+            try:
+                answer = self.answers.get(timeout=max(0, until - time.monotonic()))
+            except queue.Empty:
+                self.board.drop(SILENT)
+                return {"r": "err", "m": f"The board didn't answer within {self.board.PATIENCE} seconds.", "lost": None}
+            if answer.get("r") in (line.split(" ")[0], "err"):  # anything else is a late answer to an older command
+                return answer
 
 
 # ------------------------------------------------------------ the local site
@@ -479,9 +526,9 @@ def site(hub, port):
             if size > 100_000 or self.headers.get("Transfer-Encoding"):
                 return self.refuse(413)
             if self.path == "/api/cmd":
-                line = body.splitlines()[0].rstrip()[:470] if body.strip() else ""
+                lines = [x.rstrip()[:470] for x in body.splitlines() if x.strip()] or [""]
                 source = "page" if self.headers.get("Origin") else "script"
-                return self.give(200, json.dumps(hub.ask(line, source)).encode())
+                return self.give(200, json.dumps(hub.ask(lines, source)).encode())
             if self.path == "/api/answer" and hub.board.kind == "practice":
                 hub.answered(body)
                 return self.give(200, b"{}")
@@ -637,15 +684,14 @@ def plain(text):
 
 
 def put_file(a, text, command):
-    """Send an Open Fast Profile file line by line, then write it."""
-    ask(a, "src")
-    number = [0]
+    """Send an Open Fast Profile file line by line, then write it. All in one piece, so that no other file can get into it."""
+    lines, number = ["src"], [0]
     for i, line in enumerate(text.splitlines(), 1):
         line = plain(line).strip()
         if line and not line.startswith("#"):
-            ask(a, "src " + line)
+            lines.append("src " + line)
             number.append(i)
-    r = ask(a, command)
+    r = ask(a, "\n".join([*lines, command]))
     if r["err"]:
         where = f"line {number[r['line']]}: " if r["line"] else ""
         sys.exit(f"Refused, nothing was changed. {where}{WHY.get(r['err'], r['err'])}")
@@ -705,7 +751,7 @@ class Damaged(Wrong):
 
 
 class Interrupted(Exception):
-    """The cable was pulled, or the board restarted. The hub counts these."""
+    """The cable was pulled, or the board restarted: the hub counts these. Or the laptop slept."""
 
 
 def show(ask):
@@ -775,23 +821,33 @@ def rehearse(a):
     place = "EMULATOR, not the board" if hub.board.kind == "emulated" else hub.board.name
     shows = errors = commands = disturbed = 0
     slowest, slow = 0.0, "-"
-    begin = tick = time.monotonic()
-    end = begin + a.minutes * 60
+    last, lasted, slept, tick, end = time.monotonic(), 0.0, 0.0, 60, a.minutes * 60
+
+    def clock():
+        """The seconds of this rehearsal. A step that is longer than any command can take means that the laptop slept."""
+        nonlocal last, lasted, slept
+        step, last = time.monotonic() - last, time.monotonic()
+        if step < 15:
+            lasted += step
+        else:
+            slept += step
+        return lasted
 
     def ask(line):
         nonlocal commands, slowest, slow
-        start = time.monotonic()
+        start, before = clock(), slept
         try:
             answer = post(a, line)
         except (OSError, http.client.HTTPException, ValueError) as e:
             raise Damaged(f"{line.split(' ')[0]}: Keyway itself didn't answer ({type(e).__name__})") from None
         commands += 1
-        if answer.get("lost"):
+        took = clock() - start
+        if answer.get("lost") or slept > before:
             raise Interrupted
         if answer["r"] == "err":
             raise Damaged(f"{line.split(' ')[0]}: {answer['m']}")
-        if time.monotonic() - start > slowest:
-            slowest, slow = time.monotonic() - start, line.split(" ")[0]
+        if took > slowest:
+            slowest, slow = took, line.split(" ")[0]
         return answer
 
     def status():
@@ -799,7 +855,7 @@ def rehearse(a):
 
     print(f"Rehearsal on {place} for {a.minutes:g} minutes. Stop earlier with Ctrl+C.\n", flush=True)
     try:
-        while time.monotonic() < end:
+        while clock() < end:
             presses = hub.presses
             try:
                 show(ask)
@@ -814,26 +870,28 @@ def rehearse(a):
                 if errors <= 20:
                     hub.say(f"{datetime.datetime.now():%H:%M:%S}  Error {errors}: {e if isinstance(e, Wrong) else 'an answer without the right fields'}")
                 time.sleep(0.2)
-            while hub.board.why and time.monotonic() < end:
+            while hub.board.why and clock() < end:
                 time.sleep(0.1)
-            if time.monotonic() - tick >= 60:
+            if lasted >= tick:
                 tick += 60
                 hub.say(f"{datetime.datetime.now():%H:%M:%S}  {status()}")
     except KeyboardInterrupt:
         hub.say("\nStopped early.")
+    clock()  # before the next line, because a click into the window can hold it for as long as it likes
     hub.window.join()  # everything is printed before the last lines
     if hub.board.why:
         errors += 1
         print(f"The board isn't back. {hub.board.why}")
     if hub.counts["reconnects"]:
         print("If nobody pulled the cable, look for a loose one.")
-    if hub.counts["restarts"]:
+    if hub.counts["restarts"] and hub.board.kind == "real":
         print("If nobody pressed reset or pulled the board's own cable, look at its supply.")
     hub.board.close()
     server.shutdown()
     server.server_close()
-    print(f"\nCopy this line:\n\nKeyway rehearsal | {datetime.datetime.now():%Y-%m-%d %H:%M} | {place} | {(time.monotonic() - begin) / 60:.1f} minutes | "
-          f"{status()} | slowest answer {slowest * 1000:.0f} ms ({slow})" + (f" | {disturbed} shows disturbed by the blue button" if hub.presses else ""))
+    print(f"\nCopy this line:\n\nKeyway rehearsal | {datetime.datetime.now():%Y-%m-%d %H:%M} | {place} | {lasted / 60:.1f} minutes | "
+          f"{status()} | slowest answer {slowest * 1000:.0f} ms ({slow})" + (f" | {disturbed} shows disturbed by the blue button" if hub.presses else "")
+          + (f" | the computer slept for {slept / 60:.0f} minutes, not counted" if slept else ""))
     return 1 if errors or not shows else 0
 
 

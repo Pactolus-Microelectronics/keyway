@@ -427,6 +427,27 @@ class Broken(Bench):
         self.assertIn("The link broke", text)
         self.assertIn("The other tests didn't run.", text)
 
+    def test_an_emulator_that_ends_has_no_cable(self):
+        class Ends:
+            """It says hello, and then it is gone."""
+            GONE, COUNT, close = hil.Emulator.GONE, "restarts", lambda self: None
+
+            def __init__(self):
+                self.out = [b"", b'{"r":"boot"}\n{"r":"hello","fw":"keyway 0.1","cpu":"410FC240","fram":"00000000","mv":0,"real":[]}\n~irq 6\n']
+
+            def write(self, data):
+                pass
+
+            def read(self):
+                if not self.out:
+                    raise OSError("closed")
+                return self.out.pop(0)
+        with mock.patch.object(hil, "Emulator", Ends):
+            code, rows, text = self.run_hil(args=("--emu",))
+        self.assertEqual((code, list(rows.values())), (1, ["FAIL"]), text)
+        self.assertIn("The emulator stopped", text)
+        self.assertNotIn("cable", text)
+
     def test_port_trouble(self):
         for ports, words in {"COM5=busy": "COM5 is busy", "COM3=bluetooth": "COM5 isn't there", "COM5=silent": "The board is silent",
                              "COM5=rubbish": "it is rubbish", "COM5=stranger": "isn't Keyway"}.items():
