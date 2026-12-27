@@ -76,7 +76,63 @@ static void test_error(void) {
     CHECK(worst < 30);
 }
 
+/* 16 readings of one pin, each with its own voltage in mV, at VDDA = 3.0 V. */
+static uint32_t sum16(const int mv[RAIL_SAMPLES]) {
+    uint16_t r[RAIL_SAMPLES];
+    for (int i = 0; i < RAIL_SAMPLES; i++) r[i] = (uint16_t)adc(mv[i] / 1000., 3.0, 0);
+    return rail_sum(r);
+}
+static uint32_t flat(int mv) { int v[RAIL_SAMPLES]; for (int i = 0; i < RAIL_SAMPLES; i++) v[i] = mv; return sum16(v); }
+
+static void test_sum(void) {
+    /* A real supply: the plain sum, also with noise and ripple. */
+    CHECK(flat(1800) == (uint32_t)RAIL_SAMPLES * adc(1.8, 3.0, 0));
+    CHECK(rail_ok(rail_from_adc(flat(1715), 1652 * RAIL_SAMPLES, 1502)));
+    CHECK(rail_ok(rail_from_adc(flat(1885), 1652 * RAIL_SAMPLES, 1502)));
+    int v[RAIL_SAMPLES];
+    for (int i = 0; i < RAIL_SAMPLES; i++) v[i] = i % 2 ? 1830 : 1770;
+    CHECK(rail_ok(rail_from_adc(sum16(v), 1652 * RAIL_SAMPLES, 1502)));
+    /* Too high is a result, not a missing one: the page must show it. */
+    CHECK(rail_from_adc(flat(2400), 1652 * RAIL_SAMPLES, 1502) >= 2390);
+    CHECK(rail_from_adc(flat(5000), 1652 * RAIL_SAMPLES, 1502) == 3000);
+
+    /* An open wire. The pin was just pulled to 0 V, and the capacitor inside the ADC (4 pF) still holds the
+       reading before. Both share their charge, and the worst leak of a pin, 1 uA, lifts them for about 3 us
+       (rail.h has the sources). The very first reading comes after VREFINT; it is thrown away, but here it counts. */
+    for (int start = 0; start <= 3000; start += 100) for (double leak = -1; leak <= 1; leak += .25) {
+        double pf = 5 + 4, held = start;
+        for (int i = 0; i < RAIL_SAMPLES; i++) {
+            held = (4 * held + leak * 3 * 1000) / pf;          /* uA * us = pC, and pC / pF = V */
+            if (held < 0) held = 0;
+            v[i] = (int)held;
+        }
+        CHECK(sum16(v) == 0);
+    }
+    CHECK(flat(0) == 0);
+
+    /* A loose wire: for some readings it touches a supply, for the others it is open. Whatever the supply is,
+       and even if the mean looks like 1.8 V, this is no measurement. */
+    for (int mv = 1500; mv <= 3000; mv += 100) for (int touch = 1; touch < RAIL_SAMPLES; touch++) {
+        for (int i = 0; i < RAIL_SAMPLES; i++) v[i] = i < touch ? mv : 0;
+        CHECK(sum16(v) == 0);
+        for (int i = 0; i < RAIL_SAMPLES; i++) v[i] = i < touch ? 0 : mv;
+        CHECK(sum16(v) == 0);
+        for (int i = 0; i < RAIL_SAMPLES; i++) v[i] = i == touch ? 500 : mv;
+        CHECK(sum16(v) == 0);
+    }
+    /* A supply that swings: the mean is 1.8 V, but the peaks are far too high. Also a single peak. */
+    for (int i = 0; i < RAIL_SAMPLES; i++) v[i] = i % 2 ? 1500 : 2100;
+    CHECK(sum16(v) == 0);
+    for (int i = 0; i < RAIL_SAMPLES; i++) v[i] = i == 9 ? 2100 : 1800;
+    CHECK(sum16(v) == 0);
+    /* VREFINT goes through the same function. It must pass from the lowest to the highest supply of the chip. */
+    uint16_t r[RAIL_SAMPLES];
+    for (int i = 0; i < RAIL_SAMPLES; i++) r[i] = (uint16_t)adc(1.18, 3.6, -5);
+    CHECK(rail_sum(r) == (uint32_t)RAIL_SAMPLES * adc(1.18, 3.6, -5));
+}
+
 int main(void) {
+    test_sum();
     test_formula();
     test_window();
     test_missing();

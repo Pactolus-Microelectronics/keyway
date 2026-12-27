@@ -1,5 +1,16 @@
 #include "rail.h"
 
+uint32_t rail_sum(const uint16_t reading[RAIL_SAMPLES]) {
+    uint32_t sum = 0, low = reading[0], high = low;
+    for (int i = 0; i < RAIL_SAMPLES; i++) {
+        uint32_t r = reading[i];
+        sum += r;
+        if (r < low) low = r;
+        if (r > high) high = r;
+    }
+    return low < RAIL_OPEN || high - low > RAIL_SPREAD ? 0 : sum;
+}
+
 uint32_t rail_from_adc(uint32_t pin, uint32_t vrefint, uint32_t calibration) {
     /* 1.18 to 1.24 V at 3.3 V are 1464 to 1539 steps. A little more room for the
        factory's own errors. Anything else isn't a calibration, for example 0xFFFF. */

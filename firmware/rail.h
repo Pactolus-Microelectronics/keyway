@@ -25,24 +25,51 @@
      to 1,860 mV is surely inside. Closer to the ends only a multimeter knows.
    - It can't protect by itself. The F-RAM has the voltage before we measure it, we
      can't switch it off, and we don't see short peaks. The multimeter comes first.
+   - A supply that stays closer than about 10 mV to an end is sometimes in and sometimes out,
+     because of noise. Such a supply needs a repair, not a better measurement.
+   - A slow swing of less than RAIL_SPREAD in one millisecond isn't noticed. Whoever asks once
+     knows only this millisecond.
+   - A resistor of 4.7 kOhm in the wire to the pin protects the pin a little, and the leak of
+     1 uA makes 5 mV more error of it.
    - Not in these 26 mV, because the datasheet has no number for it: VREFINT may
-     change a little with the supply. */
+     change a little with the supply.
+
+   And without the wire? An open pin has no voltage of its own, so the ADC could show
+   anything, also 1,800 mV. That's why ui_hw.c pulls the pin to 0 V before each single
+   reading, and lets go of it only for the reading itself. A supply doesn't care:
+   the resistor of 30 to 50 kOhm takes less than 0.1 mA. An open pin stays low. How low?
+   Up to 1 uA leaks into it (DS8626 Rev 12, table 48) for 3.6 us at most, that is 3.6 pC. And
+   the capacitor inside the ADC (4 pF, table 67) still holds the reading before.
+   The 5 pF of the pin (table 48) start at 0.05 V, because the leak also runs through the
+   resistor. This ends at (5 pF * 0.05 V + 3.6 pC + 4 pF * V) / 9 pF = V, so 0.77 V. A wire that
+   hangs on the pin adds capacitance and makes it less. RAIL_OPEN is 0.85 V or more. Only 0.08 V
+   lie between them, but they only decide between 0 and "a wrong voltage". Up to 1,710 mV it's
+   0.9 V more.
+   One case stays: a bad contact of 100 kOhm or more to a higher voltage can look like 1,800 mV. */
 #ifndef RAIL_H
 #define RAIL_H
 #include <stdint.h>
 
 enum {
     RAIL_MIN = 1710, RAIL_MAX = 1890,   /* mV. The F-RAM works between these */
-    RAIL_SAMPLES = 16                   /* readings that are added up, against noise */
+    RAIL_SAMPLES = 16,                  /* readings that are added up, against noise */
+    RAIL_OPEN = 1200,                   /* steps of the ADC, 0.88 V at 3 V and 0.85 V at 2.9 V */
+    RAIL_SPREAD = 150                   /* steps, 0.11 V at 3 V. A good supply is steadier */
 };
 
-/* One measurement is 2 x 16 readings of about 12 us, so less than 1 ms: main.c
-   may ask at any time.
-   pin, vrefint: the sum of RAIL_SAMPLES readings of 12 bits each. calibration:
+/* The sum of the readings of one pin, or 0. It is 0 if one of them is as low as an open
+   pin: no wire, a loose wire or no voltage, and nobody can tell these apart from here. It is
+   also 0 if they are too far apart: the mean of a supply that swings says nothing. */
+uint32_t rail_sum(const uint16_t reading[RAIL_SAMPLES]);
+
+/* pin, vrefint: the sum of RAIL_SAMPLES readings of 12 bits each. calibration:
    the 16 bits at 0x1FFF7A2A. Returns mV, or 0 if it can't be true: no calibration,
    no answer from the ADC, or a VDDA that this board can't have. When the rail is
    above VDDA the result is VDDA, which is always more than RAIL_MAX. */
 uint32_t rail_from_adc(uint32_t pin, uint32_t vrefint, uint32_t calibration);
+
+/* The last result of rail_mv(), without a new measurement. ui_hw.c has it, for board_real(). */
+uint32_t rail_last(void);
 
 /* May we talk to the F-RAM? Not measured (0) means no. */
 int rail_ok(uint32_t mv);
