@@ -131,10 +131,16 @@ impl Shared {
 ///
 /// The EXPO block is rebuilt from XMP, an XMP profile from EXPO, and the XMP
 /// header from its profiles. A healthy block is never changed, and a block
-/// without a healthy twin is left exactly as it is.
+/// without a healthy twin is left exactly as it is. A second call finds nothing
+/// more to do.
 ///
-/// Limit: a card that never had an EXPO block looks the same as one whose EXPO
-/// block was wiped, so noise in that empty area becomes a valid EXPO block.
+/// If the header and XMP profile 2 are both damaged, and EXPO doesn't show a second
+/// profile, nobody can say if there was one. Then the header is left, and a damaged
+/// EXPO block too.
+///
+/// Limits: a card that never had an EXPO block looks the same as one whose EXPO
+/// block was wiped, so noise in that empty area becomes a valid EXPO block. And if
+/// EXPO had more profiles than XMP, a rebuilt EXPO block has only those of XMP.
 pub fn heal(image: &mut [u8]) -> Healed {
     if image.len() < 1024 {
         return Healed::default();
@@ -143,13 +149,15 @@ pub fn heal(image: &mut [u8]) -> Healed {
     let good = |m: u8| ok & m == m;
     let mut out = Healed { broken: !ok & 0b1111, ..Healed::default() };
     let twin = |image: &[u8], n: usize| Shared::from_expo(image.get(EXPO + 10 + 40 * n..EXPO + 50 + 40 * n).unwrap_or(&[]));
-    // Is there a second profile? Ask the healthy blocks only.
+    // Is there a second profile? Ask the healthy blocks only. EXPO can say yes but never no, because a card can have
+    // two XMP profiles and only one EXPO profile, or none. None means that nobody can say. Then we may not write
+    // "one profile" into a new header: the next heal would believe it and empty the damaged profile 2.
     let two = if good(HEADER) {
-        image[XMP + 3] & 2 != 0
+        Some(image[XMP + 3] & 2 != 0)
     } else if good(PROFILE_2) {
-        Shared::from_xmp(block(image, 2)).is_some()
+        Some(Shared::from_xmp(block(image, 2)).is_some())
     } else {
-        good(EXPO_BLOCK) && twin(image, 1).is_some()
+        (good(EXPO_BLOCK) && twin(image, 1).is_some()).then_some(true)
     };
 
     for (n, bit) in [(0, PROFILE_1), (1, PROFILE_2)] {
@@ -168,10 +176,9 @@ pub fn heal(image: &mut [u8]) -> Healed {
     }
     let now = check(image);
     let first = Shared::from_xmp(block(image, 1)).filter(|_| now & PROFILE_1 != 0);
-    let second = Shared::from_xmp(block(image, 2)).filter(|_| now & PROFILE_2 != 0 && two);
-    if let (false, Some(a)) = (good(EXPO_BLOCK), first)
-        && (!two || second.is_some())
-    {
+    let second = Shared::from_xmp(block(image, 2)).filter(|_| now & PROFILE_2 != 0 && two == Some(true));
+    let (two, all) = (second.is_some(), second.is_some() || two == Some(false)); // all: every profile that was there is here
+    if let (false, true, Some(a)) = (good(EXPO_BLOCK), all, first) {
         let e = &mut image[EXPO..EXPO + 128];
         e.fill(0);
         e[..7].copy_from_slice(&[b'E', b'X', b'P', b'O', 0x10, if two { 0x33 } else { 0x03 }, if two { 0x11 } else { 0x01 }]);
@@ -182,9 +189,7 @@ pub fn heal(image: &mut [u8]) -> Healed {
         seal(e);
         out.healed |= EXPO_BLOCK;
     }
-    if let (false, Some(a)) = (good(HEADER), first)
-        && (!two || second.is_some())
-    {
+    if let (false, true, Some(a)) = (good(HEADER), all, first) {
         let pmic = [image[198], image[199]];
         let h = &mut image[XMP..XMP + 64];
         h.fill(0);
