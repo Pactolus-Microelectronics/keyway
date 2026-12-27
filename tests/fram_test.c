@@ -295,13 +295,14 @@ static void test_half_copy(void) {
 /* The chip goes away in the middle of a read. The caller still gets the right card. */
 static void test_lost_in_a_read(void) {
     uint8_t b[1024];
-    for (int cut = 0; cut < 1060; cut += 53) {       /* 9 bytes for the ID, 4 for the command, 1,024 of the card, 9 for the ID */
+    enum { ALL = 9 + 2 * (4 + 1024) + 9 };           /* the ID, the card twice with its command, the ID again */
+    for (int cut = 0; cut < ALL + 53; cut += cut < 16 ? 1 : 53) {
         fresh(1);
         fram_start();
         chip.cut = cut;
         fram_read(3 * 1024, b, sizeof b);
         CHECK(!memcmp(b, cells + 3 * 1024, sizeof b));
-        CHECK(fram_real() == (cut >= 9 + 4 + 1024 + 9) && !chip.broken);
+        CHECK(fram_real() == (cut >= ALL) && !chip.broken);
     }
 }
 /* One wrong bit while the cards are copied at the start, for example from a level shifter that is
@@ -325,6 +326,18 @@ static void test_wrong_bit(void) {
         CHECK(!memcmp(before, cells, SIZE));
         reboot();
         CHECK(fram_real());                          /* the next start is a new chance */
+    }
+    /* The same when main.c asks for its mark, after a good start: it must see the right bytes. */
+    for (int flip = 1; flip <= 16; flip++) {
+        fresh(1);
+        memcpy(before, cells, SIZE);
+        fram_start();
+        chip.flip = flip;
+        fram_read(0, b, 8);
+        CHECK(!chip.flip && !memcmp(b, before, 8));
+        CHECK(!fram_real());
+        fram_write(0, b + 8, 8);                     /* and whatever it writes now can't hurt a card */
+        CHECK(!memcmp(before, cells, SIZE) && !chip.broken);
     }
 }
 /* The data is in the chip and not only in our copy, and it survives the cable. */

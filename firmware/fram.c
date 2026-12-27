@@ -87,21 +87,21 @@ void fram_start(void) {
     }
     if (real) {
         fram_read(0, memory, sizeof memory);
-        /* Two different answers mean a bad wire. Then main.c must not look for its mark in
-           the F-RAM: it could miss it, and write over a card that somebody made. */
-        if (real && !holds(0, memory, sizeof memory)) give_up();
         if (!real) for (uint32_t i = 0; i < sizeof memory; i++) memory[i] = 0;   /* half a copy is worse than none */
     } else fram_pins(0);
 }
 int fram_real(void) { return real; }
 uint32_t fram_id(void) { ready(); return id; }
 
+/* Reads everything twice. Two different answers mean a bad wire, and one wrong bit is
+   enough to do harm: main.c would miss its mark, and write over a card that somebody made. */
 void fram_read(uint32_t at, uint8_t *to, uint32_t n) {
     if (ready()) {
         begin(READ, at);
         for (uint32_t i = 0; i < n; i++) to[i] = fram_swap(0);
         fram_select(0);
-        if (ready()) return;                    /* it was there until the end */
+        if (!holds(at, to, n)) give_up();
+        else if (ready()) return;               /* it was there until the end */
     }
     while (n--) *to++ = memory[at++ % sizeof memory];
 }
