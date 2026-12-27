@@ -162,7 +162,7 @@ int main(void) {
     for (uint32_t i = 0; i < CARDS; i++) fram_write(SLOT(i + 1), cards[i], 1024);
     fram_write(SLOT(STICK), cards[0], 1024);
     put("{\"r\":\"boot\"}\n");
-    for (;;) if (uart_line(line, sizeof line)) {
+    for (;;) if (!uart_line(line, sizeof line)) board_idle(); else {
         uint32_t before = uart_interrupts;
         run(line);
         put("~irq "); num(before); put("\n");

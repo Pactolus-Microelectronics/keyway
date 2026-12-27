@@ -14,5 +14,6 @@ int button(void) { return 0; }
 int button_held(void) { return 0; }
 uint32_t rail_mv(void) { return 0; }
 void screen(const char *top, const char *big) { (void)top; (void)big; }
+void board_idle(void) { }
 int stick_read(uint32_t at, uint8_t *to, uint32_t n) { (void)at; (void)to; (void)n; return -1; }
 int stick_write(uint32_t at, const uint8_t *from, uint32_t n) { (void)at; (void)from; (void)n; return -1; }

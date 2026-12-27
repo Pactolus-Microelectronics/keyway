@@ -29,6 +29,20 @@
 static uint8_t memory[16 * 1024];
 static volatile uint32_t ms;
 
+/* Until the driver of the lights is there, the green light blinks once a second.
+   ui_board_ms() runs in the interrupt below, so it never holds up main.c, and it only
+   says that the chip runs and had no fault: a fault stops this interrupt, and the
+   light stands still. When main.c hangs, or Rust panics, the light goes on
+   blinking. Only an answer to "hello" proves that main.c is alive. BSRR changes
+   one pin and leaves the other lights alone. */
+STUB void ui_board_start(void) {
+    GPIOD_BSRR = 1u << LD4;                   /* on at once: the chip has started */
+    GPIOD_MODER = (GPIOD_MODER & ~(3u << 2 * LD4)) | 1u << 2 * LD4;   /* output */
+}
+STUB void ui_board_ms(uint32_t t) {
+    if (t % 500 == 0) GPIOD_BSRR = t % 1000 ? 1u << (LD4 + 16) : 1u << LD4;
+}
+
 void board_init(void) {
     RCC_AHB1ENR |= 1u << 0 | 1u << 3;         /* clocks for port A and port D */
     (void)RCC_AHB1ENR;                        /* a port needs two cycles to wake up; reading back waits (ES0182, 2.2.13) */
@@ -37,23 +51,18 @@ void board_init(void) {
        single bits there, never write a whole register. */
     GPIOA_PUPDR = (GPIOA_PUPDR & ~(3u << 6)) | 1u << 6;   /* pull-up on PA3: without a wire, noise would look like letters */
 
-    GPIOD_BSRR = 1u << LD4;                   /* on at once: the chip has started */
-    GPIOD_MODER = (GPIOD_MODER & ~(3u << 2 * LD4)) | 1u << 2 * LD4;   /* output */
+    ui_board_start();                         /* before the first interrupt: it looks if the button is held */
 
     STK_LOAD = 16000 - 1;                     /* 16,000 cycles at 16 MHz are 1 ms (PM0214, 4.5.2) */
     STK_VAL = 0;
     STK_CTRL = 7;                             /* processor clock, interrupt, on (PM0214, 4.5.1) */
 }
 
-/* Every millisecond. The light blinks from here, once a second, so it never
-   holds up main.c. So it only says that the chip runs and had no fault: a fault
-   stops this interrupt, and the light stands still. When main.c hangs, or Rust
-   panics, the light goes on blinking. Only an answer to "hello" proves that
-   main.c is alive. BSRR changes one pin and leaves the other lights alone. */
+/* Every millisecond. */
 void SysTick_Handler(void) {
     uint32_t t = ms + 1;
     ms = t;
-    if (t % 500 == 0) GPIOD_BSRR = t % 1000 ? 1u << (LD4 + 16) : 1u << LD4;
+    ui_board_ms(t);
     __asm volatile ("dsb" ::: "memory");      /* finish the write before we return (ES0182, 2.1.3) */
 }
 uint32_t millis(void) { return ms; }
@@ -85,5 +94,6 @@ STUB int button(void) { return 0; }
 STUB int button_held(void) { return 0; }
 STUB uint32_t rail_mv(void) { return 0; }
 STUB void screen(const char *top, const char *big) { (void)top; (void)big; }
+STUB void board_idle(void) { }
 STUB int stick_read(uint32_t at, uint8_t *to, uint32_t n) { (void)at; (void)to; (void)n; return -1; }
 STUB int stick_write(uint32_t at, const uint8_t *from, uint32_t n) { (void)at; (void)from; (void)n; return -1; }
