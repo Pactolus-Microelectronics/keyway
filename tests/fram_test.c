@@ -45,6 +45,7 @@ static struct {
     uint32_t dip_again;              /* and once more, so long after that. 0: no */
     int dip_seen;                    /* a measurement that sees only a part of it says: 1 bad, 0 good */
     int in_a_row, bad_seen;          /* good measurements in a row; was the last one bad? */
+    uint32_t highest;                /* of all measurements. rail_max() says it, and "hello" prints it: tests/ui_hw_test.c, main_test.c */
     int pins, selected, enabled;
     uint32_t n, at;                  /* bytes in this conversation; the next cell */
     uint8_t op;
@@ -99,6 +100,7 @@ uint32_t rail_mv(void) {
     fine = mv >= 1710 && mv <= 1890;
     chip.in_a_row = fine ? chip.in_a_row + 1 : 0;
     chip.bad_seen = !fine;
+    if (mv > chip.highest) chip.highest = mv;
     if (!fine) chip.good = 0;
     else if (!chip.good) chip.good = now;
     return mv;
@@ -574,7 +576,7 @@ static void test_dip(int seen, int idle) {
     CHECK(gave_up > 5);
 }
 /* Nobody uses the F-RAM, and somebody pulls the stick. main.c has nothing to do and calls fram_idle()
-   again and again. It switches off, and nothing more: the next access decides how it goes on. */
+   again and again. It switches off. From then on it only measures: the next access decides how it goes on. */
 static void idle_for(uint32_t time) { for (uint32_t t = now; now - t < time; millis()) fram_idle(); }
 static void test_idle(void) {
     uint8_t a[64], b[64];
@@ -595,16 +597,47 @@ static void test_idle(void) {
         idle_for(1000);
         if (again) chip.mv = 1800;
         idle_for(1000);
-        CHECK(!chip.measured && !chip.opened && !chip.pins && chip.bytes == bytes && !chip.broken);
+        CHECK(chip.measured >= 18 && chip.measured <= 22 && !chip.opened && !chip.pins && chip.bytes == bytes && !chip.broken);
+        chip.in_a_row = 0; chip.good = 0;            /* what fram_idle() has seen is no permission: the access needs two good ones of its own */
         fram_read(3000, b, sizeof b);
         CHECK(!memcmp(a, b, sizeof a) && fram_real() == again && chip.pins == again && !chip.broken);
     }
     fram_start();
     chip.mv = 1950;
-    fram_start();                                    /* without an F-RAM there is nothing to look after */
+    fram_start();                                    /* without an F-RAM it still measures, for "max", and opens nothing */
     chip.measured = chip.opened = 0;
     idle_for(1000);
-    CHECK(!chip.measured && !chip.opened && !chip.broken);
+    CHECK(chip.measured >= 9 && chip.measured <= 11 && !chip.opened && !chip.broken);
+}
+/* The stick stays on after we have let go, and too much voltage breaks the F-RAM then too. So somebody must see it: a
+   contact reads 0, the supply rises to 2,600 mV between two questions of the laptop, and falls again.
+   All ways to closed pins: 0 a bad measurement, 1 the F-RAM went silent, 2 it was never there, 3 nor was its supply. */
+static void test_watch_goes_on(void) {
+    static const uint32_t after[] = { 0, 1500, 1800 };   /* what the contact says after the rise */
+    uint8_t a[64];
+    for (int way = 0; way < 4; way++) for (int i = 0; i < 3; i++) {
+        fresh(1);
+        if (way == 2) chip.power = 0;
+        if (way == 3) chip.mv = 0;
+        fram_start();
+        if (way == 1) { chip.power = 0; fram_read(0, a, sizeof a); }
+        CHECK(fram_real() == !way && chip.pins == !way);
+        chip.mv = 0;
+        idle_for(500 + 37 * (uint32_t)i);
+        CHECK(!chip.pins && chip.highest <= 1890);
+        uint32_t bytes = chip.bytes;
+        chip.opened = 0;
+        chip.mv = 2600; idle_for(200);
+        chip.mv = after[i];
+        chip.measured = 0;
+        idle_for(60000);                             /* it goes on for as long as the board runs */
+        CHECK(chip.highest == 2600 && chip.measured >= 590 && chip.measured <= 610);
+        CHECK(!chip.opened && !chip.pins && chip.bytes == bytes && fram_real() == !way && !chip.broken);
+        if (after[i] != 1800) continue;
+        chip.in_a_row = 0; chip.good = 0;
+        fram_read(0, a, sizeof a);                   /* and only now, if the F-RAM is still in use, the pins open again */
+        CHECK(chip.pins == !way && fram_real() == !way && !chip.broken);
+    }
 }
 /* A clock that stands still must not stop the board. */
 static void test_no_clock(void) {
@@ -782,7 +815,7 @@ static void test_lost(uint32_t mv, uint8_t id) {
     CHECK(fram_real());
 }
 
-/* Nobody typed a voltage. Then a perfect measurement opens nothing, not even after an hour. */
+/* Nobody typed a voltage. Then a perfect measurement opens nothing, not even after an hour, and fram.c doesn't measure at all. */
 static void test_nobody_typed(void) {
     for (int noise = 0; noise < 2; noise++) {
         fresh(1);
@@ -792,6 +825,7 @@ static void test_nobody_typed(void) {
             idle_for(20000);
             check_stand_in();
             CHECK(!chip.opened && !chip.bytes && !fram_id());
+            CHECK(!chip.measured);
             restart();
         }
     }
@@ -816,6 +850,7 @@ int main(void) {
     test_two_gaps();
     for (int i = 0; i < 4; i++) test_dip(i & 1, i & 2 ? 0xFF : 0);
     test_idle();
+    test_watch_goes_on();
     test_no_clock();
     test_loose_wire();
     test_half_copy();

@@ -175,9 +175,18 @@ static void next_ms(void) {
     for (int i = 0; i < 4; i++) h = h * 1009 + t4[13 + i];
     if (clock_ms < 24000) show[clock_ms] = h;
 }
-/* fram.c switches the F-RAM off here when its supply is gone. */
-static int fram_idles;
-void fram_idle(void) { fram_idles++; }
+/* fram.c looks after the F-RAM's supply here. With a typed voltage it measures every 100 ms, for as long as the board runs.
+   main.c's side waits for that, and the interrupts go on. */
+enum { COUNTED = 9 };                      /* ms for one rail_mv() with a bad contact: ui_hw.c counts the machine code, this model only the registers */
+static int fram_idles, steady;
+void fram_idle(void) {
+    static uint32_t last;
+    fram_idles++;
+    if (!steady || clock_ms - last < 100) return;
+    last = clock_ms;
+    rail_mv();
+    for (int i = 0; i < COUNTED; i++) next_ms();
+}
 /* i2c1.c has a test of its own. It needs the SysTick, and the main loop: never from an interrupt. */
 int i2c1_send(uint8_t address, const uint8_t *bytes, uint32_t n) {
     (void)bytes;
@@ -485,6 +494,40 @@ static void test_screen(void) {
     }
 }
 
+/* A measurement every 100 ms, and each one as long as it can be: a bad contact that needs all three tries, and a screen
+   that holds the bus. First a picture and a note, then the self-test.
+   The lights and the notes must not stutter, and no byte of the UART may get lost: its interrupt has to come in time, and
+   main.c has to be back before the ring in uart.c is full, which holds 255 bytes. */
+static void test_steady(void) {
+    enum { BYTE = 86806, SYSTICK = 31000, WHOLE = 12 * RAIL_SAMPLES };   /* ns: 10 bits at 115,200 baud, the longest SysTick interrupt */
+    static uint32_t calm[2][24000];
+    double away[2] = { 0, 0 };             /* the longest time that main.c waits for board_idle(), in ms */
+    int late[2] = { 0, 0 }, elsewhere = 0, all = 0;
+    for (steady = 0; steady < 2; steady++) for (int test = 0; test < 2; test++) {
+        board(); w.wire = 1; w.rail = 1.88; w.ohm = 1; w.pf = 1e5; w.noise = 0; w.screen = HANGS;
+        memset(show, 0, sizeof show); starts = 0;
+        screen("CARD 1", "6000");
+        if (test) board_test(); else { lights(15); tone(440); }
+        while (clock_ms < 22000) {
+            int sent = sends, before = starts;
+            next_ms(); board_idle();
+            if (!steady) continue;
+            before = starts - before; all += before / WHOLE;
+            double t = (before + WHOLE - 1) / WHOLE * COUNTED + (sends - sent) * 1.82;   /* i2c1.c gives up after 1.82 ms */
+            if (t > away[test]) away[test] = t;
+        }
+        if (!steady) { memcpy(calm[test], show, sizeof show); continue; }
+        for (int i = 1; i < 22000; i++) if (show[i] != calm[test][i]) { late[test]++; elsewhere += i < 8000 || i > 8100; }
+        CHECK(strange == 0); CHECK(masked_longest < 20000 && 20000 + SYSTICK < BYTE);
+    }
+    steady = 0;
+    printf("ui_hw: measuring all the time, %d times: main.c is away for %.1f ms at most, in the self-test for %.1f. Of 22,000 ms of the show, %d and %d differ\n",
+           all, away[0], away[1], late[0], late[1]);
+    CHECK(all > 400);                      /* nearly all of them took all three tries, each with the pull-up */
+    CHECK(late[0] == 0 && elsewhere == 0 && late[1] <= 20);   /* only the light for the voltage, which main.c's side measures, comes a little later */
+    CHECK(away[0] * 1e6 < 255. * BYTE);
+}
+
 int main(void) {
     test_start();
     test_lights_and_notes();
@@ -499,6 +542,7 @@ int main(void) {
     test_selftest();
     test_short_selftest();
     test_screen();
+    test_steady();
     printf("ui_hw: %d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

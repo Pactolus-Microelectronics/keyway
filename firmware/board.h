@@ -21,7 +21,7 @@ uint32_t rail_mv(void);                       /* the F-RAM's supply in mV, measu
 uint32_t rail_max(void);                      /* the highest result of rail_mv() since the start, so never less than the last one */
 void screen(const char *top, const char *big);  /* a small line and a large line on the OLED */
 void board_test(void);                        /* starts a self-test of 20 seconds for the eyes and returns at once */
-void board_idle(void);                        /* main.c calls it when it has nothing to do. 6 ms at most, about 15 when the self-test changes its text or the F-RAM's supply fails */
+void board_idle(void);                        /* main.c calls it when it has nothing to do. 6 ms at most for the screen. Up to 9 more every 100 ms for the F-RAM's supply, if somebody typed a voltage, and 9 once in the self-test */
 int stick_read(uint32_t at, uint8_t *to, uint32_t n);          /* the played RAM stick over I2C; 0 = done */
 int stick_write(uint32_t at, const uint8_t *from, uint32_t n); /* 0 = done, anything else = no answer */
 

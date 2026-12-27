@@ -23,7 +23,9 @@ void fram_start(void);
    supply once, and switches the level shifter off if the value is bad. So after the supply is gone, we drive
    the F-RAM's lines for about 0.1 s, plus the longest calculation or picture for the screen that comes just then.
    Nobody has measured that sum on the chip. A program that hangs without a fault never gets here.
-   It never switches anything on: the next access does that, if it can. */
+   It goes on measuring when the pins are closed, also without an F-RAM: the memory stick still feeds the chip then, and
+   rail_max() must hear of a voltage that is too high. But it never switches anything on: the next access does that, if it can.
+   Without a good typed voltage it does nothing at all. */
 void fram_idle(void);
 int fram_real(void);             /* 1: the F-RAM holds the cards. 0: normal memory does */
 

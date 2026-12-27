@@ -131,9 +131,9 @@ void fram_start(void) {
 }
 void fram_idle(void) {
     static uint32_t last;
-    if (!open || millis() - last < 100) return;
+    if (!rail_ok(FRAM_HAND_MV) || millis() - last < 100) return;
     last = millis();
-    if (!supply_ok()) let_go();
+    if (!supply_ok() && open) let_go();         /* with closed pins too: rail_max() must hear of a voltage that is too high */
 }
 int fram_real(void) { return real; }
 uint32_t fram_id(void) { ready(); return id; }
