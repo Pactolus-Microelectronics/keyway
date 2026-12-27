@@ -1,1 +1,1 @@
-@call "%~dp0keyway.bat" start %*
+@"%~dp0keyway.bat" start %*

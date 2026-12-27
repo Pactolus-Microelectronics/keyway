@@ -1,1 +1,1 @@
-@call "%~dp0keyway.bat" heal %*
+@"%~dp0keyway.bat" heal %*

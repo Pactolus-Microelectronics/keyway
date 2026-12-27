@@ -81,6 +81,18 @@ class DoubleClick(unittest.TestCase):
         code, said = self.click("check.bat", where)
         self.assertEqual((code, said.count("  fits")), (0, 4), said)
 
+    def test_odd_folder_names(self):
+        for name in "100% Keyway", "50% off 20% more", "a^b", "wow! it's {new}":
+            folder = self.temp / name
+            folder.mkdir()
+            for bat in "keyway.bat", "start.bat", "break.bat", "heal.bat", "check.bat":
+                shutil.copy(self.folder / bat, folder)
+            (folder / "keyway.py").write_text("import sys; print('here:', *sys.argv[1:])")
+            for bat in "start.bat", "break.bat", "heal.bat", "check.bat":
+                code, said = self.click(f"../{name}/{bat}", "--http 1234")
+                self.assertEqual(code, 0, said)
+                self.assertRegex(said, "here: " + bat[:-4] + " .*--http 1234")
+
     def test_heal_before_start(self):
         code, said = self.click("heal.bat", f"--http {self.port}")
         self.assertEqual(code, 1)

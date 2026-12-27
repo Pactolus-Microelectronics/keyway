@@ -1,1 +1,1 @@
-@call "%~dp0keyway.bat" break --slow %*
+@"%~dp0keyway.bat" break --slow %*
