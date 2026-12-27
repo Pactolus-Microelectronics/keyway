@@ -54,7 +54,7 @@
    good contact, and the answer is 0. With our 4.7 kOhm and up to 100 pF they are less than 10 mV
    apart, for 30 and for 50 kOhm in the chip (table 48). tests/ui_hw_test.c tries contacts up to 1 MOhm with up
    to 100 nF, also five measurements in a row, as fram.c makes them: a voltage that looks good is at most 1.95 V, before
-   the 26 mV from above. With a larger capacitor that is not true, see below.
+   the 26 mV from above. With only a little more than 100 nF that is not true, see below.
    The pull-up comes only after a good first result. So it feeds no dead supply (it could give 0.1 mA), and it
    never lifts the pin above VDDA.
 
@@ -63,12 +63,13 @@
      the board's ground, and the F-RAM's from its own.
    - The wire is at another point with 1.8 V, and not at the F-RAM's supply pin.
    - A capacitor at PC1. NONE MAY SIT THERE, also not a small one against noise, because the pin can't follow the
-     pull resistors then. With 0.3 to 100 nF the two readings are too far apart. So a good supply looks wrong, and the
-     F-RAM stays off. More than 100 nF are dangerous together with a bad contact: the capacitor keeps its charge
-     from one measurement to the next, the pin creeps through the window, and two values in a row look good. Two
-     models of the pin say how much too high the voltage can be then: up to 2.6 and 3.3 V look good with 200 nF
-     and 100 kOhm, 3.1 and 2.9 V with 300 nF, and 4.4 V in one of them with 110 nF and 470 kOhm. So the board
-     can't protect the F-RAM from that. The multimeter can, at the F-RAM's own contacts.
+     pull resistors then. From 0.3 nF on the two readings are too far apart. So a good supply looks wrong, and the
+     F-RAM stays off. With more it gets dangerous, together with a bad contact: the capacitor keeps its charge
+     from one measurement to the next, the pin creeps through the window, and two values in a row look good. In our
+     model that begins suddenly, between 102 and 104 nF, and up to 4.5 V look good there. A part with "100 nF" on it
+     can have 110 nF or more, so it is dangerous too. With 200 nF and 100 kOhm, up to 2.6 and 3.3 V look good in two
+     models, and with 300 nF 3.1 and 2.9 V. So the board can't protect the F-RAM from that. The multimeter can, at
+     the F-RAM's own contacts.
 
    A WIRE WITH 3.3 OR 5 V AT PC1. While the ADC reads the pin, it isn't five-volt tolerant (note 5, page 63). Then its
    absolute limit is 4.0 V (table 11, page 80), and 3.3 V stay below that. 5 V don't: a direct wire puts them on the

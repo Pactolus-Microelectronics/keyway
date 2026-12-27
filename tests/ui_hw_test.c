@@ -338,8 +338,10 @@ static void test_contact(void) {
 static int looks_good(double volt, double kohm, double farad_p, int corner) {
     board(); w.wire = 1; w.down = corner & 1 ? 50 : 30; w.up = corner & 2 ? 50 : 30; w.vdda = corner & 4 ? 3.1 : 2.9; w.leak = corner & 8 ? 1 : -1;
     w.ohm = kohm; w.pf = farad_p; w.rail = volt; pin = cap = volt;
-    for (int tries = 5, good = 0; tries; tries--) { pass(1.5e6); good = rail_ok(rail_mv()) ? good + 1 : 0; if (good == 2) return 1; }
-    return 0;
+    int good = 0;
+    for (int tries = 5; tries && good < 2; tries--) { pass(1.5e6); good = rail_ok(rail_mv()) ? good + 1 : 0; }
+    CHECK(strange == 0);
+    return good == 2;
 }
 static void test_capacitor(void) {
     static const double pf[] = { 15, 100, 1000, 1e4, 1e5 }, ohm[] = { 4.7, 47, 220, 1000 }, volt[] = { 1.96, 2.1, 2.5, 3.1, 4.2, 5 };
@@ -348,8 +350,8 @@ static void test_capacitor(void) {
     /* rail.h warns that a larger one makes a wrong voltage look good. If this fails, somebody has made it better: change rail.h. */
     int good = 0;
     for (int mv = 2500; mv <= 3300; mv += 50) good += looks_good(mv / 1000., 100, 2e5, 2);
+    printf("ui_hw: with 200 nF and a bad contact, %d of 17 wrong voltages look good\n", good);
     CHECK(good > 0);
-    CHECK(strange == 0);
 }
 
 /* Without a wire: every leak that the datasheet allows, both signs, a bare pin or a long wire that hangs in
