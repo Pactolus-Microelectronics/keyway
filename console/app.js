@@ -102,7 +102,7 @@ function heard(l) {
   if (w[0] === 'fram') { const n = +w[3]; log(`${w[1] === 'r' ? 'Read' : 'Wrote'} ${big(n)} byte${n === 1 ? '' : 's'} ${w[1] === 'r' ? 'from' : 'to'} the F-RAM`, `${realFram() ? '' : 'ordinary memory stands in for: '}SPI ${w[1] === 'r' ? '03h read' : '02h write'}, address 0x${w[2]}`, [3, 6], ['cpu', 'spi', 'fram']); }
   else if (w[0] === 'crc') log(`${BLOCKS[w[1]].n}: the key ${w[2] === w[3] ? 'fits' : 'does not fit'}`, `calculated ${w[2]}, stored ${w[3]}`, [], ['cpu']);
   else if (w[0] === 'light') lamp = w;
-  else if (w[0] === 'tone' && lamp) { log(`${BLOCKS[lamp[1]].n} light ${lamp[2] === '1' ? 'on' : 'blinks'}, note ${big(+w[1])} Hz`, '', [3, 9, 10, 13], ['cpu', 'out', 'lamps']); lamp = null; }
+  else if (w[0] === 'tone' && lamp) { log(`${BLOCKS[lamp[1]].n} light ${lamp[2] === '1' ? 'on' : 'blinks'}, note ${big(+w[1])} Hz`, real.includes(9) ? '' : 'only on this page, nothing is connected to the board yet', [3, 9, 10, 13], ['cpu', 'out', 'lamps']); lamp = null; }
   else if (w[0] === 'irq') log(`Receive interrupt ran ${w[1]} times`, 'USART2_IRQHandler, once per letter', [8], ['usart', 'cpu']);
 }
 
@@ -146,7 +146,7 @@ function viewConnect() {
 function library(l = document.querySelector('.lib')) {
   if (!l) return;
   if (!connected) { l.replaceChildren(el('p', '', 'The library of real RAM cards appears here.')); return; }
-  l.replaceChildren(el('p', '', 'Real cards in the F-RAM. Pick one for the stick:'), ...[1, 2, 3, 4, 5, 6].filter(i => slots[i]).map(i => { const b = el('button'); b.append(el('span', '', i), el('span', '', slots[i])); b.setAttribute('aria-pressed', stick === i); b.disabled = busy > 0; b.onclick = () => cmd('plug ' + i); return b; }));
+  l.replaceChildren(el('p', '', `Real cards${realFram() ? ' in the F-RAM' : ''}. Pick one for the stick:`), ...[1, 2, 3, 4, 5, 6].filter(i => slots[i]).map(i => { const b = el('button'); b.append(el('span', '', i), el('span', '', slots[i])); b.setAttribute('aria-pressed', stick === i); b.disabled = busy > 0; b.onclick = () => cmd('plug ' + i); return b; }));
 }
 const connect = () => queueUp(async () => {
   say('Connecting', 'First the board tells who it is. Then it reads its list of cards.');
