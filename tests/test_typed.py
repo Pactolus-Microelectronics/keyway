@@ -91,6 +91,15 @@ class Typed(unittest.TestCase):
                 self.assertFalse(self.build(*options, BROKEN="1")[0])
                 self.assertFalse(any(f.exists() for f in old))
 
+    def test_the_rust_core_of_this_run(self):
+        """With CARGO_TARGET_DIR set, cargo puts its result somewhere else, and an old one can still be in the usual place."""
+        old = self.folder / "ffi" / CORE
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_text("an old core")
+        self.assertTrue(self.build(CARGO_TARGET_DIR="elsewhere")[0])
+        firmware = (self.folder / "firmware" / "keyway-hw.elf").read_text()
+        self.assertTrue(firmware.endswith("the core of today\n"), firmware)
+
     def test_flash(self):
         for options, mv in ((), None), (("--i-measured", "1.80"), "1800"), (("--h6",), None):
             with self.subTest(options):

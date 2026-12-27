@@ -55,7 +55,8 @@ need cargo "Install Rust from https://rustup.rs, then run: rustup target add thu
 # On Windows, python3 can be a link to the Microsoft Store, so we try it before we use it.
 PY=python3; $PY -c "" 2>/dev/null || PY=python
 $PY make_cards.py
-(cd ffi && cargo rustc --release --target thumbv7em-none-eabihf --crate-type staticlib $KW_STD)
+# --target-dir, because CARGO_TARGET_DIR or cargo's settings can name another folder. Then we would link an old core below.
+(cd ffi && cargo rustc --release --target-dir target --target thumbv7em-none-eabihf --crate-type staticlib $KW_STD)
 arm-none-eabi-gcc $F $SUPPLY \
   firmware/startup.s firmware/main.c firmware/uart.c firmware/board_hw.c firmware/fram.c \
   firmware/ui.c firmware/ui_hw.c firmware/rail.c firmware/oled.c firmware/i2c1.c ffi/target/thumbv7em-none-eabihf/release/libkw.a -lgcc -o $ELF
