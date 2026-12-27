@@ -71,6 +71,14 @@ static void check_released(void) {
     CHECK(mode(11) == 1 && !(port.odr >> 11 & 1) && !port.oe);
     CHECK(port.moder >> 24 == 0);
 }
+/* What every start does, with or without the F-RAM. */
+static void test_start(void) {
+    start(0);
+    CHECK(port.stk_load == 15999 && port.stk_ctrl == 7);     /* 16,000 cycles at 16 MHz are 1 ms, with the interrupt */
+    CHECK(port.a_pupdr == (0x64000000 | 1u << 6));           /* PA3 is pulled up, and the programmer's pins are as before */
+    CHECK(port.d_moder == 1u << 24);                         /* the green light, and no other pin of port D */
+    CHECK_RULES();
+}
 static void test_no_supply(void) {
     static const uint32_t t[] = { 0, 1, 1709, 1891, 1950, 3000, 0xFFFFFFFF, 1710, 1800, 1890 };
     uint8_t b[4];
@@ -142,6 +150,7 @@ static void test_real(void) {
 }
 
 int main(void) {
+    test_start();
     test_no_supply();
     if (good(FRAM_HAND_MV)) { test_good_supply(); test_supply_lost(); }
     test_real();

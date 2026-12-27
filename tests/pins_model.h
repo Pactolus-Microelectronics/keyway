@@ -7,6 +7,7 @@
        410 ns to go off (TI SCES643L, page 10; SCES642L, page 10)
      - the outputs have the speed that the shifter needs, before they become outputs
      - nobody drives PB14, and nobody changes a pin that belongs to somebody else
+     - nobody touches a register that isn't in this file
 
    The test says what is behind the shifter: the four functions wire_...() below. */
 #include <stdint.h>
@@ -19,6 +20,7 @@ static uint8_t wire_byte(uint8_t out);
 
 static struct {
     uint32_t ahb, apb1, moder, odr, ospeedr, pupdr, afrh, cr1, sr, dr, bsrr, other;   /* registers */
+    uint32_t a_pupdr, d_moder, d_bsrr, stk_ctrl, stk_load, stk_val;
     uint32_t last;                       /* the address of the last access: a write shows only at the next one */
     int busy, arrived, oe, low, waited; uint8_t in;
     int taken;                           /* does the STM32 drive one of the four pins? */
@@ -30,6 +32,7 @@ static struct {
 /* The values after a reset: RM0090 rev 23, section 8.4. PB3 and PB4 belong to the programmer. */
 static void port_reset(void) {
     port.ahb = 0x00100000; port.apb1 = 0; port.moder = 0x280; port.odr = 0; port.ospeedr = 0xC0; port.pupdr = 0x100;
+    port.a_pupdr = 0x64000000; port.d_moder = 0; port.stk_ctrl = port.stk_load = 0;                     /* PA13 to PA15 are the programmer's */
     port.afrh = 0; port.cr1 = 0; port.bsrr = 0; port.last = 0; port.busy = port.arrived = 0;
     if (port.low) wire_select(0);        /* the shifter goes off, and the resistor pulls select up */
     port.oe = port.low = 0; port.waited = 1;
@@ -45,6 +48,8 @@ static void settle(void) {
     port.last = 0;
     if (a >= 0x40020400 && a < 0x40020800) RULE(port.ahb & 1u << 1);     /* port B has its clock */
     if (a >= 0x40003800 && a < 0x40003C00) RULE(port.apb1 & 1u << 14);   /* SPI2 has its clock */
+    if (a >= 0x40020000 && a < 0x40020400) RULE(port.ahb & 1u);          /* port A */
+    if (a >= 0x40020C00 && a < 0x40021000) RULE(port.ahb & 1u << 3);     /* port D */
     if (a == 0x40020418) port.odr = (port.odr & ~(port.bsrr >> 16)) | (port.bsrr & 0xFFFF);
     if (a == 0x4000380C) {
         if (port.dr == (FRESH | port.in)) port.arrived = 0;              /* it was a read */
@@ -92,7 +97,14 @@ static volatile uint32_t *reg(uint32_t a) {
     case 0x40003800: return &port.cr1;
     case 0x40003808: port.sr = 2u | (uint32_t)port.arrived | (port.busy ? 0x80u : 0); if (port.busy) port.busy--; return &port.sr;
     case 0x4000380C: port.dr = FRESH | port.in; return &port.dr;
+    case 0x4002000C: return &port.a_pupdr;
+    case 0x40020C00: return &port.d_moder;
+    case 0x40020C18: return &port.d_bsrr;
+    case 0xE000E010: return &port.stk_ctrl;
+    case 0xE000E014: return &port.stk_load;
+    case 0xE000E018: return &port.stk_val;
     }
+    RULE(!"a register that nobody here needs");
     port.other = 0;
     return &port.other;
 }

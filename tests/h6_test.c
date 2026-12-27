@@ -8,14 +8,14 @@ static int checks, failed;
 #define CHECK(x) do { checks++; if (!(x)) { failed++; printf("%s:%d: wrong: %s\n", __FILE__, __LINE__, #x); } } while (0)
 
 /* ---- the model ---- */
-static struct { uint32_t ahb, a_idr, b_moder, b_ospeedr, b_idr, b_odr, d_moder, d_odr, bsrr, other, last; } r;
+static struct { uint32_t ahb, a_idr, b_moder, b_ospeedr, b_idr, b_odr, d_moder, d_odr, bsrr, stk[3], last, other; int waited; } r;
 static int broken, why;                      /* broken rules, and the line of the first one */
 #define RULE(x) do { if (!(x) && !broken++) why = __LINE__; } while (0)
 static uint32_t mode(int pin) { return r.b_moder >> 2 * pin & 3; }
 static int high(int pin) { return r.b_odr >> pin & 1; }
 static void settle(void) {
     static int was_on, was; static uint32_t odr;
-    int on, lines;
+    int on, lines, moved;
     if (r.last == 0x40020418) r.b_odr = (r.b_odr & ~(r.bsrr >> 16)) | (r.bsrr & 0xFFFF);
     if (r.last == 0x40020C18) r.d_odr = (r.d_odr & ~(r.bsrr >> 16)) | (r.bsrr & 0xFFFF);
     r.last = 0;
@@ -25,6 +25,10 @@ static void settle(void) {
     for (int pin = 11; pin < 16; pin++) RULE(mode(pin) <= 1);   /* and no pin belongs to the SPI */
     RULE((r.b_moder & 0x3FFFFF) == 0x280 && (r.b_ospeedr & 0x3FFFFF) == 0xC0 && !(r.b_odr & 0x7FF));   /* the neighbours */
     RULE(!(r.d_moder & 0xFFFFFF) && !(r.d_odr & 0xFFF));
+    /* It gets 1 us for each change before a line moves (0.41 us to go off, 1 us to go on: see board_hw.c). */
+    moved = (r.b_odr & 0xB000) != odr || lines != was;
+    if (moved) RULE(r.waited);
+    if (on != was_on) r.waited = 0;
     /* While the shifter is on, no line changes. Only step 6 lets go of all of them. */
     if (on && was_on) RULE((r.b_odr & 0xB000) == odr && (lines == was || lines == 0));
     was_on = on; was = lines; odr = r.b_odr & 0xB000;
@@ -41,13 +45,14 @@ static volatile uint32_t *reg(uint32_t a) {
     case 0x40020C00: return &r.d_moder;
     case 0x40020418: case 0x40020C18: RULE(r.ahb >> 1 & r.ahb >> 3 & 1); r.bsrr = 0; return &r.bsrr;
     }
-    RULE(a >= 0xE000E010 && a <= 0xE000E018);                /* SysTick, and nothing else: no SPI, no other clock */
+    if (a >= 0xE000E010 && a <= 0xE000E018) return &r.stk[(a - 0xE000E010) / 4];
+    RULE(!"SysTick, and nothing else: no SPI, no other clock");
     r.other = 0;
     return &r.other;
 }
 #define REG(a) (*reg(a))
 #define DSB() ((void)0)
-#define PAUSE(us) settle()
+#define PAUSE(us) do { settle(); if ((us) >= 1) r.waited = 1; } while (0)
 #define CPUID 0x410FC241u
 
 static char said[4000]; static const char *line_in;
@@ -94,6 +99,7 @@ int main(void) {
         CHECK(!strncmp(said, title, sizeof title - 1));
         memmove(said, said + sizeof title - 1, strlen(said + sizeof title - 1) + 1);
     }
+    CHECK(r.stk[0] == 7 && r.stk[1] == 15999);               /* 1 ms at 16 MHz, with the interrupt */
     run(200, 1);
     check_step(0);
     run(200, 0);
