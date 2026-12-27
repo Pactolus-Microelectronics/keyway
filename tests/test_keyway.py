@@ -2,6 +2,7 @@
 """Does keyway.py survive a bad day? A fake serial port does the harm: tests/fake/serial.
 Needs Node.js, and no board. Run: python tests/test_keyway.py"""
 import argparse
+import atexit
 import contextlib
 import http.client
 import http.server
@@ -11,10 +12,12 @@ import os
 import pathlib
 import queue
 import re
+import shutil
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -30,6 +33,10 @@ from side_by_side import main  # noqa: E402
 assert pathlib.Path(serial.__file__).parent == FAKE / "serial", "these tests must never open a real port"
 CARD = (ROOT / "cards" / "teamgroup-6000.spd").read_bytes()
 LONG = 30  # seconds. Only a hang takes so long: a fresh computer on GitHub is slow at first
+# An alarm of a test must never look like a real one, or end one. So the tests have a file of their own.
+REAL_FILE, FOLDER = keyway.Supply.FILE, pathlib.Path(tempfile.mkdtemp())
+keyway.Supply.FILE = FOLDER / "alarm.json"
+atexit.register(shutil.rmtree, FOLDER, True)
 LAPTOP = "COM3=bluetooth COM4=bluetooth COM5=cp2102 COM6=bluetooth"
 
 
@@ -47,6 +54,19 @@ def soon(true, seconds=3.0):
             raise AssertionError(f"this didn't happen within {seconds} s")
         time.sleep(0.005)
     return time.monotonic() - start
+
+
+def real_file():
+    return REAL_FILE.read_bytes() if REAL_FILE.is_file() else None
+
+
+def setUpModule():
+    global found
+    found = real_file()
+
+
+def tearDownModule():
+    assert real_file() == found, "a test has changed the real file of the alarm"
 
 
 class Page:
@@ -74,6 +94,9 @@ class Page:
 
 
 class Bench(unittest.TestCase):
+    def setUp(self):
+        keyway.Supply.FILE.unlink(missing_ok=True)
+
     def begin(self, ports=LAPTOP, **options):
         serial.world.__init__(ports)
         self.a = argparse.Namespace(**{"port": None, "emu": False, "practice": False, "http": free_port(), **options})
@@ -904,9 +927,9 @@ class Tabs(Bench):
         self.assertEqual(self.board.others(), before)
         self.hub.supply.reading({"r": "hello", "mv": 2600})
         self.hub.supply.reading({"r": "hello", "mv": 1800})
-        self.assertNotEqual(self.press("a", "/api/measured", "").get("r"), "measured")
+        self.assertNotEqual(self.press("a", "/api/alarm", "measured").get("r"), "ended")
         self.assertEqual(self.hub.supply.high, 2600)
-        self.assertEqual(self.press("b", "/api/measured", "")["r"], "measured")
+        self.assertEqual(self.press("b", "/api/alarm", "measured")["r"], "ended")
         self.assertEqual(self.press("b")["ok"], 15)
         self.close(streams["b"])
         c = http.client.HTTPConnection("127.0.0.1", self.a.http, timeout=LONG)  # only three are awake now. But "a" doesn't come back by itself
@@ -991,7 +1014,8 @@ class Supplied(Bench):
             p = mock.patch.object(keyway.Hub, name, seconds)
             p.start()
             self.addCleanup(p.stop)
-        begin, self.mv = serial.Board.__init__, mv
+        begin, self.top = serial.Board.__init__, 0
+        self.mv = mv
 
         def measuring(board):
             begin(board)
@@ -1011,27 +1035,34 @@ class Supplied(Bench):
         page = page or self.page
         soon(lambda: page.supply and (page.supply[-1]["supply"], page.supply[-1]["mv"]) == (state, mv), LONG)
 
-    def press(self):
-        """A person presses "I measured there". Did it work?"""
-        return json.loads(self.request("POST", "/api/measured", "", **self.me)[2])["r"] == "measured"
+    def press(self, button="measured"):
+        """A person presses this button of the red band. Did it work?"""
+        return json.loads(self.request("POST", "/api/alarm", button, **self.me)[2])["r"] == "ended"
 
 
 class Voltage(Supplied):
     """What the pages hear about the voltage, and who can end the alarm."""
 
     def test_the_board_remembers_what_nobody_asked_for(self):
-        self.start(1800)
+        board = self.start(1800, every=1)
         self.shows("in range", 1800)
-        self.mv = 2600  # between two questions
+        before = board.commands.count("hello")
+        self.mv = 2600
+        time.sleep(0.2)
         self.mv = 1800
+        self.assertEqual(board.commands.count("hello"), before)  # nobody has asked while it was high
         self.shows("high", 1800)
-        self.assertEqual(self.page.supply[-1]["high"], 2600)
-        time.sleep(0.5)
+        self.assertEqual((self.page.supply[-1]["high"], self.page.supply[-1]["end"]), (2600, []))
+        soon(lambda: board.commands.count("hello") > before + 2, LONG)
         self.assertFalse(self.press())  # it reads 1,800 now, but it hasn't started again
+        self.assertEqual((self.page.supply[-1]["supply"], self.page.supply[-1]["end"]), ("high", []))
         self.black_button()
-        self.shows("high", 1800)
+        soon(lambda: self.page.supply[-1]["end"] == ["measured"], LONG)
         self.assertTrue(self.press())
         self.shows("in range", 1800)
+        before = board.commands.count("hello")
+        soon(lambda: board.commands.count("hello") > before + 2, LONG)
+        self.assertEqual(self.page.supply[-1]["supply"], "in range")  # and no later answer brings the alarm back
         self.mv = 1890
         self.shows("in range", 1890)
 
@@ -1045,7 +1076,7 @@ class Voltage(Supplied):
     def test_every_number(self):
         """The chip's supply is 3.6 V at most, so it can't measure more. Such a number is damage, but nothing up to 3,600 is thrown away."""
         hub = keyway.Hub(0)
-        hub.board = argparse.Namespace(kind="real", why=None, over=True)
+        hub.board, hub.real = argparse.Namespace(over=True), True
         for numbers, mv, high, free, whole in (
                 ('"mv":1800', 1800, 0, True, True), ('"mv":2600', 2600, 2600, False, True),  # a board without max
                 ('"mv":1800,"max":1800', 1800, 0, True, True), ('"mv":1800,"max":1891', 1800, 1891, False, True), ('"mv":0,"max":0', 0, 0, True, True),
@@ -1057,7 +1088,8 @@ class Voltage(Supplied):
             with self.subTest(numbers):
                 hub.supply = keyway.Supply(hub)
                 self.assertEqual(hub.supply.reading(json.loads('{"r":"hello",' + numbers + "}")), whole)
-                self.assertEqual((hub.supply.mv, hub.supply.high, hub.supply.free()), (mv, high, free))
+                self.assertEqual((hub.supply.mv, hub.supply.high, hub.supply.good()), (mv, high or None, free))
+                keyway.Supply.FILE.unlink(missing_ok=True)
 
     def test_no_reading_ends_the_alarm_and_a_person_does(self):
         self.old = True
@@ -1075,6 +1107,16 @@ class Voltage(Supplied):
         self.assertEqual(self.page.supply[-1]["high"], 2500)
         self.assertFalse(self.press())
         self.shows("high", 2500, Page(self.a.http))
+
+    def test_the_real_pace(self):
+        """The other tests ask more often. With the real times, an old board's high voltage is on the page within a few seconds."""
+        self.old = True
+        board = self.start(1800, every=keyway.Hub.EVERY, quiet=keyway.Hub.QUIET)
+        self.shows("in range", 1800)
+        self.mv = 2600
+        seconds = soon(lambda: self.page.supply[-1]["mv"] == 2600, 8)
+        self.assertGreater(seconds, 2)  # but it doesn't ask all the time
+        self.assertLess(board.commands.count("hello"), 4)
 
     def test_the_limits(self):
         self.start(1890)
@@ -1123,22 +1165,12 @@ class Voltage(Supplied):
         self.shows("high", 1800)
         self.assertTrue(self.press())
 
-    def test_a_new_keyway_hears_of_the_alarm_from_an_open_page(self):
-        self.start(1800)
-        self.shows("in range", 1800)
-        for bad in b"", b"1890", b"-1", b"12345", b"2600x", b"high":
-            self.assertEqual(self.request("POST", "/api/high", bad, **self.me)[0], 400)
-        self.shows("in range", 1800)
-        self.assertEqual(self.request("POST", "/api/high", b"2600", **self.me)[0], 200)
-        self.shows("high", 1800)
-        self.assertEqual(self.page.supply[-1]["high"], 2600)
-
     def test_only_the_page_can_say_that_a_person_measured(self):
         self.start(2600)
         self.mv = 1800
         self.shows("high", 1800)
         for headers in {}, {"Origin": "https://example.com"}, {**self.me, "Host": "example.com"}:
-            for path, body in ("/api/measured", ""), ("/api/high", "2600"), ("/api/rest", ""):
+            for path, body in ("/api/alarm", "measured"), ("/api/rest", ""):
                 self.assertEqual(self.request("POST", path, body, **headers)[0], 403)
         self.shows("high", 1800)
 
@@ -1164,6 +1196,113 @@ class Voltage(Supplied):
         page = Page(self.a.http)
         soon(lambda: len(page.supply) == 2, LONG)
         self.assertEqual([m["supply"] for m in page.supply], ["in range", "high"])
+
+
+class Saved(Supplied):
+    """The alarm lives in a file, so it is still there when keyway.py starts again. And only what a person says about the real board ends it."""
+
+    def again(self, mv, **options):
+        self.hub.board.close()
+        return self.start(mv, **options)
+
+    def test_a_new_keyway_still_knows_the_alarm(self):
+        self.start(2600)
+        self.shows("high", 2600)
+        self.mv = 3100
+        self.shows("high", 3100)
+        self.again(1800)  # and no page is open that could tell it
+        self.shows("high", 1800)
+        self.assertEqual(self.page.supply[-1]["high"], 3100)
+        self.again(0)
+        self.shows("high", 0)
+        self.assertTrue(self.press())
+        self.shows("unknown", 0)
+        self.again(1800)
+        self.shows("in range", 1800)
+        self.assertEqual({m["supply"] for m in self.page.supply}, {"in range"})
+        self.assertFalse(keyway.Supply.FILE.exists())
+
+    def test_a_damaged_file_is_an_alarm_without_a_number(self):
+        file = keyway.Supply.FILE
+        for text in b"", b"{", b"\xff\xfe\x00", b"[]", b"null", b"7", b"{}", b'{"high":"2600"}', b'{"high":1800}', b'{"high":99999}', b'{"high":true}', b"[" * 9999, None:
+            with self.subTest(text[:20] if text else text):
+                if text is None:
+                    file.mkdir()  # it can't be read, and it can't be deleted
+                else:
+                    file.write_bytes(text)
+                self.start(1800)
+                self.shows("high", 1800)
+                self.assertEqual(self.page.supply[-1]["high"], 0)
+                self.assertTrue(self.press())
+                self.shows("in range", 1800)
+                self.assertEqual(file.exists(), text is None)
+                self.hub.board.close()
+        self.hub.window.join()
+        self.assertIn("can't be deleted", self.said.getvalue())
+        file.rmdir()
+
+    def test_a_folder_that_cannot_be_written(self):
+        with mock.patch.object(keyway.Supply, "FILE", FOLDER / "not there" / "alarm.json"):
+            self.start(2600)
+            self.shows("high", 2600)
+            self.mv = 2700
+            self.shows("high", 2700)
+            self.old, self.mv = True, 1800
+            self.shows("high", 1800)
+            self.assertTrue(self.press())
+            self.shows("in range", 1800)
+            self.assertEqual(self.ask("check")["ok"], 15)
+        self.hub.window.join()
+        self.assertEqual(self.said.getvalue().count("The alarm can't be saved here, so don't close this window."), 1)
+
+    def test_which_buttons_there_are(self):
+        """typed 0: nobody has ever opened the lock of the F-RAM, so perhaps there is none."""
+        for typed, buttons in (1800, ["measured"]), (0, ["measured", "none"]):
+            for button in buttons:
+                with self.subTest(button, typed=typed):
+                    self.start(2600, typed=typed)
+                    self.shows("high", 2600)
+                    self.assertEqual(self.page.supply[-1]["end"], [])
+                    self.mv = 0
+                    self.shows("high", 0)
+                    self.assertEqual(self.page.supply[-1]["end"], [])  # the board remembers 2,600
+                    self.assertFalse(self.press(button))
+                    self.black_button()
+                    soon(lambda: self.page.supply[-1]["end"] == buttons, LONG)
+                    for wrong in {"measured", "none", "off", "", "Measured"} - {*buttons}:
+                        self.assertFalse(self.press(wrong))
+                    self.assertTrue(keyway.Supply.FILE.exists())
+                    self.assertTrue(self.press(button))
+                    self.shows("unknown", 0)
+                    self.assertFalse(keyway.Supply.FILE.exists())
+                    self.hub.board.close()
+
+    def test_a_board_that_is_not_real_ends_nothing(self):
+        """The practice board or the emulator can't measure the stick. A person can put the band away, and it comes back with the real board."""
+        self.start(2600)
+        self.shows("high", 2600)
+        file, saved = keyway.Supply.FILE, keyway.Supply.FILE.read_bytes()
+        for options in {"practice": True}, {"emu": True}:
+            self.hub.board.close()
+            with mock.patch.object(keyway, "Emulator", Chip):
+                self.begin("", **options)
+            self.me, pages = {"Origin": f"http://localhost:{self.a.http}"}, [Page(self.a.http), Page(self.a.http)]
+            self.shows("high", None, pages[0])
+            self.assertEqual((pages[0].supply[-1]["end"], pages[0].supply[-1]["high"]), (["off"], 2600))
+            for wrong in "measured", "none", "":
+                self.assertFalse(self.press(wrong))
+            for mv in 1800, 3000:  # whatever it says
+                self.hub.answered(json.dumps({"r": "hello", "fw": "keyway 0.1", "mv": mv, "max": mv, "typed": 0}), {"line": "x"})
+            self.assertEqual([len(p.supply) for p in pages], [1, 1])
+            self.assertTrue(self.press("off"))
+            for page in *pages, Page(self.a.http):
+                self.shows("unknown", None, page)
+                self.assertEqual(page.supply[-1]["end"], [])
+            self.assertEqual(file.read_bytes(), saved)
+        self.again(1800)
+        self.shows("high", 1800)
+        self.assertEqual((self.page.supply[-1]["end"], self.page.supply[-1]["high"]), (["measured"], 2600))
+        self.assertFalse(self.press("off"))
 
 
 class Question(Supplied):
@@ -1312,6 +1451,7 @@ class Question(Supplied):
         """The board says 2,600 mV in a whole line. Then the cable goes, the board starts again, or ~irq is damaged."""
         for fault in "pull", "restart", b"\xff":
             with self.subTest(fault):
+                keyway.Supply.FILE.unlink(missing_ok=True)
                 board = self.start(1800)
                 self.shows("in range", 1800)
                 soon(lambda: not self.hub.mine, LONG)
@@ -1548,4 +1688,4 @@ class Web(Bench):
 
 
 if __name__ == "__main__":
-    main(__file__, Noise, Question, Rehearsal, Voltage, Tabs, Minutes, Faults, Driver, Finding, Web, Together, Button, Emulated, Sentences, Practice)
+    main(__file__, Noise, Question, Rehearsal, Voltage, Saved, Tabs, Minutes, Faults, Driver, Finding, Web, Together, Button, Emulated, Sentences, Practice)

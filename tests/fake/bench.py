@@ -19,6 +19,7 @@ import json
 import os
 import pathlib
 import sys
+import tempfile
 import threading
 import time
 
@@ -29,6 +30,7 @@ import keyway  # noqa: E402
 import serial  # noqa: E402
 
 assert pathlib.Path(serial.__file__).parent == HERE / "serial", "this must never open a real port"
+keyway.Supply.FILE = pathlib.Path(os.environ.get("KW_ALARM") or tempfile.mkdtemp() + "/alarm.json")  # never the real one: a test must not end a real alarm
 hubs, hub_begin = [], keyway.Hub.__init__
 begin, state = serial.Board.__init__, {"real": b"", "gone at": None, "after": None, "slow": 0, "mv": 0, "typed": 0, "max": 0, "old": False}
 
