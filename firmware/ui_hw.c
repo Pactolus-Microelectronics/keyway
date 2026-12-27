@@ -218,4 +218,8 @@ void tone(uint32_t hz) { ui_tone(hz); }
 int button(void) { return ui_button(); }
 int button_held(void) { return ui_held(); }
 void board_test(void) { shown = -1; ui_test(); }   /* -1: show whatever comes next */
-void board_idle(void) { show_test(); oled_step(); }
+
+/* fram.c looks after the F-RAM's supply here, and it has to, because this function takes the place of the
+   one in board_hw.c. Weak: without fram.c in the build it's a null pointer. */
+__attribute__((weak)) void fram_idle(void);
+void board_idle(void) { if (fram_idle) fram_idle(); show_test(); oled_step(); }

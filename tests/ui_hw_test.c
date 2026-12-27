@@ -168,6 +168,9 @@ static void next_ms(void) {
     for (int i = 0; i < 4; i++) h = h * 1009 + t4[13 + i];
     if (clock_ms < 24000) show[clock_ms] = h;
 }
+/* fram.c switches the F-RAM off here when its supply is gone. */
+static int fram_idles;
+void fram_idle(void) { fram_idles++; }
 /* i2c1.c has a test of its own. It needs the SysTick, and the main loop: never from an interrupt. */
 int i2c1_send(uint8_t address, const uint8_t *bytes, uint32_t n) {
     (void)bytes;
@@ -379,9 +382,11 @@ static void test_screen(void) {
         board(); w.wire = 1; w.rail = 1.8; w.noise = 0; w.screen = kind; memset(show, 0, sizeof show);
         CHECK(sends == 0);
         lights(15); tone(440); screen("CARD 1", "6000");
-        while (clock_ms < 1000) { next_ms(); board_idle(); }
+        int idles = 0; fram_idles = 0;
+        while (clock_ms < 1000) { next_ms(); board_idle(); idles++; }
         board_test();
-        while (clock_ms < 23000) { next_ms(); board_idle(); }
+        while (clock_ms < 23000) { next_ms(); board_idle(); idles++; }
+        CHECK(fram_idles == idles); CHECK(idles > 20000);    /* every time, with every kind of screen, also in the self-test */
         CHECK(kind == THERE ? sends > 8 * 67 : sends >= 9 && sends < 40);     /* nobody there: a few tries for each picture */
         if (kind == NONE) { memcpy(with, show, sizeof show); continue; }
         int late = 0, elsewhere = 0;
