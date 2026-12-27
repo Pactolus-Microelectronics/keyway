@@ -125,7 +125,7 @@ class Serial:
         if kind == "busy" or name in world.open:
             raise SerialException(f"could not open port '{name}': PermissionError(13, 'Access is denied.', None, 5)")
         self.name, self.kind, self.timeout, self.gone, self.waiting = name, kind, timeout, False, b""
-        self.cut, self.news = False, threading.Condition()
+        self.cut, self.news, self.closed = False, threading.Condition(), False
         world.open[name] = self
         if kind == "cp2102" and not world.board:
             world.board = Board()
@@ -136,6 +136,8 @@ class Serial:
             world.free.wait(60)
 
     def check(self):
+        if self.closed:
+            raise SerialException("Attempting to use a port that is not open")
         if self.gone:
             raise SerialException("ClearCommError failed (PermissionError(13, 'The device does not recognize the command.', None, 22))")
 
@@ -182,5 +184,6 @@ class Serial:
 
     def close(self):
         self.hang("close")
+        self.closed = True
         if world.open.get(self.name) is self:
             del world.open[self.name]
