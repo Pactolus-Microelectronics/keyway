@@ -76,7 +76,7 @@ const bus = $('bus'), part = {};
   const node = (k, x, y, w, t, s) => { part[k] = svg('rect', { x, y, width: w, height: 54, rx: 7 }, bus); svg('text', { x: x + w / 2, y: y + 24 }, bus, t); svg('text', { x: x + w / 2, y: y + 42, class: 't' }, bus, s); };
   const wire = (k, d) => part[k] = svg('path', { d }, bus);
   wire('usart', 'M100 33H146'); wire('spi', 'M262 33H308'); wire('out', 'M204 60V110');
-  node('laptop', 4, 6, 96, 'Laptop', 'this page'); node('cpu', 146, 6, 116, 'STM32', 'C and Rust'); node('fram', 308, 6, 88, 'F-RAM', '2 MB'); node('lamps', 122, 110, 164, 'Lights and piezo', 'TIM4 and TIM3');
+  node('laptop', 4, 6, 96, 'Laptop', 'this page'); node('cpu', 146, 6, 116, 'STM32', 'C and Rust'); node('fram', 308, 6, 88, 'F-RAM', '2 MB'); part.framText = bus.lastElementChild; node('lamps', 122, 110, 164, 'Lights and piezo', 'TIM4 and TIM3');
   svg('text', { x: 123, y: 78, class: 't' }, bus, 'USART2'); svg('text', { x: 285, y: 78, class: 't' }, bus, 'SPI2');
 }
 const pulse = (...ks) => ks.forEach(k => { const p = part[k]; p.classList.add('hot'); clearTimeout(p.t); p.t = setTimeout(() => p.classList.remove('hot'), 380); });
@@ -91,16 +91,18 @@ function pump() {
   pulse(...lit);
   setTimeout(pump, still ? 0 : pending.length > 24 ? 12 : 70);
 }
+// Without the real F-RAM, ordinary memory of the processor stands in for it. The page must say so.
+const realFram = () => real.includes(6);
 const COMMANDS = { hello: 'Who are you?', map: 'Which cards do you hold?', dump: 'Send me the bytes', plug: 'Put this card on the stick', read: 'Decode the card', check: 'Check all four blocks', heal: 'Heal what you can', poke: 'Break one byte', src: 'Send one line of the file', write: 'Write both formats', file: 'Read the card as a file', make: 'Make a new card' };
 const logCmd = (c, from) => log((COMMANDS[c.split(' ')[0]] || c) + (from === 'script' ? ' (script)' : ''), '> ' + c, [5, 11], ['laptop', 'usart', 'cpu'], 'cmd');
 let lamp = null;
 function heard(l) {
-  if (l[0] !== '~') { if (l.startsWith('{"r":"hello"')) { try { real = JSON.parse(l).real || []; } catch {} log('Pins PA2 and PA3 belong to USART2 now', 'GPIOA_MODER and GPIOA_AFRL, set at start-up', [12], ['cpu']); } return; }
+  if (l[0] !== '~') { if (l.startsWith('{"r":"hello"')) { try { real = JSON.parse(l).real || []; } catch {} part.framText.textContent = realFram() ? '2 MB' : 'stand-in'; log('Pins PA2 and PA3 belong to USART2 now', 'GPIOA_MODER and GPIOA_AFRL, set at start-up', [12], ['cpu']); } return; }
   const w = l.slice(1).split(' ');
-  if (w[0] === 'fram') { const n = +w[3]; log(`${w[1] === 'r' ? 'Read' : 'Wrote'} ${big(n)} byte${n === 1 ? '' : 's'} ${w[1] === 'r' ? 'from' : 'to'} the F-RAM`, `SPI ${w[1] === 'r' ? '03h read' : '02h write'}, address 0x${w[2]}`, [3, 6], ['cpu', 'spi', 'fram']); }
+  if (w[0] === 'fram') { const n = +w[3]; log(`${w[1] === 'r' ? 'Read' : 'Wrote'} ${big(n)} byte${n === 1 ? '' : 's'} ${w[1] === 'r' ? 'from' : 'to'} the F-RAM`, `${realFram() ? '' : 'ordinary memory stands in for: '}SPI ${w[1] === 'r' ? '03h read' : '02h write'}, address 0x${w[2]}`, [3, 6], ['cpu', 'spi', 'fram']); }
   else if (w[0] === 'crc') log(`${BLOCKS[w[1]].n}: the key ${w[2] === w[3] ? 'fits' : 'does not fit'}`, `calculated ${w[2]}, stored ${w[3]}`, [], ['cpu']);
   else if (w[0] === 'light') lamp = w;
-  else if (w[0] === 'tone' && lamp) { log(`${BLOCKS[lamp[1]].n} light ${lamp[2] === '1' ? 'on' : 'blinks'}, note ${big(+w[1])} Hz`, '', [3, 9, 10, 13], ['cpu', 'out', 'lamps']); lamp = null; }
+  else if (w[0] === 'tone' && lamp) { log(`${BLOCKS[lamp[1]].n} light ${lamp[2] === '1' ? 'on' : 'blinks'}, note ${big(+w[1])} Hz`, real.includes(9) ? '' : 'only on this page, nothing is connected to the board yet', [3, 9, 10, 13], ['cpu', 'out', 'lamps']); lamp = null; }
   else if (w[0] === 'irq') log(`Receive interrupt ran ${w[1]} times`, 'USART2_IRQHandler, once per letter', [8], ['usart', 'cpu']);
 }
 
@@ -144,7 +146,7 @@ function viewConnect() {
 function library(l = document.querySelector('.lib')) {
   if (!l) return;
   if (!connected) { l.replaceChildren(el('p', '', 'The library of real RAM cards appears here.')); return; }
-  l.replaceChildren(el('p', '', 'Real cards in the F-RAM. Pick one for the stick:'), ...[1, 2, 3, 4, 5, 6].filter(i => slots[i]).map(i => { const b = el('button'); b.append(el('span', '', i), el('span', '', slots[i])); b.setAttribute('aria-pressed', stick === i); b.disabled = busy > 0; b.onclick = () => cmd('plug ' + i); return b; }));
+  l.replaceChildren(el('p', '', `Real cards${realFram() ? ' in the F-RAM' : ''}. Pick one for the stick:`), ...[1, 2, 3, 4, 5, 6].filter(i => slots[i]).map(i => { const b = el('button'); b.append(el('span', '', i), el('span', '', slots[i])); b.setAttribute('aria-pressed', stick === i); b.disabled = busy > 0; b.onclick = () => cmd('plug ' + i); return b; }));
 }
 const connect = () => queueUp(async () => {
   say('Connecting', 'First the board tells who it is. Then it reads its list of cards.');
@@ -155,7 +157,7 @@ const connect = () => queueUp(async () => {
   for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 9]) { thumbs[i] = await fetchCard(i); drawChip(); await wait(90); }
   await take(await fetchCard()); drawChip();
   const real = Object.keys(slots).filter(i => i < 7).length;
-  say(`${real + 4} of 2,048 places are in use`, `The F-RAM holds ${real} real RAM card${real > 1 ? 's' : ''}, a list, a repair log and the card that is on the stick now.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : ''));
+  say(`${real + 4} of 2,048 places are in use`, `The F-RAM holds ${real} real RAM card${real > 1 ? 's' : ''}, a list, a repair log and the card that is on the stick now.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : '') + (realFram() ? '' : ' Ordinary memory stands in for the F-RAM here, so nothing stays without power.'));
 });
 async function take(c, keep) { card = c; orig = null; if (!keep) ref = c.slice(); state = [0, 0, 0, 0]; if (document.querySelector('.rows')) rowsPaint(); }
 
@@ -426,7 +428,7 @@ async function showMake(a) {
   let i = 640; await tween(1500, p => { const m = 640 + Math.round(p * 320); for (; i < m; i++) { card[i] = next[i]; ref[i] = next[i]; paint(i, 'new'); if (i % 32 === 0) tone(280 + (i - 640), .04, 'square'); } });
   ref = next.slice(); card = next; made = { name: of('name') || 'no name', speed: +of('speed'), t: ['cl', 'trcd', 'trp', 'tras', 'vdd_mv'].map(k => +of(k)) }; drawStick(); stick = 7; slots[7] = 'KEYWAY-DEMO'; thumbs[7] = next;
   const c = await send('check'); for (let k = 0; k < 4; k++) { state[k] = c.ok >> k & 1 ? 1 : 2; lampPaint(); tone(BLOCKS[k].hz); await wait(230); }
-  say(`${made.name} exists`, (kind === 'real' ? 'It is in the F-RAM now, and it stays there without power.' : 'On the real board it stays in the F-RAM without power.') + ' The first half is copied from a real stick; this fast part is new.');
+  say(`${made.name} exists`, (realFram() ? 'It is in the F-RAM now, and it stays there without power.' : 'With the real F-RAM it would stay there without power.') + ' The first half is copied from a real stick; this fast part is new.');
 }
 
 /* ------------------------------------------------ playing the answers */
