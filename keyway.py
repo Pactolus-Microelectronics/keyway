@@ -24,6 +24,7 @@ everything on: to the page, and back to the commands of the second window.
 """
 import argparse
 import atexit
+import contextlib
 import datetime
 import http.client
 import json
@@ -78,6 +79,7 @@ SILENT = "The board is silent: is it on, is the firmware flashed, and do PA2 to 
 RUBBISH = "Something answers, but it is rubbish: is the speed 115200 baud, and is ground connected?"
 STRANGER = "Something answers, but it isn't Keyway: is this the right port?"
 RESTART = "The board restarted: try that again."
+PYSERIAL = f'The real board needs pyserial. Please run this once: "{sys.executable}" -m pip install pyserial'
 
 
 def cp2102():
@@ -90,7 +92,10 @@ class Port:
     """A serial port. read gives what has arrived, or b"" after 0.1 s. After a pulled cable, both raise OSError."""
 
     def __init__(self, name):
-        import serial
+        try:
+            import serial
+        except ImportError:
+            raise Trouble(PYSERIAL) from None
         self.name = name
         try:
             self.s = serial.Serial(name, 115200, timeout=0.1, write_timeout=2)
@@ -176,8 +181,9 @@ def greet(link):
         link.close()
         raise Trouble(PULLED) from None
     for line in got.splitlines():
-        if line.startswith(b'{"r":"hello"') and line.endswith(b"}"):
-            return json.loads(line)
+        if line.startswith(b'{"r":"hello"'):
+            with contextlib.suppress(ValueError):
+                return json.loads(line)
     link.close()
     if not seen.strip():
         raise Trouble(SILENT)
@@ -439,10 +445,9 @@ def find_board(a, hub):
     try:
         found = cp2102()
     except ImportError:
-        tip = f'"{sys.executable}" -m pip install pyserial'
         if name:
-            raise Trouble(f"The real board needs pyserial. Please run this once: {tip}") from None
-        print(f"The page plays the board. For a real board, please run this once: {tip}")
+            raise Trouble(PYSERIAL) from None
+        print("The page plays the board. " + PYSERIAL)
         return Practice(hub)
     if not name and not found:
         print("No CP2102 is plugged in, so the page plays the board.")

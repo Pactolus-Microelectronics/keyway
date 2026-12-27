@@ -25,6 +25,7 @@ class Board:
     def __init__(self):
         self.node = subprocess.Popen(["node", str(pathlib.Path(__file__).parents[1] / "board.js")], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.half, self.asleep, self.commands, self.plan = b"", False, [], []
+        self.disguise = {b'"cpu":"00000000"': b'"cpu":"410FC241"'}  # changes the answers, every time
 
     def run(self, line):
         self.node.stdin.write(line + b"\n")
@@ -32,7 +33,10 @@ class Board:
         out = b""
         while not out.endswith(b"\n\n") and out != b"\n":
             out += self.node.stdout.readline()
-        return out[:-1].replace(b'"cpu":"00000000"', b'"cpu":"410FC241"')
+        out = out[:-1]
+        for old, new in self.disguise.items():
+            out = out.replace(old, new)
+        return out
 
     def heard(self, data):
         """Returns what the board answers, and the fault that strikes in the middle of it.

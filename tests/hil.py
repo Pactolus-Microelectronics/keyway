@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Does the real board work? One command, one table, and one line to copy.
 
-  python tests/hil.py --port COM5            everything, about a minute
+  python tests/hil.py --port COM5            everything, about a minute. Without --port, it looks for the CP2102
   python tests/hil.py --port COM5 --quick    the same tests with fewer rounds, about 20 seconds
   python tests/hil.py --emu                  the emulated chip in place of the board (needs QEMU and build.sh)
 
@@ -17,27 +17,24 @@ import datetime
 import json
 import pathlib
 import random
-import shutil
-import socket
-import subprocess
 import sys
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(1, str(ROOT))
+from keyway import PYSERIAL, Emulator, Port, Trouble, cp2102, greet, which  # noqa: E402
 CARD = (ROOT / "cards" / "teamgroup-6000.spd").read_bytes()  # the public card, place 1 of the library
 BOX = (ROOT / "cards" / "teamgroup-6000.ofp.toml").read_text("utf-8")
 REAL_CPU, QEMU_CPU = "410FC241", "410FC240"  # the ID register of a Cortex-M4: revision r0p1, and QEMU's r0p0
 BLOCKS = [(640, 64), (704, 64), (768, 64), (832, 128)]  # where each block starts, and its length
 SPI, ADC = 6, 7  # the weeks that board_real() lists when the F-RAM and the voltage are real
 PASS, FAIL, ABSENT = "PASS", "FAIL", "NOT CONNECTED"
+FULL, QUICK = (2000, 320, 500), (300, 64, 100)  # lines, stored bytes, healed blocks
+GONE = "The link broke: is the cable still in?"
 
 
 class Wrong(Exception):
-    """This test failed. The next one can still run."""
-
-
-class Gone(Exception):
-    """The board can't be used any more. Nothing else can run."""
+    """This test failed. The next one can still run. After Trouble, nothing else can."""
 
 
 def crcs(card):
@@ -57,21 +54,18 @@ class Board:
     """One command out, then every line until ~irq. Never two at once: the board's buffer holds 256 bytes."""
 
     def __init__(self, link):
-        self.link, self.rest, self.old = link, b"", b""
+        self.link, self.rest = link, b""
         self.commands = self.bytes = 0
         self.slowest = 0.0
-
-    def read(self):
-        try:
-            return self.link.read()
-        except OSError as e:
-            raise Gone("The link broke. Is the cable still in?") from e
 
     def line(self, until):
         while b"\n" not in self.rest:
             if time.monotonic() > until:
                 return None
-            self.rest += self.read()
+            try:
+                self.rest += self.link.read()
+            except OSError as e:
+                raise Trouble(GONE) from e
         line, self.rest = self.rest.split(b"\n", 1)
         return line.decode("latin-1").strip()
 
@@ -79,33 +73,17 @@ class Board:
         try:
             self.link.write(data)
         except OSError as e:
-            raise Gone("The link broke. Is the cable still in?") from e
+            raise Trouble(GONE) from e
         self.bytes += len(data)
 
     def sync(self):
-        """End a half line that an earlier program left in the board, and read what is still on its way.
-        Then ask for hello, so that we know who is there."""
-        self.write(b"\n")
-        seen, self.rest, now = self.rest, b"", time.monotonic()
-        quiet, end = now + 1.5, now + 5  # 1.5 s for the first byte; after that, 0.3 s without a byte is quiet
-        while time.monotonic() < min(quiet, end):
-            more = self.read()
-            if more:
-                seen, quiet = seen + more, time.monotonic() + 0.3
-        try:
-            return self.ask("hello", 2)
-        except Wrong as e:
-            seen += self.old + self.rest
-            if not seen.strip():
-                raise Gone("The board is silent. Is it on, is the firmware flashed, and do PA2 to RXD, PA3 to TXD and "
-                           "ground to ground sit right?") from e
-            if sum(b > 126 or b < 9 for b in seen) * 5 > len(seen):
-                raise Gone("Something answers, but it is rubbish. Is the speed 115200 baud, and is ground connected?") from e
-            raise Gone("Something answers, but it isn't Keyway. Is this the right port?") from e
+        """Who is there? It also throws away what is still on its way."""
+        self.rest = b""
+        return greet(self.link)
 
     def ask(self, command, wait=4):
         """The JSON answer to one command. It raises Wrong for anything that isn't exactly one good answer."""
-        answer, start, self.old = None, time.monotonic(), b""
+        answer, start = None, time.monotonic()
         self.write(command.encode("ascii") + b"\n")
         name = command.split(" ")[0]
         while True:
@@ -113,7 +91,6 @@ class Board:
             if line is None:
                 raise Wrong(f"no full answer to {name} within {wait} s")
             self.bytes += len(line) + 1
-            self.old += line.encode("latin-1") + b"\n"
             if line.startswith("~irq "):
                 break
             if line.endswith('{"r":"boot"}'):  # half a line from before can stand in front of it
@@ -156,7 +133,7 @@ def need(true, otherwise):
 class Bench:
     def __init__(self, board, emulated, quick):
         self.b, self.emulated, self.info, self.counts = board, emulated, {}, {}
-        self.links, self.bytes, self.heals = (300, 64, 100) if quick else (2000, 320, 500)
+        self.links, self.bytes, self.heals = QUICK if quick else FULL
         self.dice = random.Random()
         self.progress = lambda done, of: None
 
@@ -341,94 +318,36 @@ class Bench:
                 yield name, FAIL, str(e)
             except (KeyError, TypeError, ValueError, AttributeError) as e:
                 yield name, FAIL, f"an answer without the right fields ({type(e).__name__})"
-            except Gone as e:
+            except Trouble as e:
                 yield name, FAIL, str(e)
                 return
             if i:
                 try:
                     self.b.sync()  # after a failure: is the board still there for the next test?
-                except Gone as e:
+                except Trouble as e:
                     yield "after " + name, FAIL, str(e)
                     return
         self.b.ask("plug 1")
 
 
-# ------------------------------------------------------------------- the link
-class Port:
-    def __init__(self, name):
-        try:
-            import serial
-        except ImportError:
-            sys.exit("Please run this once: pip install pyserial")
-        try:
-            self.s = serial.Serial(name, 115200, timeout=0.1, write_timeout=2)
-        except (serial.SerialException, ValueError) as e:
-            why = str(e)
-            if "PermissionError" in why:
-                raise Gone(f"{name} is busy: close the Keyway window or any other program that uses it") from None
-            if "FileNotFoundError" in why:
-                raise Gone(f"{name} isn't there: is the CP2102 plugged in, and is this the right number?") from None
-            raise Gone(f"{name} doesn't open: {why}") from None
-
-    def read(self):
-        return self.s.read(self.s.in_waiting or 1)  # a larger number would wait for the whole timeout on Windows
-
-    def write(self, data):
-        self.s.write(data)
-
-    def close(self):
-        self.s.close()
-
-
-class Emulator:
-    def __init__(self):
-        kernel = ROOT / "firmware" / "keyway-emu.elf"
-        program = shutil.which("qemu-system-arm") or shutil.which("qemu-system-arm", path=r"C:\Program Files\qemu")
-        if not program or not kernel.is_file():
-            raise Gone("the emulator needs QEMU, and the firmware from: bash build.sh")
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            free = s.getsockname()[1]
-        # nodelay: without it, Windows holds back the emulator's single characters
-        self.q = subprocess.Popen([program, "-M", "netduinoplus2", "-kernel", str(kernel), "-display", "none", "-monitor", "none", "-serial", "null",
-                                   "-serial", f"tcp:127.0.0.1:{free},server=on,wait=on,nodelay=on"], stderr=subprocess.DEVNULL)
-        for _ in range(80):
-            try:
-                self.s = socket.create_connection(("127.0.0.1", free))
-                break
-            except OSError:
-                time.sleep(0.25)
-        else:
-            self.q.kill()
-            raise Gone("the emulator didn't start")
-        self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self.s.settimeout(0.1)
-
-    def read(self):
-        try:
-            data = self.s.recv(4096)
-        except socket.timeout:
-            return b""
-        if not data:
-            raise OSError("closed")
-        return data
-
-    def write(self, data):
-        self.s.sendall(data)
-
-    def close(self):
-        self.s.close()
-        self.q.kill()
-        self.q.wait()
-
-
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    where = p.add_mutually_exclusive_group(required=True)
-    where.add_argument("--port", help="the serial port of the real board, such as COM5")
+    where = p.add_mutually_exclusive_group()
+    where.add_argument("--port", help="the serial port of the real board, such as COM5; without it, the CP2102")
     where.add_argument("--emu", action="store_true", help="use the emulated chip")
     p.add_argument("--quick", action="store_true", help="fewer rounds, about 20 seconds")
     a = p.parse_args()
+
+    if not a.emu and not a.port:
+        try:
+            found = cp2102()
+            a.port = which(found) if len(found) > 1 else found[0]
+        except IndexError:
+            sys.exit("No CP2102 is plugged in: plug it in, name another port with --port, or use --emu.")
+        except Trouble as e:
+            sys.exit(str(e))
+        except ImportError:
+            sys.exit(PYSERIAL)
 
     start, live = time.monotonic(), sys.stdout.isatty()
     place = "EMULATOR, not the board" if a.emu else a.port
@@ -447,7 +366,7 @@ def main():
             bench.progress = lambda done, of: print(f"\r  {done} of {of} ", end="", flush=True)
         for result in bench.run():
             row(*result)
-    except (Gone, Wrong) as e:
+    except (Trouble, Wrong) as e:
         row("the port" if bench is None else "the end", FAIL, str(e))
     except KeyboardInterrupt:
         row("stopped", FAIL, "you pressed Ctrl+C, so the other tests didn't run")
