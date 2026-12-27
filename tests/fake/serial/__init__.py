@@ -27,6 +27,10 @@ class Board:
         self.half, self.asleep, self.commands, self.plan = b"", False, [], []
         self.disguise = {b'"cpu":"00000000"': b'"cpu":"410FC241"'}  # changes the answers, every time
 
+    def others(self):
+        """How many commands came that aren't hello? Keyway asks for the voltage by itself, every few seconds."""
+        return sum(c != "hello" for c in self.commands)
+
     def run(self, line):
         self.node.stdin.write(line + b"\n")
         self.node.stdin.flush()
