@@ -61,7 +61,8 @@ class Show {
     assert(other[1] > 1.2 * other[2], `the test looks at the wrong pixels: ${other}`); // here, place 1 has a card and place 2 hasn't
     assert(mine.every((v, i) => Math.abs(v - other[i]) < .1 * v), `an old picture of the chip: ${mine.map(Math.round)} is not ${other.map(Math.round)}`);
   }
-  /* After Heal, the words must fit what is on the stick, whatever the core can heal. was: the card before the damage. */
+  /* After Heal, the words must fit what is on the stick, whatever the core can heal. was: the card before the damage.
+     tests/test_words.js does the same for more kinds of cards and for every number. */
   async truth(was, damaged, what) {
     const now = await this.stick(), bad = broken(now), words = await this.words(), and = l => l.length < 2 ? l[0] : l.slice(0, -1).join(', ') + ' and ' + l.at(-1);
     const say = (true_, why) => assert(true_, `${what}: ${why}: ${words}`), same = JSON.stringify(speeds(now)) === JSON.stringify(speeds(was)), but = (from, to) => now.subarray(from, to).equals(was.subarray(from, to));
@@ -72,7 +73,7 @@ class Show {
     say(!/both copies are broken/.test(words) && !/ has no | have no /.test(words), 'a healthy or a missing copy is not a broken one');
     if (bad.length) say(words.includes(`${and(bad)} ${bad.length > 1 ? 'are' : 'is'} still broken`), 'it names what is still broken');
     else if (speeds(now).flat().length < speeds(was).flat().length) say(/^A profile is missing now/.test(words) && speeds(was).flat().every(v => words.includes(v.toLocaleString('en-US'))), 'a profile is gone');
-    else if (!same) say(/^Every key fits, but the profiles are not the same/.test(words), 'a profile is new, or another one');
+    else if (!same) say(/^Every key fits, but there is a new profile \| Before: /.test(words), 'a profile is new');
   }
   /* The big lines of the log that speak of memory, without the small line below them. */
   memory() { return this.page.eval(`[...document.querySelectorAll('#log li')].map(l => l.firstChild.textContent).filter(t => /^(Read|Wrote) /.test(t))`); }
@@ -298,7 +299,7 @@ const tests = {
         for (const press of ['first', 'second']) { const damaged = broken(await s.stick()); await s.page.eval(`document.querySelector('#tools .go').disabled = false`); await s.click('Heal'); await s.truth(was, damaged, `${kind}, damage ${mask}, ${press} press`); met.add((await s.words()).split(' | ')[0].replace(/:.*/, '')); }
       }
     }
-    assert.deepStrictEqual([...met].sort(), ['A profile is missing now', 'Every key fits, but the profiles are not the same', 'Nothing to repair', 'Repaired', 'The board can’t repair this', 'The card is healthy again']);
+    assert.deepStrictEqual([...met].sort(), ['A profile is missing now', 'Every key fits, but there is a new profile', 'Nothing to repair', 'Repaired', 'The board can’t repair this', 'The card is healthy again']);
     return s;
   },
   async 'Heal, when the page never saw the healthy card'(b) {
@@ -308,6 +309,17 @@ const tests = {
     const t = await Show.start(b); await t.post('plug 1'); await t.hand('alone poke 900 11'); await t.click('Connect'); await t.act(4); await t.click('Check'); await t.click('Rebuild');
     assert.match(await t.words(), /^The card has the numbers from the box now \| Every key fits\. This page did not see the card before the damage/); assert.strictEqual(await t.red(), 0); assert.doesNotMatch(await t.text('#view'), /bytes (are back|match)/);
     return t;
+  },
+  async 'somebody heals the card before this page has connected'(b) {
+    const s = await Show.start(b); await s.hand('alone poke 900 11'); await s.post('heal'); await until(async () => /^Every key fits/.test(await s.words()), 'the page shows the healing');
+    assert.match(await s.words(), /^Every key fits again \| This page did not see the card before the damage/); return s;
+  },
+  async 'somebody heals the card while the adapter is out, and a number has changed'(b) {
+    const s = await Show.start(b), was = Buffer.from(CARD); was.writeUInt16LE(36 * 333, 848); was.writeUInt16LE(crc(was, 832, 126), 958); // AMD's copy says CL 36, and Intel's CL 38
+    for (let i = 832; i < 960; i++) if (was[i] !== CARD[i]) await s.hand(`alone poke ${i} ${was[i].toString(16)}`);
+    await s.click('Connect'); await s.post('poke 719 55'); await sleep(100); await s.idle(); await s.hand('pull'); await s.hand('alone heal'); await s.hand('plug'); await s.back();
+    await s.act(4); await s.page.eval(`document.querySelector('#tools .go').disabled = false`); await s.click('Heal'); assert.match(await s.words(), /^Nothing to repair \| Every key fits, but a number has changed\. Intel\u2019s Profile 1: CL 38 is 36 now\./);
+    return s;
   },
   async 'after a rebuild from the box, the words are about the box and not about the maker'(b) {
     const s = await Show.start(b); await s.click('Connect'); await s.act(4); await s.post('poke 900 11'); await sleep(100); await s.idle(); await s.click('Rebuild'); assert.match(await s.words(), /^All 320 bytes, from a label/); assert.match(await s.text('#view'), /320 of 320 bytes match/);

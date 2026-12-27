@@ -1,4 +1,5 @@
-/* What does the page say about the place where the cards are? "In the F-RAM" is only right when the board has just said so.
+/* Are the page's words true? About the place where the cards are: "in the F-RAM" is only right when the board has just said so.
+   And after Heal: "healthy again" is only right when the card has its old numbers.
    The real console/app.js runs here with a small stand-in for the browser. The practice board answers, and each case changes
    the answers the way a real board would. No browser needed. Run: node tests/test_words.js */
 const fs = require('fs'), vm = require('vm'), assert = require('assert'), site = __dirname + '/../console/';
@@ -21,17 +22,20 @@ class Tag {
 }
 const tag = name => new Proxy(new Tag(name), { get: (t, k, me) => k in t ? Reflect.get(t, k, me) : nothing });
 
-/* Opens the page. change(line, answers) gets every command and the practice board's answers, and returns what the board says. */
-function open(change) {
+/* Opens the page. change(line, answers) gets every command and the practice board's answers, and returns what the board says.
+   card: these bytes are on the stick, and not the stage card. */
+function open(change = (_, answers) => answers, card) {
   const ids = {}, body = tag('body'), find = id => ids[id] ??= tag(id);
   find('wk').append(tag('p')); find('link').append(tag('i'), tag('span')); find('acts').append(tag('button'));
-  const box = { atob, Uint8Array, Uint16Array, String, setTimeout, clearTimeout, performance, console, location: { hostname: 'test' }, devicePixelRatio: 1,
+  const box = { atob, Uint8Array, Uint16Array, String, setTimeout, clearTimeout, performance, console, location: { hostname: 'test' }, devicePixelRatio: 1, innerWidth: 1280,
     matchMedia: () => ({ matches: true, addEventListener() {} }), addEventListener() {}, requestAnimationFrame() {}, getComputedStyle: () => ({ color: '' }), ResizeObserver: nothing, AudioContext: nothing,
     document: { hidden: true, body, getElementById: find, createElement: tag, createElementNS: (_, t) => tag(t), querySelector: q => find('view').querySelector(q) ?? (q === 'header' ? body : null), querySelectorAll: q => find('view').querySelectorAll(q) } };
   vm.createContext(box);
   for (const f of ['core.js', 'cards.js', 'sim.js']) vm.runInContext(source[f], box);
+  let fram;
   box.change = change;
-  vm.runInContext('{ const run = PracticeBoard.prototype.exec; PracticeBoard.prototype.exec = function (line) { return change(line, run.call(this, line)); }; }', box);
+  box.first = board => { if (!fram) { fram = board.fram; if (card) fram.set(card, 8192); } };
+  vm.runInContext('{ const run = PracticeBoard.prototype.exec; PracticeBoard.prototype.exec = function (line) { first(this); return change(line, run.call(this, line)); }; }', box);
   vm.runInContext(source['app.js'], box);
   const busy = () => find('acts').children[0].disabled, pause = ms => new Promise(r => setTimeout(r, ms));
   return {
@@ -45,6 +49,8 @@ function open(change) {
       for (const end = Date.now() + 9000; busy(); await pause(20)) assert(Date.now() < end, `"${text}" doesn't end`);
       for (let old; old !== (old = find('log').textContent); ) await pause(150);   // the log is written line by line
     },
+    get stick() { return fram.subarray(8192, 9216); }, // the bytes themselves, so a test can also damage them
+    get words() { return this.title + ' | ' + this.text; },
     get title() { return find('say').textContent; }, get text() { return find('sub').textContent; }, get log() { return find('log').children.map(l => l.textContent); }, get chip() { return find('bus').textContent; }, get shelf() { return find('view').querySelector('.lib').textContent; },
   };
 }
@@ -56,6 +62,56 @@ function board({ fram = true, anew = 0, lostAt = '' }) {
     if (lost) { there = false; answers = ['~fram lost', ...answers]; }
     return answers.map(l => l.replace('"real":[]', `"real":${there ? '[3,4,5,6,7]' : '[3,4,5,7]'}`).replace('"mv":0,"typed":0', '"mv":1800,"typed":1800').replace(/"new":\d/, `"new":${anew}`).replace('"stays":0', `"stays":${+there}`));
   };
+}
+/* Real cards differ in the number of their profiles, and the two makers' numbers needn't be the same. */
+const CARD = fs.readFileSync(__dirname + '/../cards/teamgroup-6000.spd'), BLOCKS = [['XMP header', 640, 64], ['Profile 1', 704, 64], ['Profile 2', 768, 64], ['EXPO', 832, 128]];
+const crc = (c, at, len) => { let k = 0; for (let j = at; j < at + len; j++) { k ^= c[j] << 8; for (let b = 0; b < 8; b++) k = (k & 0x8000 ? k << 1 ^ 0x1021 : k << 1) & 0xffff; } return k; };
+const two = (c, at) => c[at] | c[at + 1] << 8, fits = (c, [, at, len]) => crc(c, at, len - 2) === two(c, at + len - 2);
+/* A card with so many of Intel's and of AMD's profiles. edit(card) changes numbers, and then all keys are made new. */
+function kind(intel, amd, edit = () => {}) {
+  const c = Buffer.from(CARD);
+  if (intel < 2) { c[643] = 1; c.fill(0, 768, 832); }
+  if (!intel) c.fill(0, 640, 768);
+  if (amd < 2) { c[837] = 3; c[838] = 1; c.fill(0, 882, 922); }
+  if (!amd) c.fill(0, 832, 960);
+  edit(c);
+  for (const [, at, len] of BLOCKS) if (c.subarray(at, at + len).some(Boolean)) c.writeUInt16LE(crc(c, at, len - 2), at + len - 2);
+  return c;
+}
+/* What a person reads: the numbers in the four places. A place in a broken block, or without a clock, has none. */
+function numbers(c) {
+  const mv = b => ((b >> 5) * 1000 + (b & 31) * 50).toLocaleString('en-US') + ' mV', out = {};
+  for (const [maker, no, at, block, clock, times, volts] of [['Intel', 1, 704, 1, 5, 13, { VDD: 1, VDDQ: 2, VPP: 0, controller: 4 }], ['Intel', 2, 768, 2, 5, 13, { VDD: 1, VDDQ: 2, VPP: 0, controller: 4 }],
+    ['AMD', 1, 842, 3, 4, 6, { VDD: 0, VDDQ: 1, VPP: 2 }], ['AMD', 2, 882, 3, 4, 6, { VDD: 0, VDDQ: 1, VPP: 2 }]]) {
+    const ps = two(c, at + clock); if (!fits(c, BLOCKS[block]) || !ps) continue;
+    const put = (what, v) => out[`${maker} ${no} ${what}`] = String(v);
+    put('speed', (Math.round(2e4 / ps) * 100).toLocaleString('en-US') + ' MT/s');
+    ['CL', 'tRCD', 'tRP', 'tRAS', 'tRC', 'tWR'].forEach((t, i) => put(t, Math.round(two(c, at + times + 2 * i) / ps)));
+    ['tRFC1', 'tRFC2', 'tRFCsb'].forEach((t, i) => put(t, two(c, at + times + 12 + 2 * i) + ' ns'));
+    for (const v in volts) put(v, mv(c[at + volts[v]]));
+  }
+  return out;
+}
+const DAMAGE = [655, 719, 783, 852], KINDS = Object.fromEntries([2, 1, 0].flatMap(i => [2, 1, 0].map(a => [`${i} of Intel's and ${a} of AMD's`, kind(i, a)])));
+const time = (c, at, ticks) => c.writeUInt16LE(ticks * two(c, 846), at); // for AMD's Profile 1
+Object.assign(KINDS, {
+  'another CL': kind(2, 2, c => time(c, 848, 36)), 'another tRCD': kind(2, 2, c => time(c, 850, 40)), 'another tRC': kind(2, 2, c => time(c, 856, 120)), 'another tRFC1': kind(2, 2, c => c.writeUInt16LE(310, 860)),
+  'another VDD': kind(2, 2, c => { c[842] = 1 << 5 | 7; }), 'another VDDQ': kind(2, 2, c => { c[843] = 1 << 5 | 8; }), 'another VPP': kind(2, 2, c => { c[844] = 1 << 5 | 17; }),
+  'another speed': kind(2, 2, c => c.writeUInt16LE(357, 846)), 'another controller voltage': kind(2, 2, c => { c[708] = 1 << 5 | 5; }), 'another CL, and one profile of AMD\'s': kind(2, 1, c => time(c, 848, 36)) });
+/* Every damage on every kind of card: Connect, damage, Check, Heal, Check, Heal. judge gets the words and the bytes. */
+async function everyDamage(judge) {
+  const jobs = Object.entries(KINDS).flatMap(([name, was]) => [...Array(15)].map((_, i) => [name, was, i + 1])), wrong = [];
+  const one = async () => {
+    for (let job; (job = jobs.pop()); ) {
+      const [name, was, mask] = job, p = open(undefined, was); assert(BLOCKS.every(b => fits(was, b)), name);
+      await p.press('Connect'); DAMAGE.forEach((at, i) => { if (mask >> i & 1) p.stick[at] ^= 0x55; });
+      await p.press('Check', 'heal'); await p.press('Heal'); const heal = p.words, now = Buffer.from(p.stick);
+      await p.press('Check'); const check = p.words; await p.press('Check the card', 'break'); const again = p.words;
+      try { judge({ was, now, mask, heal, check, again, broken: BLOCKS.filter(b => !fits(now, b)).map(b => b[0]) }); } catch (e) { wrong.push(`${name}, damage ${mask}: ${e.message.split('\n')[0]} | ${heal} || ${check}`); }
+    }
+  };
+  await Promise.all([...Array(40)].map(one));
+  assert(!wrong.length, `${wrong.length} wrong:\n   ` + wrong.slice(0, +process.env.KW_ALL || 4).join('\n   ') + '\n');
 }
 const STAYS = 'It is in the F-RAM now, and it stays there without power.';
 
@@ -113,10 +169,22 @@ const tests = {
     await p.press('Connect');
     assert.match(p.text, /At this start the board wrote all of it anew\./);
   },
+  async 'after Heal: healthy is only a card with its old numbers'() {
+    await everyDamage(({ was, now, heal, broken }) => {
+      const a = numbers(was), b = numbers(now), changed = Object.keys(b).filter(k => k in a && a[k] !== b[k]), fresh = Object.keys(b).filter(k => !(k in a)), gone = broken.length ? [] : Object.keys(a).filter(k => !(k in b));
+      assert.strictEqual(/healthy again|finer values/.test(heal), !broken.length && !changed.length && !fresh.length && !gone.length, 'healthy, or not');
+      for (const k of changed) {
+        const [maker, no, what] = k.split(' '); assert(heal.includes(`${maker}\u2019s Profile ${no}: `) && heal.includes(`${what === 'controller' ? 'controller voltage' : what} ${a[k]} is ${b[k]} now`), `it doesn't say: ${k} ${a[k]} is ${b[k]}`);
+        if (what !== 'controller') assert(heal.includes(`from ${maker === 'Intel' ? 'AMD' : 'Intel'}\u2019s copy`), 'where the number comes from'); else assert(/AMD\u2019s copy does not hold the controller voltage/.test(heal), 'where 1,100 mV come from');
+      }
+      if (gone.length) assert(/profile is missing/.test(heal), 'a profile is gone');
+      if (fresh.length) assert(/new profile/.test(heal), 'a profile is new');
+    });
+  },
 };
 (async () => {
   let bad = 0;
-  for (const [name, test] of Object.entries(tests)) try { await test(); console.log(`ok   ${name}`); } catch (e) { bad++; console.log(`BAD  ${name}: ${e.message.split('\n').slice(0, 6).join(' ')}`); }
+  for (const [name, test] of Object.entries(tests).filter(([n]) => n.includes(process.argv[2] || ''))) try { await test(); console.log(`ok   ${name}`); } catch (e) { bad++; console.log(`BAD  ${name}: ${e.message.split('\n').slice(0, 6).join('\n')}`); }
   console.log(`page: ${Object.keys(tests).length} cases, ${bad} failed`);
   process.exit(bad ? 1 : 0);
 })();
