@@ -980,6 +980,12 @@ class Supplied(Bench):
         """The board measures all the time, and it remembers the highest voltage, also if nobody asks."""
         self.now, self.top = mv, max(self.top, mv)
 
+    def black_button(self):
+        """The board starts again, and it forgets the highest voltage."""
+        self.world.open["COM5"].push(self.world.board.run(b"\x01"))
+        soon(lambda: self.hub.board.why, LONG)
+        soon(lambda: not self.hub.board.why, LONG)
+
     def start(self, mv, every=0.2, quiet=0.05, typed=1800):
         for name, seconds in ("EVERY", every), ("QUIET", quiet):
             p = mock.patch.object(keyway.Hub, name, seconds)
@@ -1013,7 +1019,48 @@ class Supplied(Bench):
 class Voltage(Supplied):
     """What the pages hear about the voltage, and who can end the alarm."""
 
+    def test_the_board_remembers_what_nobody_asked_for(self):
+        self.start(1800)
+        self.shows("in range", 1800)
+        self.mv = 2600  # between two questions
+        self.mv = 1800
+        self.shows("high", 1800)
+        self.assertEqual(self.page.supply[-1]["high"], 2600)
+        time.sleep(0.5)
+        self.assertFalse(self.press())  # it reads 1,800 now, but it hasn't started again
+        self.black_button()
+        self.shows("high", 1800)
+        self.assertTrue(self.press())
+        self.shows("in range", 1800)
+        self.mv = 1890
+        self.shows("in range", 1890)
+
+    def test_the_black_button_does_not_help_while_it_is_still_high(self):
+        self.start(2600)
+        self.shows("high", 2600)
+        self.black_button()
+        self.shows("high", 2600)
+        self.assertFalse(self.press())
+
+    def test_every_number(self):
+        """The chip's supply is 3.6 V at most, so it can't measure more. Such a number is damage, but nothing up to 3,600 is thrown away."""
+        hub = keyway.Hub(0)
+        hub.board = argparse.Namespace(kind="real", why=None, over=True)
+        for numbers, mv, high, free, whole in (
+                ('"mv":1800', 1800, 0, True, True), ('"mv":2600', 2600, 2600, False, True),  # a board without max
+                ('"mv":1800,"max":1800', 1800, 0, True, True), ('"mv":1800,"max":1891', 1800, 1891, False, True), ('"mv":0,"max":0', 0, 0, True, True),
+                ('"mv":3600,"max":3600', 3600, 3600, False, True), ('"mv":1800,"max":3600', 1800, 3600, False, True), ('"mv":3600', 3600, 3600, False, True),
+                ('"mv":3601,"max":3601', None, 0, False, False), ('"mv":9999', None, 0, False, False), ('"mv":26000,"max":2600', None, 2600, False, False),
+                ('"mv":2600,"max":9999', 2600, 2600, False, False), ('"mv":1800,"max":9999', 1800, 0, False, False), ('"mv":1800,"max":-1', 1800, 0, False, False),
+                ('"mv":1800,"max":null', 1800, 0, False, False), ('"mv":1800,"max":"1800"', 1800, 0, False, False), ('"mv":true,"max":true', None, 0, False, False),
+                ('"mv":1800.0', None, 0, False, False), ('"max":1800', None, 0, False, False), ('"x":0', None, 0, False, False)):
+            with self.subTest(numbers):
+                hub.supply = keyway.Supply(hub)
+                self.assertEqual(hub.supply.reading(json.loads('{"r":"hello",' + numbers + "}")), whole)
+                self.assertEqual((hub.supply.mv, hub.supply.high, hub.supply.free()), (mv, high, free))
+
     def test_no_reading_ends_the_alarm_and_a_person_does(self):
+        self.old = True
         self.start(2600)
         self.shows("high", 2600)  # nobody has asked for anything
         self.assertFalse(self.press())
@@ -1054,10 +1101,15 @@ class Voltage(Supplied):
         self.mv = 2600
         self.assertEqual(self.ask("hello")["mv"], 2600)
         self.shows("high", 2600)
+        self.old, self.mv = True, 1800
+        before = len(self.page.supply)
         board.plan = [(b'"mv":', b"\xff")]
-        self.assertIn("broken line", self.ask("hello")["m"])
-        self.shows("high", None)
-        self.assertFalse(self.press())  # no number isn't a good number
+        with mock.patch.object(keyway.Hub, "QUIET", 1):
+            self.assertIn("broken line", self.ask("hello")["m"])
+            self.shows("high", None)
+            self.assertFalse(self.press())  # no number isn't a good number
+        self.shows("high", 1800)  # and we ask again at once
+        self.assertEqual(len(self.page.supply), before + 2)
 
     def test_the_alarm_stays_while_the_cable_is_out(self):
         self.start(2600)
@@ -1066,7 +1118,7 @@ class Voltage(Supplied):
         self.shows("high", None)
         self.shows("high", None, Page(self.a.http))  # a page that opens while the cable is out
         self.assertFalse(self.press())
-        self.mv = 1800
+        self.old, self.mv = True, 1800
         self.world.ports["COM5"] = "cp2102"
         self.shows("high", 1800)
         self.assertTrue(self.press())
@@ -1163,6 +1215,54 @@ class Question(Supplied):
         self.assertEqual(len(board.commands), before)
         self.world.open["COM5"].push(b'{"r":"heal"}\n')
         soon(lambda: len(board.commands) > before, LONG)
+
+    def test_after_a_damaged_answer_we_ask_again_at_once(self):
+        """Three times at most. Only a whole answer gives us three new tries, or a lost F-RAM."""
+        board = self.start(1800, every=99)
+        self.shows("in range", 1800)
+        hello = lambda: board.commands.count("hello")
+        for damage in (b'"mv":', b"\xff"), (b'"mv":', b"9"):  # the line isn't JSON any more; 91,800 mV
+            for damaged, asked in (1, 2), (2, 3), (9, 4), (9, 1):  # by somebody else's hello, and then by our own ones
+                before = hello()
+                board.plan = [damage] * damaged
+                self.ask("hello")
+                soon(lambda: hello() >= before + asked, LONG)
+                time.sleep(0.8)
+                self.assertEqual(hello(), before + asked, (damage, damaged))
+                self.assertEqual(self.page.supply[-1]["supply"], "unknown" if damaged == 9 else "in range")
+            board.plan = []
+            self.ask("hello")
+            self.shows("in range", 1800)
+        before = hello()
+        self.world.open["COM5"].push(b"~fram lost\n")
+        soon(lambda: hello() == before + 1, 2)
+
+    def test_an_error_in_our_own_code(self):
+        """The window says it once, the pages know nothing more, and the questions go on."""
+        self.start(1800)
+        self.shows("in range", 1800)
+        with mock.patch.object(self.hub, "question", side_effect=RuntimeError("a test")) as question:
+            self.shows("unknown", None)
+            soon(lambda: question.call_count > 3, LONG)
+        self.shows("in range", 1800)
+        self.hub.window.join()
+        self.assertEqual(self.said.getvalue().count("a test"), 1)
+
+    def test_only_keyway_is_asked(self):
+        """The test program for the wires (firmware/h6.c) answers hello too, but it never sends ~irq. It would look silent."""
+        begin = serial.Board.__init__
+
+        def h6(board):
+            begin(board)
+            board.disguise[b'"fw":"keyway 0.1"'] = b'"fw":"H6 wire test, NOT the show"'
+        with mock.patch.object(serial.Board, "__init__", h6):
+            board = self.start(1800)
+        before = len(board.commands)
+        time.sleep(1.5)
+        self.assertEqual(len(board.commands), before)
+        board.disguise.popitem()  # the show is on the board again
+        self.black_button()
+        soon(lambda: len(board.commands) > before + 5, LONG)
 
     def garbage(self, every):
         """Something sends rubbish again and again, until the test ends."""
