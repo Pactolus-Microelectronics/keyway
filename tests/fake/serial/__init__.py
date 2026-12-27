@@ -64,6 +64,11 @@ class Board:
         return out, None
 
 
+# Somebody presses the blue button on a broken card: README.md, "The text protocol"
+PRESS = (b'~press heal\n~fram r 002000 1024\n{"r":"heal","broken":4,"healed":0,"left":4,"names":0,"repairs":7}\n'
+         b'~press check\n~crc 0 1111 1111\n{"r":"check","ok":11,"calc":["1111","2222","3333","4444"],"kept":["1111","2222","0000","4444"]}\n')
+
+
 class World:
     """The ports of the computer: a name, and cp2102, bluetooth, busy, silent, rubbish or stranger."""
 
@@ -133,6 +138,12 @@ class Serial:
             self.cut = self.cut or fault == "pull"
             self.news.notify()
         return len(data)
+
+    def push(self, data):
+        """The board sends this by itself."""
+        with self.news:
+            self.waiting += data
+            self.news.notify()
 
     def close(self):
         if world.open.get(self.name) is self:

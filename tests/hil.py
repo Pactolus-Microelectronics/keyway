@@ -3,6 +3,7 @@
 
   python tests/hil.py --port COM5            everything, about a minute. Without --port, it looks for the CP2102
   python tests/hil.py --port COM5 --quick    the same tests with fewer rounds, about 20 seconds
+  python tests/hil.py --port COM5 --pull     also asks you to pull the board's cable: does a new card survive that?
   python tests/hil.py --emu                  the emulated chip in place of the board (needs QEMU and build.sh)
 
 PASS            it was done, and the result is right.
@@ -10,7 +11,8 @@ FAIL            it was done, and the result is wrong, or the board didn't answer
 NOT CONNECTED   the board itself says that this part isn't there. It is not a pass.
 
 The exit code is 0 only if nothing failed. The test writes over the stick (place 8 of the F-RAM) and
-the last card that you made (place 7). At the end, the public card is on the stick again.
+the last card that you made (place 7), and it fills the list of repairs (place 9). At the end, the
+public card is on the stick again. Please leave the blue button alone: a press changes the card.
 """
 import argparse
 import datetime
@@ -37,6 +39,9 @@ class Wrong(Exception):
     """This test failed. The next one can still run. After Trouble, nothing else can."""
 
 
+ODD = (Wrong, LookupError, TypeError, ValueError, AttributeError)  # Wrong, or an answer without the right fields
+
+
 def crcs(card):
     """The mask of healthy blocks, calculated here and not by the board: CRC-16, polynomial 1021, start 0."""
     mask = 0
@@ -55,6 +60,8 @@ class Board:
 
     def __init__(self, link):
         self.link, self.rest = link, b""
+        self.trace = []  # the lines with ~ of the last answer
+        self.pressed = self.restarted = False  # the blue button, or a restart, since somebody last set these back
         self.commands = self.bytes = 0
         self.slowest = 0.0
 
@@ -83,7 +90,8 @@ class Board:
 
     def ask(self, command, wait=4):
         """The JSON answer to one command. It raises Wrong for anything that isn't exactly one good answer."""
-        answer, start = None, time.monotonic()
+        answer, start, button = None, time.monotonic(), False
+        self.trace = []
         self.write(command.encode("ascii") + b"\n")
         name = command.split(" ")[0]
         while True:
@@ -94,7 +102,13 @@ class Board:
             if line.startswith("~irq "):
                 break
             if line.endswith('{"r":"boot"}'):  # half a line from before can stand in front of it
+                self.restarted = True
                 raise Wrong(f"the board restarted during {name}")
+            if line.startswith("~press "):  # somebody pressed the blue button: up to the next JSON line, nothing is ours
+                button = self.pressed = True
+            if button:
+                button = not line.startswith("{")
+                continue
             if line.startswith("{"):
                 try:
                     now = json.loads(line)
@@ -103,7 +117,9 @@ class Board:
                 if answer is not None:
                     raise Wrong(f"two answers to {name}")
                 answer = now
-            elif not line.startswith("~"):
+            elif line.startswith("~"):
+                self.trace.append(line)
+            else:
                 raise Wrong(f"a damaged line in the answer to {name}")
         self.slowest = max(self.slowest, time.monotonic() - start)
         self.commands += 1
@@ -131,11 +147,15 @@ def need(true, otherwise):
 
 # ------------------------------------------------------------------ the tests
 class Bench:
-    def __init__(self, board, emulated, quick):
+    def __init__(self, board, emulated, quick, pull=False):
         self.b, self.emulated, self.info, self.counts = board, emulated, {}, {}
         self.links, self.bytes, self.heals = QUICK if quick else FULL
         self.dice = random.Random()
-        self.progress = lambda done, of: None
+        self.progress, self.tell, self.button = lambda done, of: None, print, False
+        self.tests = [("hello", self.hello), ("serial link", self.link), ("F-RAM ID", self.fram_id), ("storage", self.storage),
+                      ("voltage", self.voltage), ("all acts", self.acts), ("320 of 320", self.bytes_320), ("heal", self.heal)]
+        if pull:
+            self.tests.append(("survival", self.survival))
 
     def real(self, week):
         return week in self.info.get("real", [])
@@ -155,13 +175,16 @@ class Bench:
         return PASS, f"{self.info['fw']} on a real Cortex-M4, {cpu}"
 
     def link(self):
-        """Each command carries a random place and byte, and the board has to send both back."""
+        """Each command carries a random place and byte, and the board has to send both back, twice. The old byte
+        isn't compared here: if it is wrong, that is the storage and not the wire."""
         for i in range(self.links):
             self.counts["link"] = f"{i}/{self.links}"
-            self.poke(self.dice.randrange(640, 960), self.dice.randrange(256))
+            at = self.dice.randrange(640, 960)
+            self.poke(at, self.dice.randrange(256))
+            need(self.b.trace == [f"~fram w {8 * 1024 + at:06X} 1"], f"the line ~fram for byte {at} came back damaged")
             self.progress(i + 1, self.links)
         self.counts["link"] = f"{self.links}/{self.links}"
-        return PASS, f"{self.links} of {self.links} lines right"
+        return PASS, f"{self.links} of {self.links} answers right"
 
     def fram_id(self):
         chip = self.info["fram"]
@@ -176,6 +199,7 @@ class Bench:
         self.b.ask("plug 1")
         shadow = bytearray(self.b.dump(8))
         need(shadow == CARD, "card 1 came out of the storage damaged")
+        need(self.b.dump(1) == CARD, "card 1 is damaged in its own place")
         for i in range(self.bytes):
             at, value = 640 + i * 320 // self.bytes, self.dice.randrange(256)
             was = self.poke(at, value)
@@ -193,14 +217,17 @@ class Bench:
         if mv is None:
             need(not self.real(ADC), "the board calls it real, but sends no value")
             return ABSENT, "this firmware doesn't report a voltage"
-        if not mv or not self.real(ADC):
-            return ABSENT, "the board doesn't measure it"
+        if not mv:
+            return ABSENT, "the board doesn't measure it" + (", so only a multimeter can say if the F-RAM is safe" if self.real(SPI) else "")
         need(1710 <= mv <= 1890, f"{mv} mV. The F-RAM needs 1710 to 1890: unplug USB now")
         return PASS, f"{mv} mV, allowed are 1710 to 1890"
 
     def acts(self):
         """Every act once, on the public card, so that each answer is known before."""
         b, name = self.b, CARD[521:551].split(b"\0")[0].decode().strip()
+
+        def dump_profiles():
+            return b.dump(8)[704:960]
 
         def plug():
             need(b.ask("plug 1")["s"] == 1, "another card was plugged")
@@ -229,6 +256,7 @@ class Bench:
             r = b.ask("heal")
             need((r["broken"], r["healed"], r["left"]) == (8, 8, 0), f"broken {r['broken']}, healed {r['healed']}, left {r['left']}")
             check()
+            need(dump_profiles() == CARD[704:960], "the keys fit, but the bytes aren't the old ones")
 
         def src(text=BOX):
             n = b.ask("src")["n"]
@@ -258,8 +286,8 @@ class Bench:
         for i, (act, go) in enumerate(plan.items(), 1):
             try:
                 go()
-            except Wrong as e:
-                bad.append(f"{act}: {e}")
+            except ODD as e:
+                bad.append(f"{act}: {words(e)}")
                 b.sync()  # so that a late answer doesn't spoil the next act too
             self.progress(i, len(plan))
         self.counts["acts"] = f"{len(plan) - len(bad)}/{len(plan)}"
@@ -290,7 +318,7 @@ class Bench:
         first = b.ask("heal")["repairs"]
         for i in range(self.heals):
             self.counts["heal"] = f"{i}/{self.heals}"
-            k = self.dice.randrange(4)
+            k = i % 4
             at = BLOCKS[k][0] + self.dice.randrange(BLOCKS[k][1])
             value = self.dice.randrange(256)
             if self.poke(at, value) == value:  # it was this value already, so nothing is broken yet
@@ -300,34 +328,79 @@ class Bench:
                  f"round {i + 1}, byte {at}: broken {r['broken']}, healed {r['healed']}, left {r['left']}")
             need(r["repairs"] == first + i + 1, f"round {i + 1}: the board counts {r['repairs'] - first} repairs")
             need(b.ask("check")["ok"] == 15, f"round {i + 1}, byte {at}: a key doesn't fit after healing")
-            if i % 50 == 49:
-                need(crcs(b.dump(8)) == 15, f"round {i + 1}: the board says healthy, this computer says damaged")
+            if i % 50 == 49 or i + 1 == self.heals:
+                card = b.dump(8)
+                need(crcs(card) == 15, f"round {i + 1}: the board says healthy, this computer says damaged")
+                # the header isn't compared: healing writes new profile names, because the old ones are nowhere else
+                need(card[704:960] == CARD[704:960], f"round {i + 1}: the keys fit, but the bytes aren't the old ones")
             self.progress(i + 1, self.heals)
         self.counts["heal"] = f"{self.heals}/{self.heals}"
         return PASS, f"{self.heals} of {self.heals} damaged blocks healed"
 
+    def survival(self):
+        """A card that was made just now must still be there after a restart without power."""
+        if not self.real(SPI):
+            return ABSENT, "only the real F-RAM keeps a card without power"
+        b, name = self.b, f"HIL-{self.dice.randrange(10 ** 6):06}"
+        b.ask("src")
+        for line in filter(None, BOX.replace("TG-6000-38-38-78", name).splitlines()):
+            b.ask("src " + line)
+        need(b.ask("make")["err"] == 0, "the board refused the new card")
+        before = b.dump(7), b.dump(8)
+        self.tell("Pull the board's own USB cable now, count to five, and plug it in again. The CP2102 stays in. You have 2 minutes.")
+        until = time.monotonic() + 120
+        while True:
+            line = b.line(until)
+            need(line is not None, "the board didn't restart within 2 minutes, so nothing is proved")
+            if line.startswith("~press "):
+                b.pressed = True
+            if line.endswith('{"r":"boot"}'):
+                break
+        b.sync()
+        need((b.dump(7), b.dump(8)) == before, "the board restarted, and the new card is gone or damaged")
+        return PASS, "the new card is still there after the restart"
+
+    def still_there(self):
+        """The board changes to normal memory by itself when the F-RAM stops answering, and the show goes on.
+        So a test is only worth something if the same parts are real after it."""
+        old, self.info = self.info, self.b.ask("hello")
+        need(SPI not in old["real"] or self.real(SPI), "the F-RAM was there before, and it is gone now: look for a loose wire")
+        need((self.info["real"], self.info["fram"]) == (old["real"], old["fram"]), "the board's list of real parts changed during the test")
+
+    def attempt(self, test):
+        """Returns (status, words). If somebody pressed the blue button during a test that failed, the test runs again,
+        because the press changed the card. After a failure, sync finds out if the board is still there."""
+        for last in False, False, True:
+            self.b.pressed = self.b.restarted = finished = False
+            try:
+                result = test()
+                finished = True  # from here on, a press is no excuse
+                self.still_there()
+                self.button |= self.b.pressed
+                return result
+            except ODD as e:
+                why, again = words(e), self.b.pressed and not (self.b.restarted or finished or last)
+                self.button |= self.b.pressed
+            try:
+                self.b.sync()
+            except Trouble as e:
+                raise Trouble(f"{why}. {e}") from None
+            if not again:
+                return FAIL, why
+
     def run(self):
         """Yields (name, status, words). Stops when the board can't be used any more."""
-        tests = [("hello", self.hello), ("serial link", self.link), ("F-RAM ID", self.fram_id), ("storage", self.storage),
-                 ("voltage", self.voltage), ("all acts", self.acts), ("320 of 320", self.bytes_320), ("heal", self.heal)]
-        for i, (name, test) in enumerate(tests):
+        for name, test in self.tests:
             try:
-                yield name, *test()
-                continue
-            except Wrong as e:
-                yield name, FAIL, str(e)
-            except (KeyError, TypeError, ValueError, AttributeError) as e:
-                yield name, FAIL, f"an answer without the right fields ({type(e).__name__})"
+                yield name, *self.attempt(test)
             except Trouble as e:
                 yield name, FAIL, str(e)
                 return
-            if i:
-                try:
-                    self.b.sync()  # after a failure: is the board still there for the next test?
-                except Trouble as e:
-                    yield "after " + name, FAIL, str(e)
-                    return
         self.b.ask("plug 1")
+
+
+def words(e):
+    return str(e) if isinstance(e, Wrong) else f"an answer without the right fields ({type(e).__name__})"
 
 
 def main():
@@ -336,6 +409,7 @@ def main():
     where.add_argument("--port", help="the serial port of the real board, such as COM5; without it, the CP2102")
     where.add_argument("--emu", action="store_true", help="use the emulated chip")
     p.add_argument("--quick", action="store_true", help="fewer rounds, about 20 seconds")
+    p.add_argument("--pull", action="store_true", help="also ask for a pulled cable, and look if a new card survives it")
     a = p.parse_args()
 
     if not a.emu and not a.port:
@@ -361,7 +435,7 @@ def main():
     try:
         link = Emulator() if a.emu else Port(a.port)
         board = Board(link)
-        bench = Bench(board, a.emu, a.quick)
+        bench = Bench(board, a.emu, a.quick, a.pull)
         if live:
             bench.progress = lambda done, of: print(f"\r  {done} of {of} ", end="", flush=True)
         for result in bench.run():
@@ -375,16 +449,21 @@ def main():
             link.close()
 
     count = {s: [n for n, x in results if x == s] for s in (PASS, FAIL, ABSENT)}
-    if len(results) < 8:
+    done = bench and len(results) >= len(bench.tests)  # one more if the last command after them failed
+    if not done:
         print("\n  The other tests didn't run.")
     parts = [f"{datetime.datetime.now():%Y-%m-%d %H:%M}", place, "CPU " + (bench.info.get("cpu", "unknown") if bench else "unknown")]
     if bench:
         parts += [f"{k} {v}" for k, v in bench.counts.items()] + [f"slowest answer {board.slowest * 1000:.0f} ms"]
     parts += [f"{len(count[PASS])} PASS", f"{len(count[FAIL])} FAIL" + (f" ({', '.join(count[FAIL])})" if count[FAIL] else ""),
               f"{len(count[ABSENT])} NOT CONNECTED" + (f" ({', '.join(count[ABSENT])})" if count[ABSENT] else "")]
+    if bench and bench.button:
+        print("\n  The blue button was pressed. That changes the card on the stick, so a test that failed then ran again.")
+        parts.append("button pressed")
     print(f"\n  {time.monotonic() - start:.0f} seconds. Copy this line:\n\nKeyway HIL | " + " | ".join(parts))
-    return 1 if count[FAIL] or len(results) < 8 else 0
+    return 1 if count[FAIL] or not done else 0
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="replace")  # a noisy line can't stop the table
     sys.exit(main())

@@ -6,6 +6,7 @@ import io
 import pathlib
 import re
 import sys
+import threading
 import unittest
 from unittest import mock
 
@@ -13,13 +14,14 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE / "fake"), str(HERE)]
 import hil  # noqa: E402
 import serial  # noqa: E402
+from side_by_side import main  # noqa: E402
 
 assert pathlib.Path(serial.__file__).parent == HERE / "fake" / "serial", "these tests must never open a real port"
 ALL = ["hello", "serial link", "F-RAM ID", "storage", "voltage", "all acts", "320 of 320", "heal"]
 PARTS = {b'"fram":"00000000"': b'"fram":"12345678"', b'"mv":0': b'"mv":1800', b'"real":[]': b'"real":[3,5,6,7,8,11,12]'}
 
 
-class Truth(unittest.TestCase):
+class Bench(unittest.TestCase):
     def run_hil(self, disguise=None, plan=(), change=None, args=("--port", "COM5"), ports="COM3=bluetooth COM5=cp2102", rounds=(20, 64, 5)):
         """Returns the exit code, {row: status} and the whole text."""
         world, begin = serial.world, serial.Board.__init__
@@ -46,6 +48,8 @@ class Truth(unittest.TestCase):
         self.assertIn(words, text)
         return text
 
+
+class Truth(Bench):
     def test_a_bare_board(self):
         code, rows, text = self.run_hil(rounds=hil.QUICK)
         self.assertEqual(list(rows), ALL)
@@ -65,6 +69,173 @@ class Truth(unittest.TestCase):
     def test_the_emulator_is_not_a_board(self):
         self.only("hello", "that is QEMU", disguise={b"410FC241": b"410FC240"})
 
+
+class Button(Bench):
+    def pressed_at(self, command):
+        """Somebody presses the button right before the first answer to this command. The card on the stick changes."""
+        todo = [command]
+
+        def change(run, line):
+            if not todo or not line.startswith(todo[0]):
+                return run(line)
+            todo.clear()
+            run(b"poke 780 %02X" % (hil.CARD[780] ^ 0xFF))
+            return serial.PRESS + run(line)
+        return change
+
+    def test_the_blue_button(self):
+        """A press changes the card in the middle of a test. That isn't the board's fault, and it is said."""
+        for command in b"poke", b"dump 8", b"map", b"write", b"heal", b"check":
+            with self.subTest(command):
+                code, rows, text = self.run_hil(change=self.pressed_at(command))
+                self.assertEqual((code, len(rows)), (0, 8), text)
+                self.assertIn("The blue button was pressed", text)
+                self.assertTrue(text.splitlines()[-1].endswith("| button pressed"), text)
+        self.assertNotIn("button", self.run_hil()[2])
+
+    def test_half_a_press_before_a_restart(self):
+        """The restart is the fault, also when somebody pressed the button right before it."""
+        todo = [b"check"]
+
+        def change(run, line):
+            return b'~press heal\n~fram r 0020{"r":"boot"}\n' if line in todo and not todo.clear() else run(line)
+        self.only("all acts", "restarted during check", change=change)
+
+    def test_a_press_does_not_excuse_a_lost_fram(self):
+        """The test runs again after a press. The second time, normal memory would look like a part that was never there."""
+        state = []
+
+        def change(run, line):
+            out = run(line)
+            if line.startswith(b"dump 1") and not state:
+                state.append(1)
+                return serial.PRESS + out
+            if line == b"hello" and state:
+                for empty, real in PARTS.items():
+                    out = out.replace(real, empty)
+            return out
+        code, rows, text = self.run_hil(PARTS, change=change)
+        self.assertEqual((code, rows["storage"]), (1, "FAIL"), text)
+        self.assertIn("gone now", text)
+
+    def test_a_press_while_the_cable_is_out(self):
+        """It changes the stick, so the comparison would blame the F-RAM."""
+        boots = []
+
+        def change(run, line):
+            if line == b"dump 8" and change.armed:
+                change.armed = False
+                boots.append(1)
+                first = len(boots) == 1
+
+                def later():
+                    if first:
+                        run(b"poke 780 00")
+                    serial.world.open["COM5"].push((serial.PRESS if first else b"") + b'{"r":"boot"}\n')
+                threading.Timer(0.5, later).start()
+            change.armed |= line == b"dump 7" and re.search(rb"HIL-\d", run(b"read")) is not None
+            return run(line)
+        change.armed = False
+        code, rows, text = self.run_hil(PARTS, change=change, args=("--port", "COM5", "--pull"))
+        self.assertEqual((code, rows["survival"], len(boots)), (0, "PASS", 2), text)
+        self.assertIn("button pressed", text)
+
+
+class Storage(Bench):
+    def test_the_fram_drops_out(self):
+        """At the first hello the F-RAM is there. Then a wire comes loose, and normal memory takes its place."""
+        for last, row in (b"poke", "serial link"), (b"dump 1", "storage"), (b"map", "all acts"):
+            gone = []
+
+            def change(run, line):
+                out = run(line)
+                if line.startswith(last):
+                    gone.append(1)
+                if line == b"hello" and gone:
+                    for empty, real in PARTS.items():
+                        out = out.replace(real, empty)
+                return out
+            self.only(row, "gone now", disguise=PARTS, change=change)
+
+    def test_a_heal_that_only_paints_over(self):
+        """The board keeps the damage and writes a new checksum over it, so every key fits."""
+        def crc(data):
+            c = 0
+            for b in data:
+                c ^= b << 8
+                for _ in range(8):
+                    c = (c << 1 ^ 0x1021 if c & 0x8000 else c << 1) & 0xFFFF
+            return c
+
+        def change(run, line):
+            if line != b"heal":
+                return run(line)
+            stick = bytes.fromhex(re.search(rb'"hex":"(\w+)"', run(b"dump 8"))[1].decode())
+            for i, (at, n) in enumerate(hil.BLOCKS):
+                new = crc(stick[at:at + n - 2])
+                if new != int.from_bytes(stick[at + n - 2:at + n], "little"):
+                    run(b"poke %d %02X" % (at + n - 2, new & 255))
+                    run(b"poke %d %02X" % (at + n - 1, new >> 8))
+                    change.repairs += 1
+                    return b'{"r":"heal","broken":%d,"healed":%d,"left":0,"names":0,"repairs":%d}\n~irq 5\n' % (1 << i, 1 << i, change.repairs)
+            return b'{"r":"heal","broken":0,"healed":0,"left":0,"names":0,"repairs":%d}\n~irq 5\n' % change.repairs
+        change.repairs = 0
+        code, rows, text = self.run_hil(change=change)
+        self.assertEqual((code, rows["all acts"], rows["heal"]), (1, "FAIL", "FAIL"), text)
+
+    def test_place_0_stays_as_it_is(self):
+        """It holds the mark that tells the board that its cards are there."""
+        seen = []
+
+        def change(run, line):
+            seen.append(run(b"dump 0"))
+            return run(line)
+        self.run_hil(change=change)
+        self.assertEqual(len(set(seen)), 1)
+
+    def test_an_old_list_of_repairs(self):
+        """The list of repairs survives a restart, so it doesn't start at 0."""
+        def change(run, line):
+            return re.sub(rb'"repairs":(\d+)', lambda m: b'"repairs":%d' % (int(m[1]) + 256), run(line))
+        self.assertEqual(self.run_hil(change=change)[0], 0)
+
+    def test_survival(self):
+        """--pull: the board says boot, and the card made before must be there."""
+        def change(run, line):
+            if line == b"dump 7" and not change.done:
+                change.done = True
+                threading.Timer(0.5, lambda: serial.world.open["COM5"].push(change.boot(run))).start()
+            return run(line)
+        for boot, status in (lambda run: b'\0\xff{"r":"boot"}\n', "PASS"), (lambda run: run(b"\x01"), "FAIL"):
+            change.done, change.boot = False, boot
+            code, rows, text = self.run_hil(PARTS, change=change, args=("--port", "COM5", "--pull"))
+            self.assertEqual((code, rows["survival"]), (int(status == "FAIL"), status), text)
+        code, rows, text = self.run_hil(args=("--port", "COM5", "--pull"))
+        self.assertEqual((code, rows["survival"]), (0, "NOT CONNECTED"), text)
+
+
+class Broken(Bench):
+    def test_a_restart_at_the_very_end(self):
+        """All tests are done, and then the last command fails: that is one FAIL, and no test is missing."""
+        plugs = []
+
+        def change(run, line):
+            plugs.append(line)
+            return b'{"r":"boot"}\n' if line == b"plug 1" and plugs.count(line) == 5 else run(line)
+        code, rows, text = self.run_hil(change=change)
+        self.assertEqual((code, rows.get("the end")), (1, "FAIL"), text)
+        self.assertNotIn("didn't run", text)
+
+    def test_noise_in_the_first_hello(self):
+        code, rows, text = self.run_hil(plan=[(b'{"r":"hello","fw"', b"\xff")])
+        self.assertEqual((code, rows["hello"]), (0, "PASS"), text)
+
+    def test_letters_that_go_missing(self):
+        """What is left can still be JSON."""
+        code, rows, text = self.run_hil({b'"kept":["': b'"kept":[],"x":["'})
+        self.assertEqual((code, rows["all acts"], rows["320 of 320"]), (1, "FAIL", "PASS"), text)
+        self.only("serial link", "~fram", disguise={b"~fram w 0022": b"~fram w 0032"})
+
     def test_wrong_fram_id(self):
         self.only("F-RAM ID", "wrong ID, 12345678", disguise={b'"fram":"00000000"': b'"fram":"12345678"'})
         self.only("F-RAM ID", "but the ID is 00000000", disguise={b'"real":[]': b'"real":[6]'})
@@ -74,6 +245,7 @@ class Truth(unittest.TestCase):
         for mv, status in (1709, "FAIL"), (1710, "PASS"), (1890, "PASS"), (1891, "FAIL"), (0, "NOT CONNECTED"):
             code, rows, _ = self.run_hil({**PARTS, b'"mv":0': b'"mv":%d' % mv})
             self.assertEqual((code, rows["voltage"]), (int(status == "FAIL"), status), mv)
+        self.only("voltage", "3300 mV", disguise={b'"mv":0': b'"mv":3300'})  # also when the board doesn't call it real
         self.only("voltage", "sends no value", disguise={b'"mv":0,': b"", b'"real":[]': b'"real":[7]'})
 
     def test_a_write_that_does_nothing(self):
@@ -124,4 +296,4 @@ class Truth(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(warnings="ignore")
+    main(__file__, Truth, Button, Storage, Broken)
