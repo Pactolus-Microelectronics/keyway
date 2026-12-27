@@ -405,6 +405,12 @@ const tests = {
     await until(async () => (await s.commands()).at(-1) === 'hello', 'and after the act the questions go on');
     return s;
   },
+  async 'the black button during the question for the voltage'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(3); await s.post('poke 900 11'); await until(async () => await s.red() === 1, 'the red square'); await s.idle();
+    await s.hand('plan "mv":|restart'); await s.hand('every 0.2'); // the board forgets the damage, and only keyway.py's own question has heard it
+    await until(async () => /The board is back/.test(await s.words()), 'the page looks at the card again'); await s.idle(); assert.strictEqual(await s.red(), 0); assert.strictEqual(await s.honest(), 0);
+    return s;
+  },
   async 'the board gives the F-RAM up, and the page says how it comes back'(b) {
     const s = await Show.start(b, { real: ALL, mv: '1800 1800' }), LOST = /The F-RAM is out of use now.* multimeter\. If it is between 1\.71 and 1\.89 V there, press the black button: the board starts again, and the F-RAM is back/;
     await s.click('Connect'); await s.hand('real 5,7,8,11,12'); await s.hand('plan |~fram lost\\n'); await s.hand('every 0.2'); // the board says it in its answer to keyway.py's own question

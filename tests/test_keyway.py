@@ -1070,6 +1070,68 @@ class Voltage(Bench):
         self.hub.looks = 0
         self.hub.lost("a test", None)
 
+    def test_the_alarm_begins_just_when_a_page_opens(self):
+        self.start(1800, every=99)
+        self.shows("in range", 1800)
+        message, threads = self.hub.supply.message, []
+
+        def slow():
+            now = message()
+            if not threads:
+                threads.append(threading.Thread(target=self.hub.supply.reading, args=({"r": "hello", "mv": 2600},)))
+                threads[0].start()
+                threads[0].join(0.5)
+            return now
+        self.hub.supply.message = slow
+        page = Page(self.a.http)
+        soon(lambda: len(page.supply) == 2, LONG)
+        self.assertEqual([m["supply"] for m in page.supply], ["in range", "high"])
+
+    def restarts(self):
+        return [m["why"] for m in self.page.heard if "lost" in m].count(keyway.RESTART)
+
+    def test_a_restart_during_the_question_reaches_the_pages(self):
+        """Somebody presses the black button while we ask. The card on the stick can be another one now, so every page must hear of it."""
+        board = self.start(1800)
+        self.shows("in range", 1800)
+        board.plan = [(b'"mv":', "restart")]  # in the middle of the answer to us
+        soon(lambda: self.restarts() == 1, LONG)
+        self.shows("in range", 1800)  # keyway.py has connected again
+        self.assertEqual(self.ask("check")["ok"], 15)
+        soon(lambda: not self.hub.mine, LONG)
+        hear, eaten = board.heard, []
+
+        def held(data):  # the person holds the button, and the board hears nothing
+            if data == b"hello\n" and not eaten:
+                eaten.append(data)
+                threading.Timer(0.2, lambda: self.world.open["COM5"].push(board.run(b"\x01"))).start()
+                return b"", None
+            return hear(data)
+        board.heard = held
+        soon(lambda: self.restarts() == 2, LONG)
+        self.shows("in range", 1800)
+        self.assertEqual(self.ask("check")["ok"], 15)
+        self.assertEqual(sum("lost" in m for m in self.page.heard), 2)  # and no other trouble
+
+    def test_the_questions_go_on_when_one_of_them_fails(self):
+        """The cable goes just when we write. After that, nobody else talks."""
+        self.start(1800)
+        self.shows("in range", 1800)
+        send, failed = self.hub.board.send, []
+
+        def broken(line):
+            if not failed:
+                failed.append(line)
+                self.world.pull("COM5")
+            return send(line)
+        self.hub.board.send = broken
+        self.shows("unknown", None)
+        self.assertEqual(failed, ["hello"])
+        self.world.ports["COM5"] = "cp2102"
+        self.shows("in range", 1800)
+        self.mv = 2600
+        self.shows("high", 2600)
+
     def test_a_silent_board_is_silent_for_the_question_too(self):
         board = self.start(1800)
         self.shows("in range", 1800)

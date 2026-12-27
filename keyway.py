@@ -619,8 +619,9 @@ def site(hub, port):
                 self.send_header("Connection", "close")
                 self.end_headers()
                 q = queue.Queue()
-                hub.pages.append(q)
-                q.put(hub.supply.message())
+                with hub.supply.changing:  # or a change could come between the two, and the page would hear the older state last
+                    hub.pages.append(q)
+                    q.put(hub.supply.message())
                 if hub.board.why:
                     q.put({"lost": True, "why": hub.board.why})
                 try:
