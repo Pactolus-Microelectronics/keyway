@@ -691,7 +691,7 @@ def put_file(a, text, command):
         if line and not line.startswith("#"):
             lines.append("src " + line)
             number.append(i)
-    r = ask(a, "\n".join([*lines, command]))
+    r = ask(a, "\n".join([*lines, command])[:90_000])  # far more than the board takes, and it says so
     if r["err"]:
         where = f"line {number[r['line']]}: " if r["line"] else ""
         sys.exit(f"Refused, nothing was changed. {where}{WHY.get(r['err'], r['err'])}")

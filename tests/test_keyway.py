@@ -573,6 +573,13 @@ class Together(Bench):
     def test_the_page_and_a_script_send_a_file(self):
         self.files(15, self.page)
 
+    def test_a_very_large_file(self):
+        """The server takes 100,000 bytes at most, and the board 2,048. The board says it better."""
+        self.begin()
+        with self.assertRaises(SystemExit) as e:
+            keyway.put_file(self.a, "\n".join(["x" * 100] * 3000), "write")
+        self.assertIn("too long for the board", str(e.exception))
+
     def test_a_file_stops_at_the_first_error(self):
         """What comes after it would make another file."""
         board = self.begin()

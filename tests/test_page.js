@@ -1,0 +1,199 @@
+// Does the page tell the truth about the board? A real browser without a window plays the show, and a fake serial port
+// does the harm. Needs Python, and Microsoft Edge or Chrome. Run: node tests/test_page.js [part of a name]
+const assert = require('assert'), fs = require('fs'), net = require('net'), path = require('path'), { spawn } = require('child_process'), { launch, sleep } = require('./fake/edge.js');
+const ROOT = path.join(__dirname, '..'), CARD = fs.readFileSync(ROOT + '/cards/teamgroup-6000.spd'), BARE = '5,8,11,12', ALL = '3,5,6,7,8,9,10,11,12,13';
+const python = process.platform === 'win32' ? 'python' : 'python3';
+const until = async (true_, what, ms = 15000) => { for (const t = Date.now(); !await true_(); await sleep(30)) assert(Date.now() - t < ms, 'this never happened: ' + what); };
+const freePort = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
+
+/* One Keyway with a fake board, and a page in the browser. */
+class Show {
+  static async start(browser, { real = BARE, still = true } = {}) {
+    const s = new Show(); Show.all.push(s); s.browser = browser; s.port = await freePort(); s.said = '';
+    s.kw = spawn(python, ['-u', __dirname + '/fake/bench.py', 'start', '--quiet', '--http', s.port], { stdio: ['pipe', 'pipe', 'pipe'] });
+    s.kw.stdout.on('data', d => s.said += d); s.kw.stderr.on('data', d => s.said += d);
+    await s.hand('real ' + real);
+    await until(() => s.said.includes('Now try this'), 'start');
+    await s.open(still);
+    return s;
+  }
+  async open(still = true) {
+    this.page = await this.browser.open(`http://localhost:${this.port}/`, still);
+    await until(() => this.page.eval(`document.readyState === 'complete' && !!document.querySelector('#tools button')`), 'the page'); await sleep(100); await this.idle();
+  }
+  hand(line) { this.kw.stdin.write(line + '\n'); return sleep(100); }
+  async post(line) { return (await fetch(`http://127.0.0.1:${this.port}/api/cmd`, { method: 'POST', body: line })).json(); }
+  async stick(place = 8) { return Buffer.from((await this.post('dump ' + place)).hex, 'hex'); }
+  text(q) { return this.page.eval(`document.querySelector(${JSON.stringify(q)})?.textContent ?? ''`); }
+  async words() { return await this.text('#say') + ' | ' + await this.text('#sub'); }
+  red() { return this.page.eval(`document.querySelectorAll('.cells .x').length`); }
+  idle() { return until(() => this.page.eval(`![...document.querySelectorAll('#acts button')].some(b => b.disabled)`), 'the page is done', 60000); }
+  async act(n) { await this.page.eval(`document.querySelectorAll('#acts button')[${n - 1}].click()`); }
+  async press(text) {
+    assert(await this.page.eval(`(() => { const b = [...document.querySelectorAll('#tools button')].find(b => b.textContent.startsWith(${JSON.stringify(text)}) && !b.disabled); b?.click(); return !!b; })()`), `no button "${text}"`);
+  }
+  async click(text) { await this.press(text); await sleep(50); await this.idle(); }
+  async back() { await until(async () => (await this.words()).startsWith('The board is back'), 'the page says that the board is back'); await this.idle(); }
+  script(...args) { return new Promise(r => { let t = ''; const p = spawn(python, [ROOT + '/keyway.py', ...args, '--http', this.port]); p.stdout.on('data', d => t += d); p.stderr.on('data', d => t += d); p.on('close', code => r([code, t])); }); }
+  /* What the page shows in act 3 must be what the board holds: a red square for each byte that isn't the factory's. */
+  async honest(factory = CARD) {
+    await this.act(3); await this.idle();
+    const now = await this.stick(), right = [];
+    for (let a = 640; a < 960; a++) right.push(`Byte ${a}: ${now[a].toString(16).toUpperCase().padStart(2, '0')}${now[a] !== factory[a] ? ' broken' : ''}`);
+    assert.deepStrictEqual(await this.page.eval(`[...document.querySelectorAll('.cells i')].map(c => c.title + (c.classList.contains('x') ? ' broken' : ''))`), right);
+    return right.filter(t => t.endsWith('broken')).length;
+  }
+  /* The ten small cards in the picture of the chip are as bright as on a page that connects just now. An empty place is dark. */
+  async likeNew() {
+    const cards = `(() => { const c = document.querySelector('#view canvas'), g = c.getContext('2d'), W = c.width / devicePixelRatio, H = c.height / devicePixelRatio, k = devicePixelRatio;
+      const s = Math.min(W / 5 - 16, (H * .56 - 48) / 2), top = H - 2 * (s + 24), out = [];
+      for (let i = 0; i < 10; i++) { const x = i % 5 * W / 5 + (W / 5 - s) / 2, y = top + (i / 5 | 0) * (s + 24), d = g.getImageData(x * k, y * k, s * k, s * k).data;
+        out.push(d.reduce((n, v, j) => n + (j % 4 < 3 ? v : 0), 0) / d.length); }
+      return out; })()`, old = this.page;
+    await this.act(1); await this.idle(); const mine = await old.eval(cards);
+    await this.open(); await this.click('Connect'); const other = await this.page.eval(cards); await this.page.close(); this.page = old;
+    assert(other[1] > 1.2 * other[2], `the test looks at the wrong pixels: ${other}`); // here, place 1 has a card and place 2 hasn't
+    assert(mine.every((v, i) => Math.abs(v - other[i]) < .1 * v), `an old picture of the chip: ${mine.map(Math.round)} is not ${other.map(Math.round)}`);
+  }
+  dark() { return this.page.eval(`[...document.querySelectorAll('#weeks .real')].map(l => +l.dataset.w)`); }
+  async end() { this.kw.kill(); await this.page.close(); }
+}
+
+Show.all = [];
+
+const tests = {
+  async 'after a restart, the page shows the card that the board holds now'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(3); await s.click('Break 5');
+    assert.strictEqual(await s.red(), 5);
+    s.hand('restart'); await s.back();
+    assert.match(await s.words(), /changed, and the page shows it now/);
+    assert.strictEqual(await s.red(), 0); assert.strictEqual(await s.honest(), 0);
+    return s;
+  },
+  async 'a card made here is gone after a restart, and the page knows it'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(6); await s.click('Make it');
+    assert.match(await s.text('.mk svg'), /WRITTEN/); assert.doesNotMatch(await s.text('.mk svg'), /NOT WRITTEN/);
+    await s.hand('restart'); await s.back();
+    assert.match(await s.text('.mk svg'), /NOT WRITTEN YET/);
+    await s.act(4); assert.strictEqual(await s.page.eval(`[...document.querySelectorAll('#tools button')].find(b => b.textContent.startsWith('Rebuild')).disabled`), false);
+    await s.likeNew(); assert.strictEqual(await s.text('.lib [aria-pressed=true]'), await s.text('.lib button'));
+    return s;
+  },
+  async 'the same when another card was on the stick'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(6); await s.click('Make it'); await s.act(1);
+    await s.page.eval(`document.querySelector('.lib button').click()`); await sleep(50); await s.idle();
+    await s.hand('restart'); await s.back(); await s.likeNew();
+    return s;
+  },
+  async 'nothing old in the lists of numbers after a restart'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(6); await s.click('Make it'); await s.act(2); await s.click('Decode');
+    assert.match(await s.text('.facts'), /HOCAM/);
+    await s.hand('restart'); await s.back(); assert.doesNotMatch(await s.text('.facts'), /HOCAM/);
+    await s.act(5); await s.page.eval(`(t => { t.value = t.value.replace('cl = 38', 'cl = 36'); t.oninput(); })(document.getElementById('ofp'))`); await s.click('Write both');
+    assert.match(await s.text('#match'), /\d+ of 320/);
+    await s.hand('restart'); await s.back(); assert.strictEqual(await s.text('#match'), ''); assert.strictEqual(await s.text('.from b'), '\u2013');
+    return s;
+  },
+  async 'only the adapter was out, and nothing changed'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(3); await s.click('Break 5');
+    await s.hand('pull'); await until(async () => (await s.words()).includes('cable is out'), 'the page says why'); await s.hand('plug'); await s.back();
+    assert.match(await s.words(), /Do the last step again/); assert.strictEqual(await s.honest(), 5);
+    await s.act(4); await s.click('Heal'); assert.strictEqual(await s.red(), 0);
+    return s;
+  },
+  async 'the adapter goes out while the board writes a file'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(3); await s.click('Break 5'); await s.act(4);
+    await s.hand('plan {"r":"write"|pull'); await s.press('Rebuild'); await until(async () => await s.text('#link') === 'Connection lost', 'lost'); await s.hand('plug'); await s.back();
+    assert.match(await s.words(), /changed, and the page shows it now/); assert.strictEqual(await s.red(), 0); assert.strictEqual(await s.honest(), 0);
+    return s;
+  },
+  async 'the adapter goes out while the board makes a card'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(6);
+    await s.hand('plan {"r":"make"|pull'); await s.press('Make it'); await until(async () => await s.text('#link') === 'Connection lost', 'lost'); await s.hand('plug'); await s.back();
+    assert.match(await s.words(), /changed, and the page shows it now/); assert.doesNotMatch(await s.text('.mk svg'), /NOT WRITTEN/); assert.match(await s.text('.mk svg'), /HOCAM-6000/);
+    assert.strictEqual(await s.honest(await s.stick(7)), 0); await s.likeNew();
+    return s;
+  },
+  async 'the adapter goes out while the file is still on its way'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(3); await s.click('Break 5'); await s.act(4);
+    await s.hand('plan {"r":"src","n":24|pull'); await s.press('Rebuild'); await until(async () => await s.text('#link') === 'Connection lost', 'lost'); await s.hand('plug'); await s.back();
+    assert.match(await s.words(), /Do the last step again/); assert.strictEqual(await s.honest(), 5);
+    await s.act(4); await s.click('Rebuild'); assert.strictEqual(await s.honest(), 0);
+    return s;
+  },
+  async 'the blue button changes the card while the adapter is out'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(6); await s.click('Make it'); const made = await s.stick(7);
+    await s.act(1); await s.page.eval(`document.querySelector('.lib button').click()`); await sleep(50); await s.idle();
+    await s.hand('pull'); await s.hand('alone plug 7'); await s.hand('alone poke 900 11'); await s.hand('plug'); await s.back();
+    assert.match(await s.words(), /changed, and the page shows it now/); assert.strictEqual(await s.honest(made), 1);
+    return s;
+  },
+  async 'the board comes back before anybody pressed Connect'(b) {
+    const s = await Show.start(b); await s.hand('pull'); await until(async () => (await s.words()).startsWith('Connection lost'), 'lost'); await s.hand('plug'); await s.back();
+    assert.strictEqual(await s.text('#link'), 'Real board'); await s.click('Connect'); assert.match(await s.words(), /places are in use/);
+    return s;
+  },
+  async 'a restart while an act is still drawing'(b) {
+    const s = await Show.start(b, { still: false }); await s.click('Connect'); await s.act(6); await s.press('Make it');
+    await until(async () => (await s.words()).startsWith('Writing a card'), 'the act begins'); await s.hand('restart'); await s.back();
+    assert.match(await s.words(), /changed, and the page shows it now/); assert.match(await s.text('.mk svg'), /NOT WRITTEN YET/); assert.strictEqual(await s.honest(), 0);
+    return s;
+  },
+  async 'a script and the blue button while the page looks at the board again'(b) {
+    const s = await Show.start(b, { still: false }); await s.click('Connect'); await s.act(3); await s.click('Break 5');
+    for (let i = 0; i < 3; i++) {
+      s.hand('restart'); s.hand('press plug 1'); s.hand('press check');
+      await until(async () => (await s.script('break', '--seed', 7 + i))[0] === 0, 'the script'); await sleep(300); await s.idle();
+      assert.strictEqual(await s.honest(), 5);
+    }
+    return s;
+  },
+  async 'the page and a script send a file at the same time'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(5);
+    await s.page.eval(`(f => { window.fetch = async (...a) => { await new Promise(r => setTimeout(r, 40)); return f(...a); }; })(window.fetch);
+      window.titles = []; new MutationObserver(() => titles.push(document.getElementById('say').textContent)).observe(document.getElementById('say'), { childList: true }); 0`); // a slow browser
+    for (let i = 0; i < 4; i++) {
+      const other = s.script('write', ROOT + '/cards/teamgroup-6000.ofp.toml'); await sleep(60 * i); await s.press('Write both');
+      const [code, said] = await other; assert.strictEqual(code, 0, said); await sleep(100); await s.idle();
+      assert.doesNotMatch(await s.page.eval('titles.join()'), /refused|said no|wrong/); assert.match(await s.words(), /One open file, both formats/); assert.strictEqual(await s.honest(), 0); await s.act(5);
+    }
+    return s;
+  },
+  async 'a file that the board refuses'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(5);
+    const type = t => s.page.eval(`(t => { t.value = ${JSON.stringify(t)}; t.oninput(); })(document.getElementById('ofp'))`);
+    await type('# mine\n\nofp = "0.1"\n[[profile]]\ncolour = 3\n'); await s.click('Write both'); assert.match(await s.words(), /^Line 5 was refused/);
+    await type('x'.repeat(400) + '\n' + ('y'.repeat(400) + '\n').repeat(800)); await s.click('Write both'); assert.match(await s.words(), /too long for the board/);
+    assert.strictEqual(await s.honest(), 0);
+    return s;
+  },
+  async 'without the F-RAM, the page says so'(b) {
+    const s = await Show.start(b); assert.match(await s.words(), /^Connect to the board/); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/);
+    await s.click('Connect'); assert.match(await s.words(), /The board holds 1 real RAM card, /); assert.doesNotMatch(await s.words(), /F-RAM holds/);
+    await s.act(6); await s.click('Make it'); await sleep(300);
+    assert.deepStrictEqual(await s.dark(), [5, 8, 11, 12]); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/);
+    return s;
+  },
+  async 'with the F-RAM, and then it is gone'(b) {
+    const s = await Show.start(b, { real: ALL }); await s.click('Connect'); assert.match(await s.words(), /The F-RAM holds 1 real RAM card, /);
+    await sleep(300); assert.match(await s.text('#wk'), /10 of 11 weeks run on the real chip/); assert((await s.dark()).includes(6));
+    await s.hand('gone make'); await s.act(6); await s.click('Make it'); assert.match(await s.words(), /exists.*With the real F-RAM it would stay/);
+    await sleep(300); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/); assert.deepStrictEqual((await s.dark()).filter(w => ![5, 8, 11, 12].includes(w)), []);
+    return s;
+  },
+  async 'a name with a line in it'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(6); await s.page.eval(`document.getElementById('nm').value = 'A|B|6000'`); await s.click('Make it');
+    await s.act(2); await s.click('Decode'); assert.match(await s.words(), /This card says: 6,000 MT.s/); assert.match(await s.text('.facts'), /NameA\|B\|6000/);
+    return s;
+  }
+};
+
+(async () => {
+  const b = await launch(); let bad = 0;
+  for (const [name, test] of Object.entries(tests).filter(([n]) => n.includes(process.argv[2] || ''))) {
+    b.errors.length = 0;
+    try { const s = await test(b); assert.deepStrictEqual(b.errors, []); assert.doesNotMatch(s.said, /Traceback/); await s.end(); console.log('ok    ' + name); }
+    catch (e) { bad++; for (const x of Show.all) x.kw.kill(); console.log(`FAIL  ${name}\n      ${String(e.stack || e).split('\n').slice(0, 12).join('\n      ')}`); }
+  }
+  await b.end(); console.log(bad ? `${bad} failed` : 'OK'); process.exit(bad ? 1 : 0);
+})();
