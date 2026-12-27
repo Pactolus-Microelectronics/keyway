@@ -85,7 +85,10 @@ PYSERIAL = f'The real board needs pyserial. Please run this once: "{sys.executab
 def cp2102():
     """The names of the ports with a CP2102. Bluetooth ports have no USB numbers, so they never match."""
     from serial.tools import list_ports
-    return sorted(p.device for p in list_ports.comports() if (p.vid, p.pid) == (0x10C4, 0xEA60))
+    try:
+        return sorted(p.device for p in list_ports.comports() if (p.vid, p.pid) == (0x10C4, 0xEA60))
+    except OSError:  # Windows is setting up a new USB device just now
+        return []
 
 
 class Port:
@@ -107,10 +110,16 @@ class Port:
             raise Trouble(f"{name} doesn't open: {e}") from None
 
     def read(self):
-        return self.s.read(self.s.in_waiting or 1)  # for a larger number, Windows waits until the time is over
+        try:
+            return self.s.read(self.s.in_waiting or 1)  # for a larger number, Windows waits until the time is over
+        except (TypeError, AttributeError) as e:  # pyserial, when another thread closes the port
+            raise OSError("closed") from e
 
     def write(self, data):
-        self.s.write(data)
+        try:
+            self.s.write(data)
+        except (TypeError, AttributeError) as e:
+            raise OSError("closed") from e
 
     def close(self):
         self.s.close()
@@ -240,7 +249,7 @@ class Wire:
     def hear(self, line):
         if line.endswith('{"r":"boot"}'):  # at the end, because half a line from before can stand in front of it
             self.drop(RESTART, "restarts")
-        elif not self.why and line.isprintable() and line.isascii():
+        elif not self.why:
             self.hub.heard(line)
 
     def close(self):
@@ -276,15 +285,18 @@ class Hub:
             q.put(message)
 
     def answered(self, line):
+        """Is it a whole answer? Then ask gets it. If not, ask gets an error, at once."""
         try:
             self.answers.put(json.loads(line))
             return True
-        except ValueError:
+        except (ValueError, RecursionError):
             self.answers.put({"r": "err", "m": "The board sent a broken line: try that again.", "lost": None})
             return False
 
     def heard(self, line):
-        if line[:1] != "{" or self.answered(line):
+        """The board sends plain ASCII. The page never sees a line with anything else, or half an answer."""
+        clean = line if line.isprintable() and line.isascii() else ""
+        if self.answered(clean) if line[:1] == "{" else clean:
             self.tell({"line": line})
 
     def lost(self, why, count):

@@ -224,6 +224,8 @@ class Faults(Bench):
         self.healthy()
         self.assertEqual(self.hub.counts, {"reconnects": 0, "restarts": 1})
 
+
+class Noise(Bench):
     def test_the_board_falls_asleep_and_wakes_up(self):
         board = self.begin()
         board.plan = [(b'"ok"', "sleep")]
@@ -245,6 +247,34 @@ class Faults(Bench):
         for m in page.heard:
             if "line" in m and m["line"].startswith("{"):
                 json.loads(m["line"])  # the page never sees a broken answer
+
+    def test_a_line_that_no_parser_likes(self):
+        board = self.begin()
+        for noise in b"[" * 8000 + b"\n", b"\xff" * 30:
+            board.plan = [(b'{"r":', noise)]
+            start = time.monotonic()
+            self.assertIn("broken line", self.ask("map")["m"])
+            self.assertLess(time.monotonic() - start, 2)  # at once, not after a timeout
+            self.healthy()
+
+    def test_windows_stumbles_while_the_cable_comes_back(self):
+        """While Windows sets up a new USB device, the list of the ports can fail."""
+        self.begin()
+        self.world.pull("COM5")
+        soon(lambda: self.hub.board.why)
+        with mock.patch("serial.tools.list_ports.comports", side_effect=OSError("no more data")):
+            time.sleep(1)
+            self.world.ports["COM5"] = "cp2102"
+            soon(lambda: not self.hub.board.why)
+        self.healthy()
+
+    def test_the_port_is_closed_while_another_thread_reads(self):
+        """Then pyserial can raise a TypeError, because its buffers are gone."""
+        self.begin()
+        with mock.patch.object(serial.Serial, "read", side_effect=TypeError("byref() argument must be a ctypes instance")):
+            soon(lambda: self.hub.board.why)
+        soon(lambda: not self.hub.board.why)
+        self.healthy()
 
     def test_a_line_without_an_end(self):
         board = self.begin()
@@ -400,7 +430,7 @@ class Web(Bench):
 def side_by_side():
     """Each class in its own process, because most of the time goes into waiting. Returns the number of classes that failed."""
     parts = [subprocess.Popen([sys.executable, __file__, c.__name__], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-             for c in (Finding, Practice, Faults, Rehearsal, Web)]
+             for c in (Finding, Practice, Faults, Noise, Rehearsal, Web)]
     for p in parts:
         print(p.args[-1] + ": " + p.communicate()[0].strip("-.\n"))
     return sum(p.returncode != 0 for p in parts)
