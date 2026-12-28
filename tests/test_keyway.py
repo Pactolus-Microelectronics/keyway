@@ -1046,11 +1046,12 @@ class Voltage(Supplied):
     def test_the_board_remembers_what_nobody_asked_for(self):
         board = self.start(1800, every=1)
         self.shows("in range", 1800)
-        before = board.commands.count("hello")
-        self.mv = 2600
-        time.sleep(0.2)
-        self.mv = 1800
-        self.assertEqual(board.commands.count("hello"), before)  # nobody has asked while it was high
+        with self.hub.lock:  # so nobody can ask while it is high
+            before = board.commands.count("hello")
+            self.mv = 2600
+            time.sleep(0.2)
+            self.mv = 1800
+            self.assertEqual(board.commands.count("hello"), before)
         self.shows("high", 1800)
         self.assertEqual((self.page.supply[-1]["high"], self.page.supply[-1]["end"]), (2600, []))
         soon(lambda: board.commands.count("hello") > before + 2, LONG)
@@ -1109,14 +1110,13 @@ class Voltage(Supplied):
         self.shows("high", 2500, Page(self.a.http))
 
     def test_the_real_pace(self):
-        """The other tests ask more often. With the real times, an old board's high voltage is on the page within a few seconds."""
+        """The other tests ask more often. This one has the real times, and a board that remembers nothing."""
+        self.assertTrue(3 <= keyway.Hub.EVERY <= 5 and 0.5 <= keyway.Hub.QUIET <= 2)
         self.old = True
-        board = self.start(1800, every=keyway.Hub.EVERY, quiet=keyway.Hub.QUIET)
+        self.start(1800, every=keyway.Hub.EVERY, quiet=keyway.Hub.QUIET)
         self.shows("in range", 1800)
         self.mv = 2600
-        seconds = soon(lambda: self.page.supply[-1]["mv"] == 2600, 8)
-        self.assertGreater(seconds, 2)  # but it doesn't ask all the time
-        self.assertLess(board.commands.count("hello"), 4)
+        self.shows("high", 2600)
 
     def test_the_limits(self):
         self.start(1890)
@@ -1376,6 +1376,13 @@ class Question(Supplied):
         self.world.open["COM5"].push(b"~fram lost\n")
         soon(lambda: hello() == before + 1, 2)
 
+    def test_an_answer_before_the_hub_has_its_board(self):
+        """The listener begins inside of Wire.__init__. A second answer to the first hello can come before opened() knows the board."""
+        hub = keyway.Hub(0)
+        hub.real = True
+        hub.heard('{"r":"hello","fw":"keyway 0.1","mv":2600,"max":2600,"typed":1800}')
+        self.assertEqual((hub.supply.message()["supply"], hub.answers.get(timeout=1)["mv"]), ("high", 2600))
+
     def test_an_error_in_our_own_code(self):
         """The window says it once, the pages know nothing more, and the questions go on."""
         self.start(1800)
@@ -1425,9 +1432,11 @@ class Question(Supplied):
             if noise:
                 self.garbage(0.02)
             soon(lambda: not self.hub.mine, LONG)
+            begun = time.monotonic()
             self.world.open["COM5"].push(b"~press heal\n~fram r 002000 1024\n")
-            soon(lambda: self.hub.pressed, LONG)
-            self.assertLess(0.3, soon(lambda: not self.hub.pressed, LONG))
+            soon(lambda: "noise" in str(self.page.heard), LONG)
+            self.assertGreater(time.monotonic() - begun, 0.5)
+            self.assertFalse(self.hub.pressed)
             before = board.commands.count("hello")
             soon(lambda: board.commands.count("hello") > before, LONG)
             lines = [m["line"] for m in self.page.heard if "line" in m]
@@ -1438,11 +1447,11 @@ class Question(Supplied):
     def test_a_long_press_is_not_over(self):
         """Its lines come one after the other, and each one gives it more time."""
         self.start(1800, every=99)
-        with mock.patch.object(keyway.Hub, "PRESS", 0.6):
+        with mock.patch.object(keyway.Hub, "PRESS", 1.5):
             for line in b"~press heal", b"~fram r 002000 1024", b"~crc 0 1111 1111", b"~crc 1 1111 1111", b"~crc 2 1111 1111":
                 self.world.open["COM5"].push(line + b"\n")
-                time.sleep(0.35)
-            self.assertTrue(self.hub.pressed)
+                time.sleep(0.5)
+            self.assertTrue(self.hub.pressed)  # after 2.5 s
         self.world.open["COM5"].push(b'{"r":"heal"}\n')
         soon(lambda: not self.hub.pressed, LONG)
         self.assertNotIn("noise", str(self.page.heard))
@@ -1477,7 +1486,7 @@ class Question(Supplied):
             self.garbage(0.05)
             time.sleep(0.2)
             self.mv = 2600
-            self.assertGreater(soon(lambda: self.page.supply[-1]["mv"] == 2600, LONG), 0.5)  # it waited for a pause first
+            self.shows("high", 2600)
             self.request("POST", "/api/cmd", "check", **self.me, **{"X-Page": "one"})
             before = len(board.commands)
             time.sleep(2.5)

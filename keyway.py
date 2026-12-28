@@ -254,7 +254,7 @@ class Wire:
         return self.link.name
 
     def meet(self, hello):
-        self.fw = str(hello.get("fw"))
+        self.hub.fw = str(hello.get("fw"))
         self.hub.reading(hello)
 
     def send(self, line):
@@ -364,7 +364,7 @@ class Supply:
     Every page gets each change as a message, and the state of now as its first one."""
 
     LOW, HIGH = 1710, 1890
-    MOST = 3600  # the chip's own supply is 3.6 V at most, and it can't measure more. A higher number is damage on the wire
+    MOST = 3600  # the board never says more, because its own supply is 3.6 V at most (firmware/rail.c, with the source). A higher number is damage on the wire
     FILE = HERE / ".keyway-alarm.json"  # as long as it is there, the alarm stands, also when Keyway starts again
 
     def __init__(self, hub):
@@ -469,6 +469,7 @@ class Hub:
         self.window = queue.Queue()
         threading.Thread(target=self.print_all, daemon=True).start()
         self.real = False  # is it a real board, and not the emulator or the page?
+        self.fw = ""  # the name of its firmware
         self.supply = Supply(self)
         self.tries, self.hurry = self.TRIES, False  # hurry: the next question doesn't wait for its time
         self.error = ""  # the last one in our own code
@@ -524,7 +525,7 @@ class Hub:
             if page:
                 self.tell(page)
                 if answer.get("r") == "hello":
-                    self.board.fw = str(answer.get("fw"))
+                    self.fw = str(answer.get("fw"))
                     self.reading(answer)
         except (ValueError, RecursionError):
             if self.command == "hello":
@@ -574,7 +575,7 @@ class Hub:
         now = time.monotonic()
         quiet = now - self.talked > self.QUIET or now - self.asked > self.LATEST
         return ((self.hurry or now - self.asked > self.EVERY) and quiet and not self.pressed and not self.board.why
-                and self.board.fw.startswith("keyway")  # the test program for the wires never sends ~irq, so it would look silent
+                and self.fw.startswith("keyway")  # the test program for the wires never sends ~irq, so it would look silent
                 and all(now - t > self.ACT for t in list(self.acts.values())))
 
     def watch_supply(self):
