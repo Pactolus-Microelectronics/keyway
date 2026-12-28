@@ -1463,7 +1463,7 @@ class Saved(Supplied):
         self.shows("high", 3000)
         said, = self.orders()
         self.assertIn("was 3,000 mV or more", said)
-        self.assertIn("No F-RAM is connected? Then only press the black button", said)
+        self.assertIn("No F-RAM is connected? Then just press the black button", said)
 
     def test_a_damaged_file_is_an_alarm_without_a_number(self):
         file = keyway.Supply.FILE

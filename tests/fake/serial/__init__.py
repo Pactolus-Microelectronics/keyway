@@ -85,7 +85,6 @@ class Board:
             out += answer
         return out, None
 
-
     def warns(self, highest):
         """From now on the board warns by itself, as firmware/main.c does: ~high and the highest voltage since its start, as soon as
         this is above 1,890 mV, and then each second until the board starts again. highest() returns that voltage."""

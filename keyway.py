@@ -413,7 +413,7 @@ class Supply:
         """What the window says about this alarm. Perhaps nobody looks at the page."""
         high = f"The highest voltage was {self.high:,} mV{' or more' if self.high > 2800 else ''}" if self.high else "The highest number is lost"
         return (f"\nSwitch the 1.8 V stick off now. {high}, and above 2,400 mV the F-RAM can break.\n{STEPS}\n"
-                + ("No F-RAM is connected? Then only press the black button, and the page has a button for that.\n" if self.typed == 0 else ""))
+                + ("No F-RAM is connected? Then just press the black button, and the page has a button for that.\n" if self.typed == 0 else ""))
 
     def message(self):
         state = "high" if self.high is not None and not self.away else "in range" if self.mv is not None and self.LOW <= self.mv <= self.HIGH else "unknown"

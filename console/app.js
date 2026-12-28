@@ -202,7 +202,7 @@ function supply(m, late) {
   const away = m.end.includes('off'); if (away) steps.remove(); else if (!steps.isConnected) $('alarm').after(steps); // away: the board with the stick isn't here
   details.textContent = away ? ` ${danger} This is not the real board, so the order comes back when that one is connected. `
     : m.end.length ? ` ${now} ${high}. A loose contact can make a high voltage look low, so only the multimeter can tell. Press \u201cI measured\u201d only after the steps at the top of this page. `
-    : ` ${now} ${danger} Pulling USB alone does not help, because the stick feeds the F-RAM. After the steps at the top of this page, the button that ends this alarm appears here.${m.typed === 0 ? ' No F-RAM is connected? Then only press the black button, and a button for that appears here.' : ''}`;
+    : ` ${now} ${danger} Pulling USB alone does not help, because the stick feeds the F-RAM. After the steps at the top of this page, the button that ends this alarm appears here.${m.typed === 0 ? ' No F-RAM is connected? Then just press the black button, and a button for that appears here.' : ''}`;
   for (const e of ends) e.hidden = !m.end.includes(e.name); // in place: a new button would take the click or the focus away
   if (!news || was.bottom <= 0 || was.top >= innerHeight) return;
   // The band has just come, and it has moved the page. The person saw the buttons of the act, so they stay in sight.

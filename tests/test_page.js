@@ -401,7 +401,7 @@ const tests = {
   },
   async 'without an F-RAM nobody has to claim a measurement'(b) {
     const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 0' }); await until(async () => /^Switch/.test(await s.order()), 'the order, from a damp finger'); assert.deepStrictEqual(await s.buttons(), []);
-    assert((await s.order()).endsWith(` ${AFTER} No F-RAM is connected? Then only press the black button, and a button for that appears here.`)); assert.deepStrictEqual(await s.steps(), STEPS); // perhaps there is one, and nobody has typed its voltage yet
+    assert((await s.order()).endsWith(` ${AFTER} No F-RAM is connected? Then just press the black button, and a button for that appears here.`)); assert.deepStrictEqual(await s.steps(), STEPS); // perhaps there is one, and nobody has typed its voltage yet
     await s.hand('mv 0 0'); await s.hand('restart'); await until(async () => (await s.buttons()).length === 2, 'two buttons'); assert.match(await s.order(), /Now it is not measured\./); assert.strictEqual(await s.band(), '');
     assert(await s.confirm('No F-RAM is connected to this board')); await until(async () => await s.order() === '', 'the end'); assert(!fs.existsSync(s.alarm));
     return s;
