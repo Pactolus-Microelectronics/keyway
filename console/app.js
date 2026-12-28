@@ -301,7 +301,7 @@ function buildFacts(text) {
   const by = a => `${hx(card[a])} ${hx(card[a + 1])}`, t = (n, i, d) => ({ k: n, v: `${p[5 + i]} ticks`, at: [T + 2 * i, 2], m: `${by(T + 2 * i)}  is  ${big(u16(T + 2 * i))} ps\n${big(u16(T + 2 * i))} / ${ck} ps per tick = ${p[5 + i]} ticks`, d });
   const nAt = 654 + 16 * prof;
   return [x && { k: 'Name', v: p[2] || 'none stored', at: [nAt, 16], m: `${Array.from(card.subarray(nAt, nAt + 8), b => hx(b)).join(' ')} ...\none byte per letter`, d: 'The name of the profile.' },
-    { k: 'Speed', v: `${big(+p[3])} MT/s`, at: [C, 2], m: `${by(C)}  is  ${ck} ps per tick\n2,000,000 / ${ck} = ${big(Math.round(2e6 / ck))}, on the box ${big(+p[3])}`, d: 'How many transfers a second, in millions.' },
+    { k: 'Speed', v: `${big(+p[3])} MT/s`, at: [C, 2], m: `${by(C)}  is  ${ck} ps per tick\n2,000,000 / ${ck} = ${big(Math.round(2e6 / ck))}, sold as ${big(+p[3])}`, d: 'How many transfers a second, in millions.' },
     t('CL', 0, 'The wait for the first data.'), t('tRCD', 1, 'Opening a row.'), t('tRP', 2, 'Closing a row.'), t('tRAS', 3, 'The shortest time that a row stays open.'),
     { k: 'Voltage', v: `${(+p[9] / 1000).toFixed(2)} V`, at: [V, 1], m: `${hx(card[V])}  is  ${card[V] >> 5} V + ${card[V] & 31} x 0.05 V\n= ${((card[V] >> 5) + (card[V] & 31) * .05).toFixed(2)} V`, d: 'What the memory chips get.' },
     x && e && { k: 'In EXPO', v: x.slice(3, 10).join() === e.slice(3, 10).join() ? 'the same numbers' : 'different', at: [842 + 40 * prof, 24], m: `The same settings, written again\nin AMD's order.`, d: 'This second copy is what heals a damaged card.' }].filter(Boolean);
@@ -472,8 +472,8 @@ function stillBroken(left, next) {
     : left === 1 ? `${amd}Intel\u2019s Profile 1 is empty, and the board makes the header from that one.`
     : (left & 5) === 5 && has(0) ? 'Profile 1 is whole, but nobody can say if there was a second one, so the board doesn\u2019t guess.'
     : 'No complete copy of the numbers is left, so the board doesn\u2019t guess.';
-  // The box is the one of card 1. It gives the numbers back only if this card had them.
-  return `${names(left)} ${left & left - 1 ? 'are' : 'is'} still broken. ${why}` + (origin && stick === 1 && thumbs[1] && !compare(thumbs[1], origin) ? ' The numbers on the box can bring them back.' : '');
+  // The text file is the one of card 1. It gives the numbers back only if this card had them.
+  return `${names(left)} ${left & left - 1 ? 'are' : 'is'} still broken. ${why}` + (origin && stick === 1 && thumbs[1] && !compare(thumbs[1], origin) ? ' The numbers in the text file can bring them back.' : '');
 }
 async function showHeal(a) {
   if (act !== 'heal') go('heal');
@@ -494,18 +494,18 @@ async function showHeal(a) {
     if (!a.left && !origin) { ref = next.slice(); rowsPaint(); }
   } else { card = next; say('The board can\u2019t repair this', stillBroken(a.left, next)); }
 }
-/* Is this file the one of the box? A script can write another one while the page shows Heal. Then act 5 shows it. */
+/* Is this the text file of card 1? A script can write another one while the page shows Heal. Then act 5 shows it. */
 const bare = t => t.split('\n').map(l => ascii(l).trim()).filter(l => l && l[0] !== '#').join('\n'), isBox = () => bare(sent) === bare(KW_BOX);
 async function showLabel(a) {
   if (act !== 'heal') go('heal');
   if (a.err) return refused(a);
-  const next = await fetchCard(); say('Only the numbers on the box', '6000, CL 38-38-38-78, 1.25 V and 5600, CL 40-40-40-84, 1.20 V. Nothing is copied from the old bytes.');
+  const next = await fetchCard(); say('Only the numbers in the text file', '6000, CL 38-38-38-78, 1.25 V and 5600, CL 40-40-40-84, 1.20 V. Nothing is copied from the old bytes.');
   verdict = 0; kd = -600; drawLock(); let ok = 0; const known = origin, diff = known && compare(known, next);
   await tween(1700, p => { const m = Math.round(p * 320); for (; ok < m; ok++) { const q = 640 + ok; card[q] = next[q]; paint(q, 'new'); } let same = 0; for (let q = 640; q < 640 + ok; q++) same += next[q] === known?.[q]; if (known) tell(`${same} of 320 bytes match`); });
   await wait(300); await showCheck(await send('check')); let same = 0; for (let q = 640; q < 960; q++) same += card[q] === known?.[q];
   tell(known ? `${same} of 320 bytes match` : '');
-  another(card); if (known && same === 320) return say('All 320 bytes, from a label', 'The board rebuilt Intel\u2019s and AMD\u2019s blocks exactly as the maker wrote them.');
-  say('The card has the numbers from the box now', 'Every key fits. ' + (diff ? diff.text : known ? 'They are the old ones, and only finer values differ.' : NOT_SEEN)); ref = card.slice(); rowsPaint();
+  another(card); if (known && same === 320) return say('All 320 bytes, from a text file', 'The board rebuilt Intel\u2019s and AMD\u2019s blocks exactly as the maker wrote them.');
+  say('The card has the numbers from the text file now', 'Every key fits. ' + (diff ? diff.text : known ? 'They are the old ones, and only finer values differ.' : NOT_SEEN)); ref = card.slice(); rowsPaint();
 }
 
 /* ------------------------------------------------ act 5: one open file, two formats */
@@ -656,7 +656,7 @@ const ACTS = {
   decode: [viewDecode, 'What does this card say?', '1,024 bytes. The dark ones are the fast profile, in two formats.'],
   break: [viewBench, 'Break it', 'Four blocks, and each one has its own lock. Click any square, use the buttons, or run the script.'],
   heal: [viewBench, 'Heal it', 'RAM stores its fast settings twice, once for Intel and once for AMD. A healthy copy can repair the other.'],
-  file: [viewFile, 'One open file, two formats', 'The numbers on the box, in a small open text file. The board turns it into Intel\u2019s format and AMD\u2019s.'],
+  file: [viewFile, 'One open file, two formats', 'The numbers stand in a small open text file. The board turns it into Intel\u2019s format and AMD\u2019s.'],
   make: [viewMake, 'Make a new one', 'Type a name and pick a speed. The board writes a card that didn\u2019t exist before.']
 };
 function go(a) { act = a; for (const b of $('acts').children) b.dataset.a === a ? b.setAttribute('aria-current', 'step') : b.removeAttribute('aria-current'); if (a === 'decode') { facts = []; opened = 0; } const [v, t, s] = ACTS[a]; toolsKey = ''; tools(); v(); say(t, s); }
@@ -672,7 +672,7 @@ function tools() {
       const s = el('select'); s.id = 'bk'; s.setAttribute('aria-label', 'Which block'); [['3', 'EXPO'], ['1', 'Profile 1'], ['2', 'Profile 2'], ['0', 'XMP header'], ['-1', 'Anywhere']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; s.append(o); });
       T.replaceChildren(b('Break 5 bytes', () => breakSome(+s.value, 5), 'go'), s, b('Check the card', () => cmd('check')), b('Next: heal it', () => go('heal')), code('python keyway.py break'));
     }
-    if (act === 'heal') T.replaceChildren(b('Heal', () => cmd('heal'), 'go'), b('Wreck both copies', () => { breakSome(1, 6); breakSome(2, 6); breakSome(3, 10); }), b('Rebuild from the box', () => fileCmd(KW_BOX, 'write')), b('Check', () => cmd('check')), code('python keyway.py heal'));
+    if (act === 'heal') T.replaceChildren(b('Heal', () => cmd('heal'), 'go'), b('Wreck both copies', () => { breakSome(1, 6); breakSome(2, 6); breakSome(3, 10); }), b('Rebuild from the text file', () => fileCmd(KW_BOX, 'write')), b('Check', () => cmd('check')), code('python keyway.py heal'));
     if (act === 'file') T.replaceChildren(b('Write both formats', () => fileCmd($('ofp').value, 'write'), 'go'), b('Read card as a file', () => cmd('file')), b('Start over', () => { setFile(KW_BOX, true); orig = null; viewFile(); }), b('Next: make', () => go('make')));
     if (act === 'make') {
       const l = el('label', '', 'Name'), n = el('input'), m = el('label', '', 'Speed'), s = el('select'); n.id = 'nm'; n.maxLength = 16; n.size = 13; n.value = 'HOCAM-6000'; n.autocomplete = 'off'; s.id = 'sp'; Object.keys(SPEEDS).forEach(k => { const o = el('option', '', 'DDR5-' + k); o.value = k; s.append(o); }); s.value = 6000;

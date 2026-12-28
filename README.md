@@ -16,7 +16,7 @@ You need Python 3.9 or newer. Nothing else for the first two lines.
 | Open the console | `python keyway.py start` | `start.bat` |
 | Break 5 random bytes | `python keyway.py break` | `break.bat` |
 | Repair them | `python keyway.py heal` | `heal.bat` |
-| Rebuild from the box numbers | `python keyway.py box` | |
+| Rebuild from the text file | `python keyway.py box` | |
 | Save the card as an OFP file | `python keyway.py file --save my.ofp.toml` | |
 | Write an OFP file as XMP and EXPO | `python keyway.py write my.ofp.toml` | |
 | Make a card | `python keyway.py make "HOCAM" --speed 6000` | |

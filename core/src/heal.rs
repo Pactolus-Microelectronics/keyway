@@ -64,7 +64,7 @@ impl Shared {
     fn used(self) -> Option<Self> {
         (self.clock != 0).then_some(self)
     }
-    /// Data rate, rounded to the 100 MT/s that a box shows.
+    /// Data rate, rounded to 100 MT/s.
     fn rate(&self) -> u32 {
         (2_000_000 / u32::from(self.clock.max(1)) + 50) / 100 * 100
     }

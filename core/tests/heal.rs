@@ -87,7 +87,7 @@ fn both_copies_gone_is_reported_and_nothing_is_invented() {
     let r = heal(&mut c);
     assert_eq!((r.broken, r.healed, r.left), (PROFILE_1 | EXPO_BLOCK, 0, PROFILE_1 | EXPO_BLOCK));
     assert_eq!(c, wrecked);
-    // The numbers on the box bring everything back.
+    // The numbers in the text file bring everything back.
     write(include_str!("../../cards/teamgroup-6000.ofp.toml"), &mut c).unwrap();
     assert_eq!(c, b);
 }

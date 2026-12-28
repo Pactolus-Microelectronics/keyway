@@ -13,7 +13,7 @@ Second window:
   python keyway.py break --block any --count 12 --slow
   python keyway.py check                 do the four keys still fit?
   python keyway.py heal                  repair every block that has a healthy twin
-  python keyway.py box                   rebuild XMP and EXPO from the numbers on the box
+  python keyway.py box                   rebuild XMP and EXPO from the numbers in the text file
   python keyway.py file --save my.ofp.toml       read the stick as an Open Fast Profile file
   python keyway.py write my.ofp.toml     write that file into both formats
   python keyway.py make "HOCAM" --speed 6000
@@ -1042,8 +1042,8 @@ def do_file(a):
 
 def do_box(a):
     if dict(ask(a, "map")["slots"]).get(8) != "UD5-6000":
-        sys.exit("I only know the box numbers of the TEAMGROUP 6000. Put it on the stick first:  python keyway.py plug 1")
-    print("Rebuilding XMP and EXPO from the numbers on a TEAMGROUP 6000 box.")
+        sys.exit("I only have the text file of the TEAMGROUP 6000. Put it on the stick first:  python keyway.py plug 1")
+    print("Rebuilding XMP and EXPO from the numbers in the text file of the TEAMGROUP 6000.")
     put_file(a, BOX.read_text("utf-8"), "write")
     show_check(a)
 
@@ -1244,7 +1244,7 @@ def main():
     x.set_defaults(go=do_break)
     s.add_parser("check", help="do the four keys fit?").set_defaults(go=show_check)
     s.add_parser("heal", help="repair from the healthy twin").set_defaults(go=do_heal)
-    s.add_parser("box", help="rebuild from the numbers on the box").set_defaults(go=do_box)
+    s.add_parser("box", help="rebuild from the numbers in the text file").set_defaults(go=do_box)
     x = s.add_parser("write", help="write an Open Fast Profile file into both formats")
     x.add_argument("path", help="a file such as my.ofp.toml")
     x.set_defaults(go=do_write)

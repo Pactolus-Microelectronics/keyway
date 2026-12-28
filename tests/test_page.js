@@ -648,7 +648,7 @@ const tests = {
     assert.match(await s.words(), /^Every key fits again \| This page did not see the card before the damage/); assert.strictEqual(await s.red(), 0); assert.doesNotMatch(await s.text('#view'), /bytes (are back|match)/);
     await s.end();
     const t = await Show.start(b); await t.post('plug 1'); await t.hand('alone poke 900 11'); await t.click('Connect'); await t.act(4); await t.click('Check'); await t.click('Rebuild');
-    assert.match(await t.words(), /^The card has the numbers from the box now \| Every key fits\. This page did not see the card before the damage/); assert.strictEqual(await t.red(), 0); assert.doesNotMatch(await t.text('#view'), /bytes (are back|match)/);
+    assert.match(await t.words(), /^The card has the numbers from the text file now \| Every key fits\. This page did not see the card before the damage/); assert.strictEqual(await t.red(), 0); assert.doesNotMatch(await t.text('#view'), /bytes (are back|match)/);
     return t;
   },
   async 'somebody heals the card before this page has connected'(b) {
@@ -665,15 +665,15 @@ const tests = {
     }
     return s;
   },
-  async 'after a rebuild from the box, the words are about the box and not about the maker'(b) {
-    const s = await Show.start(b); await s.click('Connect'); await s.act(4); await s.post('poke 900 11'); await sleep(100); await s.idle(); await s.click('Rebuild'); assert.match(await s.words(), /^All 320 bytes, from a label/); assert.match(await s.text('#view'), /320 of 320 bytes match/);
-    // A script puts other numbers on the stick while the page shows Heal: these are not the box's numbers.
+  async 'after a rebuild from the text file, the words are about the file and not about the maker'(b) {
+    const s = await Show.start(b); await s.click('Connect'); await s.act(4); await s.post('poke 900 11'); await sleep(100); await s.idle(); await s.click('Rebuild'); assert.match(await s.words(), /^All 320 bytes, from a text file/); assert.match(await s.text('#view'), /320 of 320 bytes match/);
+    // A script puts other numbers on the stick while the page shows Heal: these are not the numbers of card 1.
     const file = path.join(os.tmpdir(), 'keyway-other-' + process.pid + '.toml'), other = async speed => { fs.writeFileSync(file, `ofp = "0.1"\n[[profile]]\nname = "OTHER"\nspeed = ${speed}\ncl = 40\ntrcd = 40\ntrp = 40\ntras = 84\nvdd_mv = 1300\n`); assert.strictEqual((await s.script('write', file))[0], 0); await sleep(300); await s.idle(); };
     try {
       for (const speed of [5600, 6000]) {
-        await s.act(4); await other(speed); assert.doesNotMatch(await s.words(), /the box|healthy|finer/);
+        await s.act(4); await other(speed); assert.doesNotMatch(await s.words(), /the box|the text file|healthy|finer/);
         await s.act(4); await s.post('poke 900 11'); await sleep(100); await s.idle(); await s.click('Rebuild');
-        assert.match(await s.words(), /^The card has the numbers from the box now \| Every key fits\. Before: /); assert.doesNotMatch(await s.words(), /can bring|finer|healthy/);
+        assert.match(await s.words(), /^The card has the numbers from the text file now \| Every key fits\. Before: /); assert.doesNotMatch(await s.words(), /can bring|finer|healthy/);
       }
     } finally { fs.rmSync(file); }
     return s;

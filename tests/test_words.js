@@ -204,12 +204,13 @@ const tests = {
       for (const k of other) if (a[k] && b[k]) assert(check.includes(`${a[k]} is ${b[k]} now`), `it forgets ${k}`); else assert(/profile is missing|new profile/.test(check) && /Before: .*Now: /.test(check), `it forgets ${k}`);
     });
   },
-  async 'after Heal: what is broken, why the board stops, and what the box can do'() {
+  async 'after Heal: what is broken, why the board stops, and what the text file can do'() {
     await everyDamage(({ was, now, mask, heal, titles, broken }) => {
-      const has = (at, no) => fits(now, BLOCKS[no]) && two(now, at) > 0, amd = has(846, 3), intel = fits(now, BLOCKS[0]) && has(709, 1) && fits(now, BLOCKS[2]), box = JSON.stringify(numbers(was)) === JSON.stringify(numbers(CARD));
+      const has = (at, no) => fits(now, BLOCKS[no]) && two(now, at) > 0, amd = has(846, 3), intel = fits(now, BLOCKS[0]) && has(709, 1) && fits(now, BLOCKS[2]), file = JSON.stringify(numbers(was)) === JSON.stringify(numbers(CARD));
       assert(!/No complete copy/.test(heal) || !amd && !intel, 'a whole copy is left');
       assert.strictEqual(/AMD\u2019s copy is whole/.test(heal), broken.length > 0 && amd, 'is AMD\u2019s copy whole?');
-      assert.strictEqual(/ box /.test(heal), broken.length > 0 && box, 'the box has the numbers of the stage card only');
+      assert.strictEqual(/ text file /.test(heal), broken.length > 0 && file, 'the text file has the numbers of the stage card only');
+      assert(!/ box /.test(heal), 'the maker prints only the first profile on the box');
       if (broken.join() === 'XMP header') assert(/Intel\u2019s Profile 1 is empty/.test(heal), 'why only the header stays');
       if (/second profile/.test(heal)) assert(broken.includes('Profile 2'), 'the second profile');
       if (/copy repairs/.test(titles)) assert(Object.keys(numbers(now)).some(k => mask >> (k.startsWith('AMD') ? 3 : +k.split(' ')[1]) & 1), `nothing was copied: ${titles}`);
