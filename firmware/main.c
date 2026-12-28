@@ -12,6 +12,7 @@
 #endif
 #define SLOT(n) ((uint32_t)(n) * 1024u)
 enum { MADE = 7, STICK = 8, LOG = 9, SECOND = 13, TEST = 14 };
+static const char OWN[] = "KEYWAY-DEMO";   /* the model name of every card that make writes */
 enum { NAME = 521, UNFINISHED = 1 };   /* the first letter of a card's name, and what stands there while a new card is on its way */
 _Static_assert(CARDS < MADE, "the cards would reach the place of the new card");
 
@@ -118,7 +119,7 @@ static void source(const char *p) {
 static void build(int fresh) {
     uint32_t err = 0;
     load(fresh ? SLOT(1) : SLOT(STICK), card, 1024);
-    if (fresh) err = kw_unbrand(card, (const uint8_t *)"KEYWAY-DEMO", 11);
+    if (fresh) err = kw_unbrand(card, (const uint8_t *)OWN, sizeof OWN - 1);
     if (!err) err = kw_write(card, file, file_len, from);
     if (!err) {
         save(SLOT(STICK), card, 1024);
@@ -236,12 +237,13 @@ static void pressed(int is_long) {
 
 /* ---- the small screen ---- */
 /* A small line and a large one. Up to four large letters can be read from three metres. */
-static char small[11], large[11];
-static void copy(char *to, const char *what) { int i = 0; for (; i < 10 && what[i]; i++) to[i] = what[i]; to[i] = 0; }
+static char small[17], large[17];
+static void copy(char *to, const char *what) { int i = 0; for (; i < 16 && what[i]; i++) to[i] = what[i]; to[i] = 0; }
 static int starts(const uint8_t *p, const char *with) { while (*with) if (*p++ != (uint8_t)*with++) return 0; return 1; }
 static void show(void) {
     static const char *const block[4] = { "XMP", "P1", "P2", "EXPO" };
     static const char speed[] = "\nspeed = ";
+    static const char name[] = "\nname = \"";
     uint16_t k[8];
     uint32_t mv = rail_mv();
     fram_read(SLOT(STICK), card, 1024);
@@ -266,8 +268,15 @@ static void show(void) {
         while (i + sizeof speed <= n && !starts(text + i, speed)) i++;
         copy(large, "OK");
         for (i += sizeof speed - 1; i < n && d < 5 && text[i] >= '0' && text[i] <= '9'; i++) { large[d++] = (char)text[i]; large[d] = 0; }
-        for (i = 0; i < 10; i++) small[i] = (char)card[NAME + i];
-        small[10] = 0;
+        if (d && starts(card + NAME, OWN)) {   /* a card from make: large the typed name, small the speed */
+            copy(small, "DDR5-");
+            copy(small + 5, large);
+            for (i = 0; i + sizeof name <= n && !starts(text + i, name); i++) { }
+            for (i += sizeof name - 1, d = 0; i < n && d < 16 && text[i] != '"'; i++) { large[d++] = (char)text[i]; large[d] = 0; }
+        } else {                               /* a library card: its model name, without the spaces behind it */
+            for (i = d = 0; i < 16; i++) if ((small[i] = (char)card[NAME + i]) != ' ' && small[i]) d = i + 1;
+            small[d] = 0;
+        }
     }
     screen(small, large);
 }

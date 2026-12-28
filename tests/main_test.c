@@ -99,7 +99,13 @@ uint32_t kw_heal(uint8_t *c) {
     for (int i = 0; i < 4; i++) if ((broken & ~left) >> i & 1) memcpy(c + block[i][0], whole + block[i][0], block[i][1]);
     return broken | (broken & ~left) << 4 | left << 8;
 }
-size_t kw_file(const uint8_t *c, uint8_t *out, size_t cap) { (void)c; return (size_t)snprintf((char *)out, cap, "ofp = \"0.1\"\n\n[[profile]]\nname = \"speed = 1\"\nspeed = 6000\ncl = 38\n"); }
+static const char *typed = "speed = 1";   /* the name of the card's first profile. 0: it has none */
+size_t kw_file(const uint8_t *c, uint8_t *out, size_t cap) {
+    char name[40] = "";
+    (void)c;
+    if (typed) snprintf(name, sizeof name, "name = \"%s\"\n", typed);
+    return (size_t)snprintf((char *)out, cap, "ofp = \"0.1\"\n\n[[profile]]\n%sspeed = 6000\ncl = 38\n", name);
+}
 size_t kw_read(const uint8_t *c, uint8_t *out, size_t cap) { (void)c; (void)out; (void)cap; return 0; }
 static uint32_t refuse;               /* the answer of the core to a file that it doesn't like */
 uint32_t kw_write(uint8_t *c, const char *t, size_t n, uint8_t from_[320]) { (void)t; (void)n; if (refuse) return refuse; memset(from_, 1, 320); c[100] = 77; return 0; }
@@ -334,7 +340,7 @@ int main(void) {
 
     /* The screen: the speed of a healthy card, the name of a broken block, or the supply when it is wrong. */
     memcpy(fram, good, SIZE); laptop(0, 0, 0); press_on(0, 0, 0);
-    CHECK(start_up(FOREVER) == 2 && !strcmp(big, "6000") && !strncmp(top, (const char *)cards[0] + 521, 10) && strlen(top) <= 10);
+    CHECK(start_up(FOREVER) == 2 && !strcmp(big, "6000") && !strcmp(top, "UD5-6000"));       /* on the card, spaces stand behind it */
     press_on(2, 0, 0); CHECK(start_up(FOREVER) == 2 && !strcmp(top, "BROKEN") && !strcmp(big, "P1"));
     press_on(2, 0, 0); CHECK(start_up(FOREVER) == 2 && !strcmp(big, "6000"));
     laptop("poke 850 00", 0, 0); press_on(0, 0, 0);
@@ -353,6 +359,23 @@ int main(void) {
     for (int i = 0; i < 2; i++) { mv = right[i]; CHECK(start_up(FOREVER) == 2 && !strcmp(big, "6000")); }
     for (int i = 0; i < 3; i++) { mv = high[i]; CHECK(start_up(FOREVER) == 2 && !strcmp(top, "SWITCH OFF") && !strcmp(big, "1.8 V")); }
     typed_mv = mv = 0; CHECK(start_up(FOREVER) == 2 && !strcmp(big, "6000"));     /* the bare board on the stage shows its card */
+    /* The model name of a library card: up to 16 letters of the 30, and never the spaces or zeros behind it. */
+    static const char *const model[][2] = { { "ABCDEFGHIJKLMNOP", "ABCDEFGHIJKLMNOP" }, { "ABCDEFGHIJKLMNOPQRST", "ABCDEFGHIJKLMNOP" }, { "ABCDEFGHIJKLMNO P", "ABCDEFGHIJKLMNO" },
+                                            { "A  B", "A  B" }, { "KEYWAY-DEM", "KEYWAY-DEM" }, { "", "" } };
+    for (int i = 0; i < 12; i++) {
+        memset(fram + SLOT(STICK) + 521, i % 2 ? ' ' : 0, 30); memcpy(fram + SLOT(STICK) + 521, model[i / 2][0], strlen(model[i / 2][0]));
+        CHECK(start_up(FOREVER) == 2 && !strcmp(top, model[i / 2][1]) && !strcmp(big, "6000"));
+    }
+    /* Every card from make has the same model name. So the typed name stands there, large, also after a restart. */
+    static const char *const names[] = { "HOCAM", "speed = 1", "name = ", "A", "A  B ", "ABCDEFGHIJKLMNOP" };
+    for (int i = 0; i < 6; i++) {
+        typed = names[i]; memcpy(fram, good, SIZE); laptop("make", 0, 0);
+        CHECK(start_up(FOREVER) == 2 && !strcmp(top, "DDR5-6000") && !strcmp(big, names[i]));
+        laptop(0, 0, 0); CHECK(start_up(FOREVER) == 2 && !strcmp(top, "DDR5-6000") && !strcmp(big, names[i]));
+        laptop("poke 850 00", "check", "heal"); memcpy(whole, fram + SLOT(STICK), 1024); CHECK(start_up(FOREVER) == 2 && !strcmp(big, names[i]));
+        laptop("plug 1", 0, 0); CHECK(start_up(FOREVER) == 2 && !strcmp(top, "UD5-6000") && !strcmp(big, "6000"));
+    }
+    typed = 0; laptop("make", 0, 0); CHECK(start_up(FOREVER) == 2 && !strcmp(top, "DDR5-6000") && !strcmp(big, "6000"));   /* no name: the speed stays */
 
     printf("main: %ld checks, %ld failed\n", checks, failed);
     return failed != 0;
