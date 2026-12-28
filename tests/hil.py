@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Does the real board work? One command, one table, and one line to copy.
 
-  python tests/hil.py --port COM5            everything, about a minute. Without --port, it looks for the CP2102
+  python tests/hil.py --port COM5            everything, about three minutes. Without --port, it looks for the CP2102
   python tests/hil.py --port COM5 --quick    the same tests with fewer rounds, about 20 seconds
   python tests/hil.py --port COM5 --pull     also asks you to take the power away: does a new card survive that?
   python tests/hil.py --emu                  the emulated chip in place of the board (needs QEMU and build.sh)

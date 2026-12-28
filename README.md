@@ -137,18 +137,21 @@ list of repairs.
   processor's own ID. With five more cards, which we may not publish, it is 5,287 lines. Repeated on Windows 11.
 - The drivers for the F-RAM, lights, button, voltage and screen (`firmware/*.c`): on a laptop, with the
   C tests in `tests/`. They run against models of the registers and of the F-RAM, which we wrote from the datasheets.
-  A model can have the same mistake as the driver, so only the real board can prove them. So far we have checked only
-  the voltage there.
+  A model can have the same mistake as the driver, so only the real board can prove them. What it has shown so far
+  stands below.
 - `keyway.py`, `hil.py` and the `.bat` files: 232 tests on Windows 11 with a fake serial port that is busy,
   silent, noisy, pulled out in the middle of a line, or restarts. The `.bat` files ran in `cmd`, also from
   folders with a space, `ş`, `%`, `^` and `&` in the name.
 - The page: 58 tests in Microsoft Edge without a window (`node tests/test_page.js`, Node.js 22 or newer), on the same
   fake serial port: after a restart or a pulled cable, does it show the card that the board holds now? After every mix
   of damaged blocks, do its words fit the bytes?
-- One real STM32F407 Discovery board, on 28 December 2026: `python tests/hil.py --quick` over a CP2102 on Windows 11
-  ended with 5 PASS, 0 FAIL and 3 NOT CONNECTED (F-RAM ID, storage, voltage). With a real 1.8 V supply at
-  PC1, 180 of 180 answers said 1,800 to 1,806 mV.
-- **Not tested:** the F-RAM, the level shifter with it, the played stick, and a long run on the real board.
+- One real STM32F407 Discovery board with the real F-RAM and level shifter, on 28 December 2026: `python tests/hil.py`
+  over a CP2102 on Windows 11 ended with 8 PASS, 0 FAIL and 0 NOT CONNECTED. That is 2,000 right answers of 2,000, and
+  500 healed blocks of 500, in 161 seconds. A card made there was still in the F-RAM after both USB cables had been out:
+  all 8,192 bytes of the eight card places were the same. In the self-test a person saw the lights, the button and the
+  small screen do what they should.
+- **Not tested:** the played stick, a second board, a run of more than three minutes on the real board, and a supply
+  that is really too high.
   No PC has started with a card made here.
 - In the emulator the F-RAM is ordinary memory, and the lights do nothing.
 
