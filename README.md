@@ -69,13 +69,17 @@ voltage meter, and `i2c1.c` the small screen. The stick is still an empty functi
 defines the same function replaces the empty one.
 
 More than 1.89 V can destroy the F-RAM, so it has two locks. A person measures its supply and types the value
-(`--i-measured`), and the board measures it too, at the start and around every access. If one of them says no,
-the board sends the F-RAM no signal, and 16 KB of ordinary memory take its place. The locks can't switch off the
-F-RAM's own supply, so they can't protect it from a supply that is set too high. Only the person with the multimeter can.
+(`--i-measured`), and the board measures it too: at the start, around every access, and about every 0.1 s in between.
+If one of them says no, the board sends the F-RAM no signal, and 16 KB of ordinary memory take its place. The locks
+can't switch off the F-RAM's own supply, so they can't protect it from a supply that is set too high. Only the person
+with the multimeter can.
 
-While a real board is connected, `keyway.py` asks it for this voltage about every four seconds, whenever nobody else talks to it.
-One reading above 1.89 V puts an order at the top of the page: switch the 1.8 V stick off. No later reading takes the order
-away, because a loose contact can make a high voltage look good. It goes when a person has measured again and presses the button.
+While a real board is connected, `keyway.py` asks it for this voltage about every four seconds, whenever nobody else
+talks to it. The board also says the highest voltage that it has measured since its start. One number above 1.89 V puts an
+order at the top of the page: switch the 1.8 V stick off. No later number takes the order away, because a loose contact
+can make a high voltage look good. A person ends it with a button, after measuring at the F-RAM and pressing the black
+button of the board. Until then the file `.keyway-alarm.json` keeps the alarm, also when Keyway starts again.
+A rise that is shorter than 0.1 s, or one behind a contact that is always bad, stays unseen.
 
 `board_real` returns the syllabus weeks whose hardware is real, and the page shows them as real. Week 7
 is one of them only while the board measures a voltage on pin PC1.
@@ -84,7 +88,7 @@ is one of them only while the board measures a voltage on pin PC1.
 
 | Send | Answer |
 | --- | --- |
-| `hello` | the processor, the F-RAM's ID, its supply in mV (0 = not measured), the voltage that a person typed (0 = nobody), if this start wrote all cards anew (`"new":1`, always so without the F-RAM), and which parts are real |
+| `hello` | the processor, the F-RAM's ID, its supply in mV (0 = not measured), the highest supply since the start (`"max"`, 0 = none), the voltage that a person typed (0 = nobody), if this start wrote all cards anew (`"new":1`, always so without the F-RAM), and which parts are real |
 | `map` | which cards the board holds |
 | `dump 8` | the 1,024 bytes of a place in the F-RAM; 8 is the stick |
 | `plug 3` | copies card 3 to the stick |
@@ -96,7 +100,7 @@ is one of them only while the board measures a voltage on pin PC1.
 | `write` | writes that file on the stick, and says where each of the 320 bytes came from. `"stays":1` means that the card is in the F-RAM and stays without power |
 | `make` | the same, on a new card without a maker or a serial number |
 | `file` | the stick as an OFP file |
-| `test` | starts a self-test of 20 seconds: each light with its own note, the voltage (all lights on: good, blinking: wrong, dark: not measured), then all lights follow the blue button |
+| `test` | starts a self-test of 20 seconds: each light with its own note, the voltage at pin PC1 (all lights on: between 1.71 and 1.89 V, blinking: outside, dark: not measured), then all lights follow the blue button |
 
 Lines that start with `~` show the work: F-RAM access, checksums, lights, tones, interrupts.
 `~fram lost` means that the board has stopped using the F-RAM, and that ordinary memory stands in for it until the next start.
@@ -120,10 +124,10 @@ list of repairs.
 - The drivers for the F-RAM, lights, sound, button, voltage and screen (`firmware/*.c`): only on a laptop, with the
   C tests in `tests/`. They run against models of the registers and of the F-RAM, which we wrote from the datasheets.
   A model can have the same mistake as the driver, so only the real board can prove them.
-- `keyway.py`, `hil.py` and the `.bat` files: 165 tests on Windows 11 with a fake serial port that is busy,
+- `keyway.py`, `hil.py` and the `.bat` files: 188 tests on Windows 11 with a fake serial port that is busy,
   silent, noisy, pulled out in the middle of a line, or restarts. The `.bat` files ran in `cmd`, also from
   folders with a space, `ş`, `%`, `^` and `&` in the name.
-- The page: 46 tests in Microsoft Edge without a window (`node tests/test_page.js`, Node.js 22 or newer), on the same
+- The page: 52 tests in Microsoft Edge without a window (`node tests/test_page.js`, Node.js 22 or newer), on the same
   fake serial port: after a restart or a pulled cable, does it show the card that the board holds now? After every mix
   of damaged blocks, do its words fit the bytes?
 - **Not tested:** the real STM32F407, the F-RAM, the level shifter, any wire, and a real serial port.
