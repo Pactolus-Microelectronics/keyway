@@ -28,7 +28,8 @@ void oled_draw(const char *small, const char *big);
    case it tries again only after the next oled_draw() or oled_again(). So a missing screen costs two
    short attempts each time: 0.2 ms, or 4 ms if something holds the bus.
    A screen that lost its power in between, or whose very first transfer failed, stays dark until
-   the next picture or the next oled_again(). */
+   the next picture or the next oled_again(). If it lost its power in the middle of a picture, it can
+   also be lit until then, with a wrong picture. */
 int oled_step(void);
 
 /* The last picture goes out once more, with the whole setup, and nothing is drawn. The screen forgets everything when a

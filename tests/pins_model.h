@@ -37,7 +37,7 @@ static void port_reset(void) {
     port.ahb = 0x00100000; port.apb1 = 0; port.moder = 0x280; port.odr = 0; port.ospeedr = 0xC0; port.pupdr = 0x100;
     port.a_pupdr = 0x64000000; port.d_moder = 0; port.stk_ctrl = port.stk_load = 0;                     /* PA13 to PA15 are the programmer's */
     port.afrh = 0; port.cr1 = 0; port.bsrr = 0; port.last = 0; port.busy = port.arrived = 0;
-    if (port.low) wire_select(0);        /* one wiring: OE at PB11, and a resistor pulls select up. Without them nothing holds it now */
+    if (port.low) wire_select(0);        /* one wiring: OE at PB11, and a resistor pulls select up. The others: fram_pins() */
     port.oe = port.low = 0; port.waited = 1;
 }
 static uint32_t mode(int pin) { return port.moder >> 2 * pin & 3; }      /* 0 input, 1 output, 2 SPI */

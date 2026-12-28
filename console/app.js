@@ -173,7 +173,7 @@ const locked = h => realFram() || !real.length ? ''
   : !h.typed ? ' The F-RAM stays locked: nobody has typed its voltage of today (flash.sh --i-measured).'
   : h.mv < 1710 || h.mv > 1890 ? ` The F-RAM stays locked: a person typed ${big(h.typed)} mV, but the board measures ${h.mv ? 'another voltage' : 'none'}.`
   : ' Both locks are open, but the F-RAM is not in use. Press the black button; if that does not help, look at its wires.';
-const unpowered = h => h.mv === 0 && real.length ? ' No steady voltage at PC1: is the stick’s own switch on? A bad contact can also hide a high voltage, so only the multimeter can tell.' : '';
+const unpowered = h => h.mv === 0 && real.length ? ' No steady voltage at PC1. Does this board have a 1.8 V stick? First pull USB out and lift the F-RAM out, then look at the 1.8 V stick’s own switch. A bad contact can also hide a high voltage, so only the multimeter can tell.' : '';
 const millivolt = mv => `${big(mv)} mV${mv > 2800 ? ' or more' : ''}`;    // the board's own supply is the end of its scale
 /* Above 1,890 mV the F-RAM can break. Its supply is the 1.8 V stick, so that goes off first: with the board's own USB cable, because the
    stick gets its 5 V from the board, or with the stick's switch. This stands above everything, in every act. keyway.py asks the board and

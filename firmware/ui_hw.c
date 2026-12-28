@@ -232,8 +232,8 @@ void board_test(void) { shown = -1; ui_test(); }   /* -1: show whatever comes ne
 __attribute__((weak)) void fram_idle(void);
 /* The same picture goes out every 2 seconds, because a loose contact makes the screen forget everything, and we don't notice.
    On a good screen nobody sees that: the same dots come to the same places, and nothing switches it off in between.
-   Does main.c hear the laptop as well as before? Yes. One call still sends one piece at most: 1.7 ms, or 1.8 ms if something holds the
-   bus. So no call is longer than it could be before: 10.8 ms, and once in the self-test 19.8 (tests/ui_hw_test.c, test_steady). The ring in
+   Does main.c hear the laptop as well as before? Yes. One call still sends one piece at most: 1.7 ms, or 2 ms if something holds the
+   bus. So no call is longer than it could be before: 11 ms, and once in the self-test 20 (tests/ui_hw_test.c, test_steady). The ring in
    uart.c is full only after 22 ms. A picture is 67 calls, and main.c looks for a command between any two of them. */
 static uint32_t sent_at;
 void board_idle(void) {

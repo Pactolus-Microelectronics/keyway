@@ -347,9 +347,12 @@ class Bench:
         if self.real(SPI):
             need(int(chip, 16) & ~7 == CHIP, f"the board calls it real, but the ID is {chip}, and the CY15V116QSN says {CHIP:08X}")
             return PASS, f"ID {chip}, accepted by the firmware"
+        # A voltage that became good after the start opens nothing before the next start. console/app.js says the same (locked)
+        ready = self.info.get("typed") and not supply(self.info.get("mv") or 0) and not danger(self.highest, self.alarm)
+        button = "Press the black button; if that doesn't help, look at its wires"
         if not chip.strip("0") or not chip.strip("F"):
-            return ABSENT, f"ID {chip}: nothing answered, or the board didn't ask"
-        raise Wrong(f"ID {chip} answers, but the board doesn't use it: the wrong chip, or a loose wire")
+            return ABSENT, f"ID {chip}: " + (f"both locks are open, but the F-RAM is not in use. {button}" if ready else "nothing answered, or the board didn't ask")
+        raise Wrong(f"ID {chip} answers, but the board doesn't use it: the wrong chip, or a loose wire" + (f". {button}" if ready else ""))
 
     def storage(self):
         self.b.ask("plug 1")
@@ -385,8 +388,11 @@ class Bench:
             need(not self.real(ADC), "the board says that it measures, but the value is 0")
             if self.emulated:
                 return ABSENT, "the emulator doesn't measure it"
-            return ABSENT, ("no steady voltage at PC1: is the stick's own switch on? A bad contact can also hide a high voltage, "
-                            "so only the multimeter can tell" + (" if the F-RAM is safe" if self.real(SPI) else ""))
+            # It was there before this run. With a typed voltage the F-RAM counts on it. Without one, somebody may have switched the stick off, or touched a bare board
+            highest = self.info.get("max")
+            need(not (highest and self.info.get("typed")), supply(0))
+            return ABSENT, ("no steady voltage at PC1" + (f" now, after {highest} mV" if highest else "") + ". Does this board have a 1.8 V stick? First pull USB out and "
+                            "lift the F-RAM out, then look at the 1.8 V stick's own switch. A bad contact can also hide a high voltage, so only the multimeter can tell")
         return PASS, f"{mv} mV, allowed are {LOW} to {HIGH}"
 
     def origins(self, answer, right=ORIGINS):

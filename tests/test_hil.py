@@ -420,14 +420,38 @@ class Broken(Bench):
         self.only("F-RAM ID", "but the ID is 00000000", disguise={b'"real":[]': b'"real":[6]'})
         self.assertEqual(self.run_hil({b'"fram":"00000000"': b'"fram":"FFFFFFFF"'})[1]["F-RAM ID"], "NOT CONNECTED")
 
-    # The first real board said 0 because the stick's own switch was off, and nothing told where to look
-    NO_VOLTAGE = "no steady voltage at PC1: is the stick's own switch on? A bad contact can also hide a high voltage, so only the multimeter can tell"
+    # The first real board said 0 because the stick's own switch was off, and nothing told where to look. Nobody may switch it on with the F-RAM in its place
+    NO_VOLTAGE = (". Does this board have a 1.8 V stick? First pull USB out and lift the F-RAM out, then look at the 1.8 V stick's own switch. "
+                  "A bad contact can also hide a high voltage, so only the multimeter can tell\n")
 
     def test_no_voltage_yet(self):
         for real in b"", b"5,8,11,12", b"3,4,5,8,9,10,11,12,13":
             code, rows, text = self.run_hil({b'"real":[]': b'"real":[%s]' % real})
             self.assertEqual((code, rows["voltage"]), (0, "NOT CONNECTED"), text)
-            self.assertRegex(text, r"voltage +NOT CONNECTED +" + re.escape(self.NO_VOLTAGE) + "\n")
+            self.assertRegex(text, "voltage +NOT CONNECTED +no steady voltage at PC1" + re.escape(self.NO_VOLTAGE))
+
+    def test_the_voltage_was_there(self):
+        """0 now, but the board has measured one since its start. With a typed voltage the F-RAM counts on it, so that is a FAIL, as when it goes away
+        during the run. Without one it is honest: somebody has switched the stick off, or has touched a bare board."""
+        for highest in 300, 1800:
+            seen = {b'"max":0': b'"max":%d' % highest}
+            text = self.only("voltage", "The board can't measure the 1.8 V any more: the stick is off, or a contact is loose.", disguise={**seen, b'"typed":0': b'"typed":1800'})
+            self.assertRegex(text, r"voltage +FAIL .*HIGH voltage.*multimeter before you turn anything, and pull USB out and lift the F-RAM out")
+            code, rows, text = self.run_hil(seen)
+            self.assertEqual((code, rows["voltage"]), (0, "NOT CONNECTED"), text)
+            self.assertRegex(text, f"voltage +NOT CONNECTED +no steady voltage at PC1 now, after {highest} mV" + re.escape(self.NO_VOLTAGE))
+        self.assertEqual(self.run_hil({b'"typed":0': b'"typed":1800'})[1]["voltage"], "NOT CONNECTED")  # it was never there
+
+    def test_the_black_button(self):
+        """The voltage came after the board's start. Then the F-RAM is out of use until somebody presses the black button, and the page says so too."""
+        open_, button = {b'"typed":0': b'"typed":1800', b'"mv":0': b'"mv":1800', b'"real":[]': b'"real":[5,7,8,11,12]'}, "Press the black button; if that doesn't help, look at its wires"
+        code, rows, text = self.run_hil(open_)
+        self.assertEqual((code, rows["F-RAM ID"], rows["voltage"]), (0, "NOT CONNECTED", "PASS"), text)
+        self.assertRegex(text, f"F-RAM ID +NOT CONNECTED +ID 00000000: both locks are open, but the F-RAM is not in use. {button}\n")
+        self.only("F-RAM ID", f"ID 06805160 answers, but the board doesn't use it: the wrong chip, or a loose wire. {button}\n", disguise={**open_, b'"fram":"00000000"': b'"fram":"06805160"'})
+        for less in {b'"typed":0': b'"typed":0'}, {b'"mv":0': b'"mv":0', b'"real":[]': b'"real":[5]'}, {b'"mv":0': b'"mv":1709'}, {b'"max":0': b'"max":2600'}:
+            self.assertNotIn(button, self.run_hil({**open_, **less})[2])  # a lock is closed, or the voltage was too high
+        self.assertNotIn(button, self.run_hil(open_, alarm=b'{"high": 2600}')[2])  # the order of the alarm comes first
 
     def test_voltage(self):
         for mv, status in (1709, "FAIL"), (1710, "PASS"), (1890, "PASS"), (1891, "FAIL"), (0, "FAIL"):
@@ -435,7 +459,7 @@ class Broken(Bench):
             self.assertEqual((code, rows["voltage"]), (int(status == "FAIL"), status), mv)
         code, rows, text = self.run_hil({**PARTS, b'"mv":0': b'"mv":0', b'"real":[]': b'"real":[3,5,6,8,11,12]'})  # no 7: it doesn't measure
         self.assertEqual((code, rows["voltage"]), (0, "NOT CONNECTED"), text)
-        self.assertRegex(text, r"voltage +NOT CONNECTED +" + re.escape(self.NO_VOLTAGE) + " if the F-RAM is safe\n")
+        self.assertRegex(text, "voltage +NOT CONNECTED +no steady voltage at PC1" + re.escape(self.NO_VOLTAGE))
         self.only("voltage", "3300 mV", disguise={b'"mv":0': b'"mv":3300'})  # also when the board doesn't call it real
         self.only("voltage", "sends no value", disguise={b'"mv":0,': b"", b'"real":[]': b'"real":[7]'})
 
@@ -973,7 +997,7 @@ class Alarm(Bench):
                 with mock.patch.object(hil, "Emulator", Emulator), mock.patch.object(hil, "Supply", never):
                     got, rows, text = self.run_hil({b"410FC241": b"410FC240", b'"mv":0': b'"mv":' + mv}, args=("--emu",), alarm=alarm)
                 self.assertEqual((got, "keyway.py" in text), (code, False), text)
-                self.assertNotIn("the stick's own switch", text)  # it has no stick
+                self.assertNotIn("stick's own switch", text)  # it has no stick
                 self.assertEqual(ALARM.read_bytes() if ALARM.exists() else None, alarm)
 
     def test_the_same_order_everywhere(self):

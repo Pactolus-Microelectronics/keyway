@@ -186,8 +186,9 @@ static void fresh(int forgets) {
 }
 /* Only the STM32 starts anew: its reset button, or the USB cable out and in. The memory stick feeds the
    F-RAM all the time, so the chip forgets nothing, also not that it is write enabled. This is one wiring:
-   the level shifter goes off with PB11, and a resistor at the F-RAM pulls the select line up. With OE at VA
-   and no such resistor, nothing holds the line during a reset, and no test here shows what the chip does then. */
+   the level shifter goes off with PB11, and a resistor at the F-RAM pulls the select line up. With OE at VA,
+   a TXS0108E holds the line with a pull-up of its own (SCES642L, 7.3.5). A TXB0108 without that resistor doesn't,
+   and no test here shows what the chip does then. */
 static void restart(void) {
     if (chip.selected) select_up();
     chip.pins = chip.selected = 0; chip.good = 0;

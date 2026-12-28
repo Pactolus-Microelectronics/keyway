@@ -562,7 +562,7 @@ static void test_steady(void) {
             next_ms(); board_idle();
             if (!steady) continue;
             before = starts - before; all += before / WHOLE;
-            double t = (before + WHOLE - 1) / WHOLE * COUNTED + (sends - sent) * 1.82;   /* i2c1.c gives up after 1.82 ms */
+            double t = (before + WHOLE - 1) / WHOLE * COUNTED + (sends - sent) * 2;   /* i2c1_test.c allows no longer attempt, and counts up to 1.96 ms */
             if (t > away[test]) away[test] = t;
         }
         if (!steady) { memcpy(calm[test], show, sizeof show); continue; }
