@@ -383,7 +383,10 @@ class Bench:
         need(mv or not said, supply(0))  # it was there, so it isn't "not connected"
         if not mv:
             need(not self.real(ADC), "the board says that it measures, but the value is 0")
-            return ABSENT, "the board doesn't measure it" + (", so only a multimeter can say if the F-RAM is safe" if self.real(SPI) else "")
+            if self.emulated:
+                return ABSENT, "the emulator doesn't measure it"
+            return ABSENT, ("no steady voltage at PC1: is the stick's own switch on? A bad contact can also hide a high voltage, "
+                            "so only the multimeter can tell" + (" if the F-RAM is safe" if self.real(SPI) else ""))
         return PASS, f"{mv} mV, allowed are {LOW} to {HIGH}"
 
     def origins(self, answer, right=ORIGINS):
@@ -527,9 +530,10 @@ class Bench:
         before = b.dump(7), b.dump(8)
         need(not self.high(), "the test stopped, because it needs the stick once more")  # it can rise during the commands above too
         # The stick feeds the F-RAM. The cable goes out first and in last, so that no signal is higher than the F-RAM's supply.
-        # A stick that gets its 5 V from the board goes off and on with the cable. Then its switch changes nothing, and the order is right too.
+        # A stick that gets its 5 V from the board goes off and on with the cable. Then its switch isn't needed, but the order is right too.
         self.tell("Pull the board's own USB cable now. Then switch off the 1.8 V stick and count to five.\n"
-                  "Switch the stick on again first, and plug the cable in after it. The CP2102 stays in. You have 2 minutes.")
+                  "Switch the stick on again first, and plug the cable in after it. The CP2102 stays in. You have 2 minutes.\n"
+                  "Does the stick get its 5 V from the board? Then the cable alone is enough, and the stick's switch stays on.")
         until = time.monotonic() + 120
         while True:
             line = b.line(until)

@@ -575,6 +575,15 @@ const tests = {
     assert.doesNotMatch(await s.words(), /not dangerous|set too low|off now/i); assert.strictEqual(await s.order(), '');
     return s;
   },
+  async 'without a voltage the page says where to look'(b) {
+    const WORDS = 'No steady voltage at PC1: is the stick’s own switch on? A bad contact can also hide a high voltage, so only the multimeter can tell.';
+    const s = await Show.start(b, { real: '3,4,5,8,9,10,11,12,13', mv: '0 0' }); await s.click('Connect');
+    assert((await s.seen('#sub')).endsWith(` The F-RAM stays locked: nobody has typed its voltage of today (flash.sh --i-measured). ${WORDS}`), await s.seen('#sub')); assert.strictEqual(await s.order(), '');
+    await s.hand('mv 0 1800'); await s.act(1); await s.click('Connect'); assert((await s.seen('#sub')).endsWith(` but the board measures none. ${WORDS}`), await s.seen('#sub'));
+    await s.hand('real 3,4,5,7,8,9,10,11,12,13'); await s.hand('mv 1800 0'); await s.act(1); await s.click('Connect'); assert.doesNotMatch(await s.words(), /steady|switch on/);
+    await s.hand('real '); await s.hand('mv 0 0'); await s.act(1); await s.click('Connect'); assert.doesNotMatch(await s.words(), /steady|switch on/, 'the emulator has no stick');
+    return s;
+  },
   async 'nobody notices the question for the voltage'(b) {
     const s = await Show.start(b); await s.click('Connect'); await s.heard();
     await until(() => s.page.eval(`!document.querySelector('.hot')`), 'the light of the last command is out');

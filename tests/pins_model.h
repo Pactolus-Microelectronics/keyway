@@ -3,6 +3,9 @@
 
      - the shifter (OE, PB11) goes on last and off first, and never without a good supply
      - select (PB12) is high whenever the shifter goes on or off
+     - OE can also sit at the shifter's own supply (VA). Then the shifter is always on, and PB11 switches
+       nothing. So PB12 is never a low output outside of a command, and PB13 and PB15 are never
+       driven before PB12 is an output
      - the shifter gets 1 us for each change: a TXB0108 needs that to go on, and a TXS0108E
        410 ns to go off (TI SCES643L, page 10; SCES642L, page 10)
      - the outputs have the speed that the shifter needs, before they become outputs
@@ -34,7 +37,7 @@ static void port_reset(void) {
     port.ahb = 0x00100000; port.apb1 = 0; port.moder = 0x280; port.odr = 0; port.ospeedr = 0xC0; port.pupdr = 0x100;
     port.a_pupdr = 0x64000000; port.d_moder = 0; port.stk_ctrl = port.stk_load = 0;                     /* PA13 to PA15 are the programmer's */
     port.afrh = 0; port.cr1 = 0; port.bsrr = 0; port.last = 0; port.busy = port.arrived = 0;
-    if (port.low) wire_select(0);        /* the shifter goes off, and the resistor pulls select up */
+    if (port.low) wire_select(0);        /* one wiring: OE at PB11, and a resistor pulls select up. Without them nothing holds it now */
     port.oe = port.low = 0; port.waited = 1;
 }
 static uint32_t mode(int pin) { return port.moder >> 2 * pin & 3; }      /* 0 input, 1 output, 2 SPI */
@@ -67,6 +70,8 @@ static void settle(void) {
     RULE((port.ospeedr & 0x3FFFFF) == 0xC0 && port.pupdr == 0x100);
     RULE((mode(11) != 1 || fast(11) == 1) && (mode(12) != 1 || fast(12) == 1));
     RULE((mode(13) != 2 || fast(13) == 1) && (mode(15) != 2 || fast(15) == 1));
+    RULE(!low || (oe && port.oe));                                       /* a command: the shifter was on before it */
+    RULE((!mode(13) && !mode(15)) || mode(12) == 1);                     /* no clock and no data without select */
     if (port.moder >> 24 && !port.taken) RULE(wire_allowed());
     port.taken = port.moder >> 24 != 0;
     if (oe) {

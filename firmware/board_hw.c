@@ -129,7 +129,9 @@ const char *board_real(void) {
    OE is low, no signal passes. TI wants it low until both supplies are stable (SCES642L,
    8.3). A resistor to ground holds it low during a reset, and from the start on we do.
    That needs the wire from PB11 to OE. With OE at the shifter's VA, the shifter is on with the
-   1.8 V, PB11 switches nothing, and "off" means only that our four pins let go.
+   1.8 V, PB11 switches nothing, and "off" means only that our four pins let go. The order below
+   counts even more then: select is high before the clock moves. And while our pins let go, only
+   a resistor at the F-RAM could hold select high.
 
    On:  select is high, the other pins are ready, then OE goes high.
    Off: OE goes low, then the pins let go.

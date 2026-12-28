@@ -173,6 +173,7 @@ const locked = h => realFram() || !real.length ? ''
   : !h.typed ? ' The F-RAM stays locked: nobody has typed its voltage of today (flash.sh --i-measured).'
   : h.mv < 1710 || h.mv > 1890 ? ` The F-RAM stays locked: a person typed ${big(h.typed)} mV, but the board measures ${h.mv ? 'another voltage' : 'none'}.`
   : ' Both locks are open, but the F-RAM is not in use. Press the black button; if that does not help, look at its wires.';
+const unpowered = h => h.mv === 0 && real.length ? ' No steady voltage at PC1: is the stick’s own switch on? A bad contact can also hide a high voltage, so only the multimeter can tell.' : '';
 const millivolt = mv => `${big(mv)} mV${mv > 2800 ? ' or more' : ''}`;    // the board's own supply is the end of its scale
 /* Above 1,890 mV the F-RAM can break. Its supply is the 1.8 V stick, so that goes off first: with the board's own USB cable, because the
    stick gets its 5 V from the board, or with the stick's switch. This stands above everything, in every act. keyway.py asks the board and
@@ -285,7 +286,7 @@ const connect = () => queueUp(async () => {
   const c = await fetchCard(); await take(c, origin && sameCard(c)); drawChip(); // the same card again: the page still knows how it was
   const real = Object.keys(slots).filter(i => i < 7).length;
   say(`${real + (slots[7] ? 6 : 5)}${realFram() ? ' of 2,048' : ''} places are in use`, `The ${realFram() ? 'F-RAM' : 'board'} holds ${real} real RAM card${real > 1 ? 's' : ''},${slots[7] ? ' a card made here,' : ''} the card that is on the stick now, a repair log, a list with a second copy, and a test pattern.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : '') + (!realFram() ? ' Ordinary memory stands in for the F-RAM here, so nothing stays without power.' : h.new ? ' At this start the board wrote all of it anew. If somebody had made a card before, it is gone, and so is the old repair log.' : ''));
-  $('sub').append(advice(locked(h) + (!h.mv ? '' : h.mv < 1710 ? ` Pin PC1 measures ${millivolt(h.mv)}, and that is too low. A loose contact can also make a high voltage look low, so measure with the multimeter before you turn anything.`
+  $('sub').append(advice(locked(h) + unpowered(h) + (!h.mv ? '' : h.mv < 1710 ? ` Pin PC1 measures ${millivolt(h.mv)}, and that is too low. A loose contact can also make a high voltage look low, so measure with the multimeter before you turn anything.`
     : h.mv > 1890 ? ` Pin PC1 measures ${millivolt(h.mv)}, but the F-RAM needs 1,710 to 1,890.` : ` Pin PC1 measures ${millivolt(h.mv)}. The F-RAM needs 1,710 to 1,890.`)));
 });
 async function take(c, keep) { card = c; orig = null; if (!keep) { ref = c.slice(); another(c); } state = [0, 0, 0, 0]; if (document.querySelector('.rows')) rowsPaint(); }

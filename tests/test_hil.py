@@ -243,7 +243,8 @@ class Storage(Bench):
             change.makes, change.boot = 0, boot
             code, rows, text = self.run_hil(PARTS, change=change, args=("--port", "COM5", "--pull"))
             self.assertEqual((code, rows["survival"]), (int(status == "FAIL"), status), text)
-            self.assertIn("switch off the 1.8 V stick", text)  # it feeds the F-RAM, so the cable alone proves nothing
+            self.assertIn("switch off the 1.8 V stick", text)  # it feeds the F-RAM, so with a supply of its own the cable alone proves nothing
+            self.assertIn("Does the stick get its 5 V from the board? Then the cable alone is enough, and the stick's switch stays on.", text)
         code, rows, text = self.run_hil(args=("--port", "COM5", "--pull"))
         self.assertEqual((code, rows["survival"]), (0, "NOT CONNECTED"), text)
 
@@ -419,12 +420,22 @@ class Broken(Bench):
         self.only("F-RAM ID", "but the ID is 00000000", disguise={b'"real":[]': b'"real":[6]'})
         self.assertEqual(self.run_hil({b'"fram":"00000000"': b'"fram":"FFFFFFFF"'})[1]["F-RAM ID"], "NOT CONNECTED")
 
+    # The first real board said 0 because the stick's own switch was off, and nothing told where to look
+    NO_VOLTAGE = "no steady voltage at PC1: is the stick's own switch on? A bad contact can also hide a high voltage, so only the multimeter can tell"
+
+    def test_no_voltage_yet(self):
+        for real in b"", b"5,8,11,12", b"3,4,5,8,9,10,11,12,13":
+            code, rows, text = self.run_hil({b'"real":[]': b'"real":[%s]' % real})
+            self.assertEqual((code, rows["voltage"]), (0, "NOT CONNECTED"), text)
+            self.assertRegex(text, r"voltage +NOT CONNECTED +" + re.escape(self.NO_VOLTAGE) + "\n")
+
     def test_voltage(self):
         for mv, status in (1709, "FAIL"), (1710, "PASS"), (1890, "PASS"), (1891, "FAIL"), (0, "FAIL"):
             code, rows, _ = self.run_hil({**PARTS, b'"mv":0': b'"mv":%d' % mv})
             self.assertEqual((code, rows["voltage"]), (int(status == "FAIL"), status), mv)
         code, rows, text = self.run_hil({**PARTS, b'"mv":0': b'"mv":0', b'"real":[]': b'"real":[3,5,6,8,11,12]'})  # no 7: it doesn't measure
         self.assertEqual((code, rows["voltage"]), (0, "NOT CONNECTED"), text)
+        self.assertRegex(text, r"voltage +NOT CONNECTED +" + re.escape(self.NO_VOLTAGE) + " if the F-RAM is safe\n")
         self.only("voltage", "3300 mV", disguise={b'"mv":0': b'"mv":3300'})  # also when the board doesn't call it real
         self.only("voltage", "sends no value", disguise={b'"mv":0,': b"", b'"real":[]': b'"real":[7]'})
 
@@ -962,6 +973,7 @@ class Alarm(Bench):
                 with mock.patch.object(hil, "Emulator", Emulator), mock.patch.object(hil, "Supply", never):
                     got, rows, text = self.run_hil({b"410FC241": b"410FC240", b'"mv":0': b'"mv":' + mv}, args=("--emu",), alarm=alarm)
                 self.assertEqual((got, "keyway.py" in text), (code, False), text)
+                self.assertNotIn("the stick's own switch", text)  # it has no stick
                 self.assertEqual(ALARM.read_bytes() if ALARM.exists() else None, alarm)
 
     def test_the_same_order_everywhere(self):

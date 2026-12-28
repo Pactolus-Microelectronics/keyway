@@ -1407,6 +1407,36 @@ class Warned(Supplied):
         self.assertIn(f"{NOW} The highest voltage was 2,600 mV", self.said.getvalue())
         self.assertEqual(json.loads(keyway.Supply.FILE.read_text()), {"high": 2600})
 
+    def test_a_slow_window_when_keyway_ends(self):
+        """The order is in the window before Keyway ends, also if somebody has just clicked into the window and it needs half a second more."""
+        greet, known, printed = keyway.greet, threading.Event(), threading.Event()
+
+        def asks(*wire):
+            try:
+                return greet(*wire)
+            finally:
+                known.set()  # now Keyway knows that it can't start
+
+        def slow(*text, **options):
+            order = NOW in text[0]
+            if order:
+                known.wait(LONG)
+                time.sleep(0.5)
+            print(*text, **options)
+            if order:
+                printed.set()
+        for name, heard in ("a stranger", b"hello yourself\n"), ("silence", b""):
+            known.clear()
+            printed.clear()
+            keyway.Supply.FILE.unlink(missing_ok=True)
+            with self.subTest(name), mock.patch.object(keyway, "greet", asks), mock.patch.object(keyway, "print", slow, create=True), \
+                    mock.patch.object(serial.Board, "heard", lambda board, data: (heard, None)):  # beside this, the board says ~high 2600 by itself
+                with self.assertRaises(SystemExit):
+                    self.start(2600)
+                text = self.said.getvalue()
+                self.assertTrue(printed.wait(LONG))  # a late line must not land in the text of the next round
+                self.assertIn(f"{NOW} The highest voltage was 2,600 mV", text)
+
     def test_the_highest_one_stays(self):
         """After a new start of the board the peak can be lower. The alarm keeps the highest one of all, because that one can have broken the F-RAM."""
         self.quiet_board()
