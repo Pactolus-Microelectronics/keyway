@@ -4,9 +4,11 @@ right row must say FAIL. Needs Node.js, and no board. Run: python tests/test_hil
 import collections
 import contextlib
 import io
+import json
 import pathlib
 import re
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -15,10 +17,13 @@ from unittest import mock
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE / "fake"), str(HERE)]
 import hil  # noqa: E402
+import keyway  # noqa: E402
 import serial  # noqa: E402
 from side_by_side import main  # noqa: E402
 
 assert pathlib.Path(serial.__file__).parent == HERE / "fake" / "serial", "these tests must never open a real port"
+FOLDER = tempfile.TemporaryDirectory()
+ALARM = keyway.Supply.FILE = pathlib.Path(FOLDER.name) / "alarm.json"  # the real alarm of this folder must stay as it is, whatever happens here
 ALL = ["hello", "serial link", "F-RAM ID", "storage", "all acts", "320 of 320", "heal", "voltage"]
 PARTS = {b'"fram":"00000000"': b'"fram":"06805160"', b'"mv":0': b'"mv":1800', b'"real":[]': b'"real":[3,5,6,7,8,11,12]'}
 
@@ -29,8 +34,11 @@ def card(answer):
 
 
 class Bench(unittest.TestCase):
-    def run_hil(self, disguise=None, plan=(), change=None, args=("--port", "COM5"), ports="COM3=bluetooth COM5=cp2102", rounds=(20, 64, 5)):
-        """Returns the exit code, {row: status} and the whole text."""
+    def run_hil(self, disguise=None, plan=(), change=None, args=("--port", "COM5"), ports="COM3=bluetooth COM5=cp2102", rounds=(20, 64, 5), alarm=None):
+        """Returns the exit code, {row: status} and the whole text. alarm: what keyway.py's file says before the run. None: there is no file."""
+        ALARM.unlink(missing_ok=True)
+        if alarm is not None:
+            ALARM.write_bytes(alarm)
         world, begin = serial.world, serial.Board.__init__
         world.__init__(ports)
         self.addCleanup(world.__init__)
@@ -419,6 +427,11 @@ class Broken(Bench):
         for mv in 1891, 2600:
             text = self.only("voltage", f"{mv} mV", disguise={**PARTS, b'"mv":0': b'"mv":%d' % mv})
             self.assertRegex(text, r"voltage +FAIL +SWITCH THE 1\.8 V STICK OFF NOW\. .*Pulling USB doesn't help.*Then unplug USB")
+            for order in re.findall("SWITCH THE.*", text):  # nobody may set the stick while the F-RAM hangs on it
+                at = [order.index(step) for step in ("unplug USB", "Pull out the wire", "Switch the stick on", "set it to 1.8 V with the multimeter", "switch it off again",
+                                                     "Put the wire back", "switch the stick on", "measure at the F-RAM's own contacts", "Only then plug USB in")]
+                self.assertEqual(at, sorted(at), order)
+                self.assertNotIn("black button", order)  # USB comes in last, and that starts the board anyway
             self.assertLess(text.index("SWITCH THE 1.8 V STICK OFF NOW"), text.index("  hello  "), text)
             self.assertEqual((text.count("SWITCH THE"), "dangerous" in text), (2, False), text)  # at once, and in the table
 
@@ -427,6 +440,7 @@ class Broken(Bench):
             text = self.only("voltage", f"{mv} mV", disguise={**PARTS, b'"mv":0': b'"mv":%d' % mv})
             self.assertRegex(text, r"voltage +FAIL +.* too low.*loose contact can also make a HIGH voltage look low.*[Mm]easure with the multimeter before you turn anything")
             self.assertNotRegex(text, "(?i)dangerous|set too low|unplug|switch the|\\bnow\\b")
+            self.assertIn("pull out the stick's 1.8 V wire before you set it", text)
 
     def test_a_voltage_that_was_too_high_and_is_low_now(self):
         """Somebody has switched the stick off meanwhile. The table must still say what was wrong."""
@@ -558,6 +572,7 @@ class Voltage(Bench):
         lines = re.findall(r"^  (\S.{12}) (?:FAIL|NOT CONNECTED) +(.*)$", later, re.M)
         for row, words in lines:
             self.assertTrue(words.startswith(self.ORDER), row + words)
+            words = words.replace(hil.STEPS, "")  # the order itself has one wire in it: the one that brings the 1.8 V
             self.assertNotRegex(words, "(?i)wire|contact|cable|ground|loose|is it on|not dangerous")
         self.assertRegex(lines[-1][0] + lines[-1][1], rf"^voltage +{self.ORDER}\. .*{highest} mV")
         self.assertNotIn("stick on again", later)
@@ -746,5 +761,181 @@ class Voltage(Bench):
         self.assertIn("gone now", text)
 
 
+class High(Bench):
+    """The board says ~high 2600 by itself: at once, and then every second. In all answers here, "mv" and "max" are good, so only this line can tell."""
+    LINE = b"~high 2600\n"
+    ORDER, high = Voltage.ORDER, Voltage.high
+
+    def said(self, command, put, times=1):
+        """put(answer, line) puts the line somewhere, at the first answers to this command."""
+        done = []
+
+        def change(run, line):
+            out = run(line)
+            return put(out, self.LINE) if line.startswith(command) and len(done) < times and not done.append(line) else out
+        return change
+
+    def test_at_any_moment(self):
+        before, behind = lambda a, h: h + a, lambda a, h: a + h
+        for command in b"poke", b"check", b"dump", b"hello", b"src", b"heal", b"make":
+            for put in before, behind:
+                with self.subTest(command, before=put is before):
+                    self.high(["voltage"], self.said(command, put, times=5))
+
+    def test_every_second_for_the_whole_run(self):
+        end = threading.Event()
+
+        def every():
+            while not end.wait(0.37):
+                if port := serial.world.open.get("COM5"):
+                    port.push(self.LINE)
+        thread = threading.Thread(target=every)
+        thread.start()
+        try:
+            text = self.high(["voltage"], self.said(b"nothing", None), rounds=(300, 64, 5))
+        finally:
+            end.set()
+            thread.join()
+        self.assertIn("300 of 300 answers right", text)
+
+    def test_beside_the_blue_button(self):
+        """Right before its work, and between that and our own answer."""
+        press = Button.pressed_at(self, b"check")
+
+        def change(run, line):
+            return press(run, line).replace(serial.PRESS, self.LINE + serial.PRESS + self.LINE)
+        self.assertIn("The blue button was pressed", self.high(["voltage"], change))
+
+    def test_the_line_beside_it_is_damaged(self):
+        """The number is whole, so it counts. The damage is real too, so that test fails."""
+        for name, put in {"its line end is gone": lambda a, h: h.strip() + a, "noise in front": lambda a, h: b"\xff" + h + a,
+                          "the answer before it lost its line end": lambda a, h: a.replace(b"\n~irq", h + b"~irq")}.items():
+            with self.subTest(name):
+                self.high(["serial link", "voltage"], self.said(b"poke", put))
+
+    def test_letter_by_letter(self):
+        with mock.patch.object(serial.Serial, "in_waiting", 0):
+            self.high(["voltage"], self.said(b"poke", lambda a, h: h + a), rounds=(20, 1, 1))
+
+    def test_a_damaged_number_is_no_voltage(self):
+        """But it is damage, so hil.py asks again, and "max" tells it then."""
+        for line in b"~high 260\n", b"~high 9600\n", b"~high 1800\n", b"~high 26000\n", b"~high \n", b"~high 26\xff0\n", b"~high -2600\n":
+            with self.subTest(line), mock.patch.object(self, "LINE", line):
+                text = self.only("serial link", "a damaged line in the answer to poke", disguise=PARTS, change=self.said(b"poke", lambda a, h: h + a))
+                self.assertNotIn("SWITCH", text)
+                self.assertFalse(ALARM.exists())
+        state = []
+
+        def change(run, line):
+            if line.startswith(b"poke") and not state:
+                state.append("damaged")
+                return b"~high 26\xff0\n" + run(line)
+            return run(line).replace(b'"max":0', b'"max":2600') if state else run(line)
+        self.high(["serial link", "voltage"], change)
+
+    def test_while_the_stick_comes_back(self):
+        """--pull: "switch the stick on again" was the last order. The test ends at once, and doesn't wait for a restart."""
+        makes = []
+
+        def change(run, line):
+            makes.extend([line] * (line == b"make"))
+            if line == b"dump 8" and len(makes) == 2 and not makes.append(line):
+                threading.Timer(0.5, lambda: serial.world.open["COM5"].push(self.LINE)).start()
+            return run(line)
+        begin = time.monotonic()
+        self.high(["survival", "voltage"], change, args=("--port", "COM5", "--pull"))
+        self.assertLess(time.monotonic() - begin, 60)
+
+
+class Alarm(Bench):
+    """keyway.py keeps an alarm in a file, until a person has measured and says so there. hil.py has the board for itself while it
+    runs, so it must set this alarm too, and it can't end one."""
+    ORDER, high = Voltage.ORDER, Voltage.high
+
+    def standing(self):
+        """What keyway.py would find at its next start."""
+        return keyway.Supply(mock.Mock(real=True)).high
+
+    def test_a_good_run_leaves_no_file(self):
+        self.assertEqual(self.run_hil(PARTS)[0], 0)
+        self.assertEqual(self.run_hil()[0], 0)
+        self.assertFalse(ALARM.exists())
+
+    def test_it_sets_the_alarm(self):
+        for name, change in {"mv": lambda run, line: run(line).replace(b'"mv":1800', b'"mv":2600'), "max": lambda run, line: run(line).replace(b'"max":0', b'"max":2600'),
+                             "~high": lambda run, line: b"~high 2600\n" + run(line) if line.startswith(b"poke") else run(line)}.items():
+            with self.subTest(name):
+                code, rows, text = self.run_hil(PARTS, change=change)
+                self.assertEqual((code, rows["voltage"], self.standing(), json.loads(ALARM.read_text())), (1, "FAIL", 2600, {"high": 2600}), text)
+                self.assertRegex(text, r"voltage +FAIL +SWITCH THE.*start keyway\.py.*press the button there")
+                self.assertNotIn(FOLDER.name, text)  # a path can hold a person's name, and people copy this text
+
+    def test_the_highest_one_stays(self):
+        volts = lambda n: {1: 1900, 2: 3300, 3: 2000}.get(n["hello"], 1950)  # noqa: E731
+        for before, after in (None, 3300), (b'{"high": 3500}', 3500), (b'{"high": 2000}', 3300), (b"rubbish", 3300):
+            self.assertEqual(self.run_hil(change=Firmware(volts), alarm=before)[1]["voltage"], "FAIL")
+            self.assertEqual(self.standing(), after)
+
+    def test_the_file_is_there_before_the_run_ends(self):
+        """The person obeys, or presses Ctrl+C, or this window is closed."""
+        seen = []
+
+        def change(run, line):
+            seen.append(ALARM.exists())
+            if line == b"map":
+                raise KeyboardInterrupt
+            return run(line).replace(b'"mv":1800', b'"mv":2600')
+        self.run_hil(PARTS, change=change)
+        self.assertEqual(seen.index(True), 2)  # the first two lines are the empty one and hello
+        self.assertEqual(self.standing(), 2600)
+
+    def test_a_standing_alarm(self):
+        """All is well today, but nobody has said that they measured. Without an F-RAM too: only a person knows that there is none."""
+        for alarm, number in (b'{"high": 2600}', "2600 mV"), (b"", "nobody knows"), (b"{", "nobody knows"), (b"[]", "nobody knows"), (b'{"high": 1800}', "nobody knows"), (b"\xff\xfe\0", "nobody knows"):
+            for parts in PARTS, None:
+                with self.subTest(alarm, bare=not parts):
+                    text = self.only("voltage", number, disguise=parts, alarm=alarm)
+                    self.assertRegex(text, r"voltage +FAIL +SWITCH THE 1\.8 V STICK OFF NOW\. .*Pull out the wire.*start keyway\.py.*press the button there")
+                    self.assertLess(text.index("SWITCH THE"), text.index("  hello  "))  # the table comes much too late
+                    self.assertEqual(ALARM.read_bytes(), alarm)
+
+    def test_a_file_that_nobody_can_read(self):
+        ALARM.unlink(missing_ok=True)
+        with mock.patch.object(keyway.Supply, "FILE", pathlib.Path(FOLDER.name)):  # a folder in its place: Windows says that access is denied
+            self.only("voltage", "nobody knows")
+            code, rows, text = self.run_hil({b'"mv":0': b'"mv":2600'})
+        self.assertEqual((code, rows["voltage"]), (1, "FAIL"), text)
+        self.assertIn("The alarm can't be saved", text)
+        self.assertNotIn(FOLDER.name, text)
+
+    def test_a_run_that_ends_early(self):
+        for more in {"ports": "COM5=busy"}, {"ports": "COM5=silent"}, {"plan": [(b'{"r":"dump"', "pull")]}:
+            code, rows, text = self.run_hil(alarm=b'{"high": 2600}', **more)
+            self.assertEqual((code, rows["voltage"]), (1, "FAIL"), text)
+            self.assertIn("The other tests didn't run.", text)
+
+    def test_pull_does_not_ask_for_the_stick(self):
+        code, rows, text = self.run_hil(PARTS, args=("--port", "COM5", "--pull"), alarm=b'{"high": 2600}')
+        self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, ["survival", "voltage"]), text)
+        self.assertNotIn("stick on again", text)
+
+    def test_the_emulator_has_no_alarm(self):
+        """It measures nothing, and the alarm belongs to the real board."""
+        class Emulator(hil.Port):
+            def __init__(self):
+                super().__init__("COM5")
+        never = mock.Mock(side_effect=AssertionError("--emu must not touch the alarm"))
+        for mv, code in (b"0", 0), (b"2600", 1):
+            for alarm in None, b'{"high": 2600}':
+                with mock.patch.object(hil, "Emulator", Emulator), mock.patch.object(hil, "Supply", never):
+                    got, rows, text = self.run_hil({b"410FC241": b"410FC240", b'"mv":0': b'"mv":' + mv}, args=("--emu",), alarm=alarm)
+                self.assertEqual((got, "keyway.py" in text), (code, False), text)
+                self.assertEqual(ALARM.read_bytes() if ALARM.exists() else None, alarm)
+
+    def test_the_same_order_everywhere(self):
+        self.assertIn(hil.STEPS, (HERE.parent / "build-hw.sh").read_text("utf-8"))
+        self.assertIn(hil.ORDER, (HERE.parent / "build-hw.sh").read_text("utf-8"))
+
+
 if __name__ == "__main__":
-    main(__file__, Truth, Button, Storage, Quiet, Broken, Voltage)
+    main(__file__, Truth, Button, Storage, Quiet, Broken, Voltage, High, Alarm)
