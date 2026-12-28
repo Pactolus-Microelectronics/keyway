@@ -64,7 +64,7 @@ You need Rust 1.88 or newer with the target `thumbv7em-none-eabihf`, and `arm-no
 | Test the wires at the F-RAM's place, before the F-RAM is in | `bash flash.sh --h6` |
 | Build the core for the page again, after a change in `core/` | `bash build-core.sh`; its first lines name the tools that it needs |
 
-`firmware/board_hw.c` starts the real board. `ui_hw.c` drives the lights, the piezo, the button and the
+`firmware/board_hw.c` starts the real board. `ui_hw.c` drives the lights, the button and the
 voltage meter, and `i2c1.c` the small screen. The stick is still an empty function. A driver file that
 defines the same function replaces the empty one.
 
@@ -103,9 +103,9 @@ is one of them only while the board measures a voltage on pin PC1.
 | `write` | writes that file on the stick, and says where each of the 320 bytes came from. `"stays":1` means that the card is in the F-RAM and stays without power |
 | `make` | the same, on a new card without a maker or a serial number |
 | `file` | the stick as an OFP file |
-| `test` | starts a self-test of 20 seconds: each light with its own note, the voltage at pin PC1 (all lights on: between 1.71 and 1.89 V, blinking: outside, dark: not measured), then all lights follow the blue button |
+| `test` | starts a self-test of 20 seconds: each light alone, the voltage at pin PC1 (all lights on: between 1.71 and 1.89 V, blinking: outside, dark: not measured), then all lights follow the blue button |
 
-Lines that start with `~` show the work: F-RAM access, checksums, lights, tones, interrupts.
+Lines that start with `~` show the work: F-RAM access, checksums, lights, interrupts.
 `~fram lost` means that the board has stopped using the F-RAM, and that ordinary memory stands in for it until the next start.
 `~high 2600` belongs to no command. The board sends it by itself, between two commands: its F-RAM supply was 2,600 mV at the
 highest. It comes at once and then every second until the board starts again, and only if somebody has typed a voltage.
@@ -124,20 +124,20 @@ list of repairs.
 - `core/`: 10 tests on Windows 11. Every possible change of a single byte in the 320 bytes is noticed in the right
   block, 20,000 randomly damaged cards never cause a crash, and in 10,000 more, healing twice never loses a profile
   without saying so.
-- Firmware: 1,367 commands on QEMU's Cortex-M4 gave the same 6,046 lines as the browser version, apart from the
-  processor's own ID. With five more cards, which we may not publish, it is 6,071 lines. Repeated on Windows 11.
-- The drivers for the F-RAM, lights, sound, button, voltage and screen (`firmware/*.c`): only on a laptop, with the
+- Firmware: 1,367 commands on QEMU's Cortex-M4 gave the same 5,262 lines as the browser version, apart from the
+  processor's own ID. With five more cards, which we may not publish, it is 5,287 lines. Repeated on Windows 11.
+- The drivers for the F-RAM, lights, button, voltage and screen (`firmware/*.c`): only on a laptop, with the
   C tests in `tests/`. They run against models of the registers and of the F-RAM, which we wrote from the datasheets.
   A model can have the same mistake as the driver, so only the real board can prove them.
 - `keyway.py`, `hil.py` and the `.bat` files: 227 tests on Windows 11 with a fake serial port that is busy,
   silent, noisy, pulled out in the middle of a line, or restarts. The `.bat` files ran in `cmd`, also from
   folders with a space, `ş`, `%`, `^` and `&` in the name.
-- The page: 55 tests in Microsoft Edge without a window (`node tests/test_page.js`, Node.js 22 or newer), on the same
+- The page: 56 tests in Microsoft Edge without a window (`node tests/test_page.js`, Node.js 22 or newer), on the same
   fake serial port: after a restart or a pulled cable, does it show the card that the board holds now? After every mix
   of damaged blocks, do its words fit the bytes?
 - **Not tested:** the real STM32F407, the F-RAM, the level shifter, any wire, and a real serial port.
   No PC has started with a card made here.
-- In the emulator the F-RAM is ordinary memory, and the lights and the piezo do nothing.
+- In the emulator the F-RAM is ordinary memory, and the lights do nothing.
 
 ## Licences
 

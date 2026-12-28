@@ -55,7 +55,6 @@ void fram_write(uint32_t at, const uint8_t *data, uint32_t n) {
     gone = wrong;                                                         /* fram.c reads everything back */
 }
 void lights(uint32_t mask) { light = mask; }
-void tone(uint32_t hz) { (void)hz; }
 uint32_t millis(void) { return now; }
 int button(void) { return next_press < 8 ? presses[next_press++] : 0; }
 int button_held(void) { return held; }

@@ -72,7 +72,7 @@ class Truth(Bench):
         last = text.splitlines()[-1]
         self.assertRegex(last, r"^Keyway HIL \| \d{4}-\d\d-\d\d \d\d:\d\d \| COM5 \| CPU 410FC241 \| link 300/300 \| acts 11/11 \| bytes 320/320 "
                                r"\| heal 100/100 \| slowest answer \d+ ms \| 5 PASS \| 0 FAIL \| 3 NOT CONNECTED \(F-RAM ID, storage, voltage\) "
-                               r"\| not tested: lights, piezo, button and screen need your eyes and ears$")
+                               r"\| not tested: lights, button and screen need your eyes$")
         commands = [c for c in serial.world.board.commands if c]
         self.assertEqual(([c for c in commands if c != "hello"][-1], commands[-1]), ("plug 1", "hello"))  # the public card is back, and the last question is about the voltage
 
@@ -311,8 +311,9 @@ class Quiet(Bench):
 
     def test_a_trace_that_lies(self):
         """The page draws its locks and lights from these lines."""
-        for old, new in (rb"~crc (\d) (\w+) (\w+)", rb"~crc \1 0000 0000"), (rb"~light 3 1", rb"~light 3 0"), (rb"~tone 1047", rb"~tone 110"):
-            self.planted("all acts", "the lines ~crc, ~light and ~tone are wrong", lambda run, line: re.sub(old, new, run(line)))
+        for old, new in ((rb"~crc (\d) (\w+) (\w+)", rb"~crc \1 0000 0000"), (rb"~light 3 1", rb"~light 3 0"),
+                         (rb"~light 3 1", rb"~light 3 1\n~tone 1047")):  # this one is what a board with an older firmware says
+            self.planted("all acts", "the lines ~crc and ~light are wrong", lambda run, line: re.sub(old, new, run(line)))
 
     def test_wrong_origins(self):
         def change(run, line):

@@ -31,7 +31,7 @@ static uint32_t now, mv, seen, bytes, n, at;
 static int enabled; static uint8_t op;
 uint32_t millis(void) { return now++; }
 uint32_t rail_mv(void) { return seen = mv; }
-static uint32_t last; static int ui;         /* what the driver of lights, button, piezo and voltage says */
+static uint32_t last; static int ui;         /* what the driver of lights, button and voltage says */
 uint32_t rail_last_(void) { return last; }
 int ui_real_(void) { return ui; }
 static int good(uint32_t v) { return v >= 1710 && v <= 1890; }

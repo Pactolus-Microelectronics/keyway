@@ -38,9 +38,9 @@ class PracticeBoard {
       say(`{"r":"read","text":"${t}"}`);
     } else if (cmd === 'check') {
       load(STICK, 1024);
-      const s = seals(), note = [523, 659, 784, 1047];
+      const s = seals();
       let ok = 0;
-      s.forEach(([c, l], i) => { const g = c === l; ok |= g << i; say(`~crc ${i} ${hx(c, 4)} ${hx(l, 4)}`); say(`~light ${i} ${+g}`); say(`~tone ${g ? note[i] : 110}`); });
+      s.forEach(([c, l], i) => { const g = c === l; ok |= g << i; say(`~crc ${i} ${hx(c, 4)} ${hx(l, 4)}`); say(`~light ${i} ${+g}`); });
       say(`{"r":"check","ok":${ok},"calc":[${s.map(x => `"${hx(x[0], 4)}"`)}],"kept":[${s.map(x => `"${hx(x[1], 4)}"`)}]}`);
     } else if (cmd === 'heal') {
       load(STICK, 1024);

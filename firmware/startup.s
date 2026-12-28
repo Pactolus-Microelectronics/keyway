@@ -50,8 +50,8 @@
 /* EVERY FAULT ENDS HERE, and so do a panic of the Rust core and an interrupt without a handler.
    From now on nobody measures the F-RAM's supply. So its level shifter goes off (OE is PB11), as in
    fram_pins(0) of board_hw.c.
-   The timers would go on without us: a note for ever, and four steady lights that look healthy. So we
-   take their pins away. Then only the red light, PD14, blinks fast, and no other state looks like that.
+   The timer would go on without us, with four steady lights that look healthy. So we
+   take its pins away. Then only the red light, PD14, blinks fast, and no other state looks like that.
    No stack and no variable here, because they can be what broke. A fault can also come before the ports
    have their clocks, so they get them first. If PB11 isn't an output yet, the shifter was never on. */
 .thumb_func
@@ -60,15 +60,11 @@ Stop:
  cpsid i
  ldr r0,=0x40023830     /* RCC_AHB1ENR */
  ldr r1,[r0]
- orr r1,r1,#0xE         /* the clocks of port B, C and D */
+ orr r1,r1,#0xA         /* the clocks of port B and D */
  str r1,[r0]
  ldr r1,[r0]            /* they need two cycles to wake up; reading back waits (ES0182 rev 19, 2.2.13) */
  ldr r0,=0x40020418     /* GPIOB_BSRR */
  mov r1,#(1<<27)        /* PB11 low */
- str r1,[r0]
- ldr r0,=0x40020800     /* GPIOC_MODER */
- ldr r1,[r0]
- bic r1,r1,#(3<<12)     /* PC6, the piezo, is an input again */
  str r1,[r0]
  ldr r0,=0x40020C00     /* GPIOD_MODER, and BSRR 0x18 further on */
  ldr r1,=0xB0004000     /* PD12, 13 and 15 low, PD14 high */

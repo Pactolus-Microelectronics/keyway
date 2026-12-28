@@ -1,6 +1,6 @@
-/* Tests the driver of the lights, the piezo, the button and the voltage on a laptop.
+/* Tests the driver of the lights, the button and the voltage on a laptop.
    A small model of the chip answers in place of the registers: it knows the clocks, the pins, the
-   two timers, the ADC with the charge on its capacitor, and time.
+   lights' timer, the ADC with the charge on its capacitor, and time.
    cc -std=c11 -Wall -Wextra -Werror -Ifirmware tests/ui_hw_test.c firmware/ui.c firmware/rail.c firmware/oled.c -o ui_hw_test && ./ui_hw_test */
 #include <stdint.h>
 #include <stdio.h>
@@ -28,8 +28,8 @@ static int checks, failed;
 #define CHECK(x) do { checks++; if (!(x)) { failed++; printf("%s:%d: wrong: %s\n", __FILE__, __LINE__, #x); } } while (0)
 
 /* ---- the model ---- */
-enum { RC = 0x40023800, PA = 0x40020000, PC = 0x40020800, PD = 0x40020C00, T3 = 0x40000400, T4 = 0x40000800, AD = 0x40012000 };
-static uint32_t rcc[64], pa[16], pc[16], pd[16], t3[20], t4[20], adc[256];
+enum { RC = 0x40023800, PA = 0x40020000, PC = 0x40020800, PD = 0x40020C00, T4 = 0x40000800, AD = 0x40012000 };
+static uint32_t rcc[64], pa[16], pc[16], pd[16], t4[20], adc[256];
 static double ns;                          /* the time */
 static uint32_t clock_ms;
 static int in_irq, sends;                  /* are we in the SysTick interrupt? transfers to the screen */
@@ -47,7 +47,7 @@ static struct {
 static double pin, cap;                    /* voltage of the pin and of the ADC's capacitor */
 static double vref_on = -1, adc_on = -1, sampled = -1, done = -1;  /* when: VREFINT on, ADC on, end of sampling, end of conversion */
 static uint32_t result, channel; static int calibration_read, starts, fresh;
-static uint32_t used3[2], used4[2];        /* PSC and ARR that the timers really use: only an update event takes them over */
+static uint32_t used4[2];                  /* PSC and ARR that the timer really uses: only an update event takes them over */
 /* Of an open pin: the highest reading, and the highest "lowest of the 16". Only the lowest counts (rail.c). */
 static double lowest, open_lowest, open_single; static int in_row;
 static double pulled_up;                   /* the highest voltage of the pin while the pull-up is on, compared with VDDA */
@@ -104,7 +104,6 @@ static uint32_t *find(uint32_t a) {
     else if (page == PA) r = &pa[off], on = ahb & 1;
     else if (page == PC) r = &pc[off], on = ahb >> 2 & 1;
     else if (page == PD) r = &pd[off], on = ahb >> 3 & 1;
-    else if (page == T3) r = &t3[off], on = apb1 >> 1 & 1;
     else if (page == T4) r = &t4[off], on = apb1 >> 2 & 1;
     else if (page == AD) r = &adc[off], on = apb2 >> 8 & 1;
     if (page != RC && fresh) { fresh = 0; strange++; printf("%08X too early: a new clock needs two cycles (ES0182, 2.2.13)\n", (unsigned)a); }
@@ -144,7 +143,6 @@ static void chip_set(uint32_t a, uint32_t v) {
         if (v & 1 && !(was & 1)) adc_on = ns;
         if (v >> 30 & 1) { *r &= ~(1u << 30); if (++starts == w.dies_after) w.adc_dead = 1; if (!w.adc_dead) sample(); }
     }
-    if (r == &t3[5] && v & 1) used3[0] = t3[10], used3[1] = t3[11];
     if (r == &t4[5] && v & 1) used4[0] = t4[10], used4[1] = t4[11];
     if (r == &adc[193] && v >> 23 & 1 && !(was >> 23 & 1)) vref_on = ns;
 }
@@ -153,25 +151,25 @@ static uint32_t highest;                   /* of all results of rail_mv() since 
 /* A board after the reset. The bits of the others are set, to see that they survive. */
 static void power_up(void) {
     memset(rcc, 0, sizeof rcc); memset(pa, 0, sizeof pa); memset(pc, 0, sizeof pc); memset(pd, 0, sizeof pd);
-    memset(t3, 0, sizeof t3); memset(t4, 0, sizeof t4); memset(adc, 0, sizeof adc);
+    memset(t4, 0, sizeof t4); memset(adc, 0, sizeof adc);
     rcc[12] = 0x00100000 | 1 | 1 << 3;     /* AHB1ENR after a reset, with ports A and D from board_init() */
     rcc[16] = 1u << 17;                    /* USART2 */
     pa[0] = 0xA8000000 | 0xA0; pa[3] = 0x64000040;  /* the programmer's pins and USART2 */
-    pc[0] = 1u << 0 | 2u << 18; pc[3] = 1u << 18; pc[8] = 0x50000005; pd[0] = 1u << 4; pd[3] = 1u << 4; pd[9] = 0x00001234;
-    t3[11] = t4[11] = 0xFFFF;
+    pc[0] = 1u << 0 | 1u << 12 | 2u << 18; pc[3] = 2u << 12 | 1u << 18; pc[8] = 0x59000005; pd[0] = 1u << 4; pd[3] = 1u << 4; pd[9] = 0x00001234;
+    t4[11] = 0xFFFF;
     memset(&w, 0, sizeof w); w.vdda = 3; w.pf = 15; w.calibration = 1502; w.noise = 2; w.down = 50; w.up = 40;
     ns = 0; masked = strange = 0; masked_longest = 0; pin = cap = 0; vref_on = adc_on = sampled = done = -1; calibration_read = starts = in_row = fresh = sends = 0;
     ready = 0; last_mv = max_mv = highest = 0; clock_ms = 0; ups = 0; pulled_up = -9;
-    used3[0] = used4[0] = 0; used3[1] = used4[1] = 0xFFFF;
+    used4[0] = 0; used4[1] = 0xFFFF;
 }
 static void board(void) { power_up(); ui_board_start(); pass(1e6); }
 static void tick(uint32_t now) { clock_ms = now; in_irq = 1; ui_board_ms(now); in_irq = 0; }
-/* The show, millisecond by millisecond: all four lights and the note. */
+/* The show, millisecond by millisecond: all four lights. */
 static uint32_t show[24000];
 static void next_ms(void) {
     pa[4] = clock_ms > 15000 && clock_ms < 16000;
     tick(clock_ms + 1);
-    uint32_t h = t3[13] ? t3[11] : 0;
+    uint32_t h = 0;
     for (int i = 0; i < 4; i++) h = h * 1009 + t4[13 + i];
     if (clock_ms < 24000) show[clock_ms] = h;
 }
@@ -211,33 +209,31 @@ static uint32_t measured(void) {
 static void test_start(void) {
     board(); CHECK(ui_real());
     CHECK(strange == 0); CHECK(!masked);
-    CHECK(rcc[12] == (0x00100000 | 1 | 1 << 2 | 1 << 3)); CHECK(rcc[16] == (1u << 17 | 1 << 1 | 1 << 2)); CHECK(rcc[17] == 1 << 8);
+    CHECK(rcc[12] == (0x00100000 | 1 | 1 << 2 | 1 << 3)); CHECK(rcc[16] == (1u << 17 | 1 << 2)); CHECK(rcc[17] == 1 << 8);
     /* Port A belongs to the programmer and USART2. Not one bit changes. */
     CHECK(pa[0] == (0xA8000000 | 0xA0)); CHECK(pa[3] == 0x64000040);
     CHECK(sends == 0);                     /* the screen needs the SysTick, and board_init() starts it after us */
-    /* PD12 to PD15: alternate function 2. PC6 too. The other pins stay, and PC1 rests as an input: in
-       analog mode it isn't 5 V tolerant (RM0090, 8.3.12). */
+    /* PD12 to PD15: alternate function 2. The other pins stay, and PC1 rests as an input: in
+       analog mode it isn't 5 V tolerant (RM0090, 8.3.12). PC6 has no job here, so its bits stay too. TIM3 has
+       no clock, and this model doesn't know it: any access to it would be strange. */
     CHECK(pd[0] == (0xAA000000 | 1u << 4)); CHECK(pd[3] == 1u << 4); CHECK(pd[9] == 0x22221234);
-    CHECK(pc[0] == (1u << 0 | 2u << 18 | 2u << 12)); CHECK(pc[3] == 1u << 18); CHECK(pc[8] == 0x52000005);
-    /* Both timers count 1 us steps, up, with preload, in PWM mode 1, and run. */
+    CHECK(pc[0] == (1u << 0 | 1u << 12 | 2u << 18)); CHECK(pc[3] == (2u << 12 | 1u << 18)); CHECK(pc[8] == 0x59000005);
+    /* The timer counts 1 us steps, up, with preload, in PWM mode 1, and runs. */
     CHECK(t4[10] == 15); CHECK(t4[11] == 999); CHECK(t4[6] == 0x6868); CHECK(t4[7] == 0x6868); CHECK(t4[8] == 0x1111); CHECK(t4[0] == 0x81);
-    CHECK(t3[10] == 15); CHECK((t3[6] & 0xFF) == 0x68); CHECK((t3[8] & 0xF) == 1); CHECK(t3[0] == 0x81);
-    CHECK(t3[13] == 0);                    /* no note */
-    CHECK(used4[0] == 15); CHECK(used4[1] == 999); CHECK(used3[0] == 15); CHECK(used3[1] < 1000);   /* from the very first period. ARR is 65,535 after a reset: the first note would wait 65 ms */
+    CHECK(used4[0] == 15); CHECK(used4[1] == 999);   /* from the very first period. ARR is 65,535 after a reset */
     CHECK(adc[193] == 1u << 23);           /* the ADC runs at 8 MHz, all times are calculated for that */
 }
 
-static struct ui_out expect(uint32_t now) { struct ui_out o; (void)now; for (int i = 0; i < 4; i++) o.light[i] = (uint16_t)t4[13 + i]; o.period = (uint16_t)(t3[13] ? t3[11] + 1 : 0); return o; }
-static void test_lights_and_notes(void) {
+static struct ui_out expect(uint32_t now) { struct ui_out o; (void)now; for (int i = 0; i < 4; i++) o.light[i] = (uint16_t)t4[13 + i]; return o; }
+static void test_lights(void) {
     board();
     uint32_t now = 1;
     tick(now); CHECK(expect(now).light[0] == UI_BRIGHT); CHECK(expect(now).light[1] == 0);
-    lights(7); tone(440);
+    lights(7);
     int between = 0;
     for (int i = 0; i < 1000; i++) {
         tick(++now);
         struct ui_out o = expect(now);
-        if (i < UI_NOTE) { CHECK(o.period == ui_period(440)); CHECK(t3[13] == o.period / 2u); } else CHECK(t3[13] == 0);
         between += o.light[1] > 0 && o.light[1] < UI_BRIGHT;
         CHECK(o.light[0] == o.light[1]); CHECK(o.light[3] == 0 || o.light[3] == UI_BRIGHT);
     }
@@ -472,14 +468,14 @@ static void test_short_selftest(void) {
     CHECK(!strcmp(texts, "NEW/2 "));
 }
 
-/* The screen is optional: without one, or with one that holds the bus, the lights and the notes are the same.
+/* The screen is optional: without one, or with one that holds the bus, the lights are the same.
    Only the light for the voltage may come a few milliseconds later, because main.c's side measures it. */
 static void test_screen(void) {
     static uint32_t with[24000];
     for (int kind = NONE; kind <= HANGS; kind++) {
         board(); w.wire = 1; w.rail = 1.8; w.noise = 0; w.screen = kind; memset(show, 0, sizeof show);
         CHECK(sends == 0);
-        lights(15); tone(440); screen("CARD 1", "6000");
+        lights(15); screen("CARD 1", "6000");
         int idles = 0; fram_idles = 0;
         while (clock_ms < 1000) { next_ms(); board_idle(); idles++; }
         board_test();
@@ -495,8 +491,8 @@ static void test_screen(void) {
 }
 
 /* A measurement every 100 ms, and each one as long as it can be: a bad contact that needs all three tries, and a screen
-   that holds the bus. First a picture and a note, then the self-test.
-   The lights and the notes must not stutter, and no byte of the UART may get lost: its interrupt has to come in time, and
+   that holds the bus. First a picture, then the self-test.
+   The lights must not stutter, and no byte of the UART may get lost: its interrupt has to come in time, and
    main.c has to be back before the ring in uart.c is full, which holds 255 bytes. */
 static void test_steady(void) {
     enum { BYTE = 86806, SYSTICK = 31000, WHOLE = 12 * RAIL_SAMPLES };   /* ns: 10 bits at 115,200 baud, the longest SysTick interrupt */
@@ -507,7 +503,7 @@ static void test_steady(void) {
         board(); w.wire = 1; w.rail = 1.88; w.ohm = 1; w.pf = 1e5; w.noise = 0; w.screen = HANGS;
         memset(show, 0, sizeof show); starts = 0;
         screen("CARD 1", "6000");
-        if (test) board_test(); else { lights(15); tone(440); }
+        if (test) board_test(); else lights(15);
         while (clock_ms < 22000) {
             int sent = sends, before = starts;
             next_ms(); board_idle();
@@ -530,7 +526,7 @@ static void test_steady(void) {
 
 int main(void) {
     test_start();
-    test_lights_and_notes();
+    test_lights();
     test_button();
     test_voltage();
     test_noise();

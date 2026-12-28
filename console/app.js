@@ -149,7 +149,7 @@ const bus = $('bus'), part = {};
   const node = (k, x, y, w, t, s) => { part[k] = svg('rect', { x, y, width: w, height: 54, rx: 7 }, bus); svg('text', { x: x + w / 2, y: y + 24 }, bus, t); svg('text', { x: x + w / 2, y: y + 42, class: 't' }, bus, s); };
   const wire = (k, d) => part[k] = svg('path', { d }, bus);
   wire('usart', 'M100 33H146'); wire('spi', 'M262 33H308'); wire('out', 'M204 60V110');
-  node('laptop', 4, 6, 96, 'Laptop', 'this page'); node('cpu', 146, 6, 116, 'STM32', 'C and Rust'); node('fram', 308, 6, 88, 'F-RAM', '2 MB'); part.framText = bus.lastElementChild; node('lamps', 122, 110, 164, 'Lights and piezo', 'TIM4 and TIM3');
+  node('laptop', 4, 6, 96, 'Laptop', 'this page'); node('cpu', 146, 6, 116, 'STM32', 'C and Rust'); node('fram', 308, 6, 88, 'F-RAM', '2 MB'); part.framText = bus.lastElementChild; node('lamps', 146, 110, 116, 'Lights', 'TIM4');
   svg('text', { x: 123, y: 78, class: 't' }, bus, 'USART2'); svg('text', { x: 285, y: 78, class: 't' }, bus, 'SPI2');
 }
 const pulse = (...ks) => ks.forEach(k => { const p = part[k]; p.classList.add('hot'); clearTimeout(p.t); p.t = setTimeout(() => p.classList.remove('hot'), 380); });
@@ -215,7 +215,7 @@ function gaveUp() {
   const what = ' Measure at the F-RAM\u2019s own contacts with the multimeter. If it is between 1.71 and 1.89 V there, press the black button: the board starts again, and the F-RAM is back.';
   setTimeout(() => queueUp(() => { if (quiet && $('say').textContent === title) say(...t); else $('sub').append(` ${t[0]}. ${t[1]}`); $('sub').append(advice(what)); }), 500);
 }
-const COMMANDS = { hello: 'Who are you?', map: 'Which cards do you hold?', dump: 'Send me the bytes', plug: 'Put this card on the stick', read: 'Decode the card', check: 'Check all four blocks', heal: 'Heal what you can', poke: 'Break one byte', src: 'Send one line of the file', write: 'Write both formats', file: 'Read the card as a file', make: 'Make a new card', test: 'Show that lights, sound and button work' };
+const COMMANDS = { hello: 'Who are you?', map: 'Which cards do you hold?', dump: 'Send me the bytes', plug: 'Put this card on the stick', read: 'Decode the card', check: 'Check all four blocks', heal: 'Heal what you can', poke: 'Break one byte', src: 'Send one line of the file', write: 'Write both formats', file: 'Read the card as a file', make: 'Make a new card', test: 'Show that lights and button work' };
 const logCmd = (c, from) => log((COMMANDS[c.split(' ')[0]] || c) + (from === 'script' ? ' (script)' : ''), '> ' + c, [5, 11], ['laptop', 'usart', 'cpu'], 'cmd');
 function heard(l) {
   if (l[0] !== '~') { if (l.startsWith('{"r":"hello"')) { try { const h = JSON.parse(l); real = h.real || []; } catch {} part.framText.textContent = realFram() ? '2 MB' : 'stand-in'; log('Pins PA2 and PA3 belong to USART2 now', 'GPIOA_MODER and GPIOA_AFRL, set at start-up', [12], ['cpu']); const mv = real.includes(7) && +l.match(/"mv":(\d+)/)?.[1]; if (mv) log(`Pin PC1 measures ${millivolt(mv)}`, 'ADC1 channel 11 on pin PC1, compared with VREFINT', [7], ['cpu']); } return; }
@@ -226,8 +226,6 @@ function heard(l) {
   else if (w[0] === 'crc') log(`${BLOCKS[w[1]].n}: the key ${w[2] === w[3] ? 'fits' : 'does not fit'}`, `calculated ${w[2]}, stored ${w[3]}`, [], ['cpu']);
   else if (w[0] === 'press') log(`The blue button: ${COMMANDS[w[1]] || w[1]}`, '> ' + w.slice(1).join(' '), [4], ['cpu'], 'cmd');
   else if (w[0] === 'light') log(`${BLOCKS[w[1]].n} light ${w[2] === '1' ? 'on' : 'blinks'}`, real.includes(10) ? `TIM4 channel ${+w[1] + 1} on pin PD${+w[1] + 12}` : 'only on this page, there is no light on the board yet', [3, 9, 10, 13], ['cpu', 'out', 'lamps']);
-  // The board can't know if a piezo is connected, so we only say what the pin does.
-  else if (w[0] === 'tone') log(`Note of ${big(+w[1])} Hz`, real.includes(9) ? 'TIM3 channel 1 on pin PC6. A piezo on that pin plays it' : 'only on this page, the board has no sound yet', [9, 10, 13], ['cpu', 'out', 'lamps']);
   else if (w[0] === 'irq') log(`Receive interrupt ran ${w[1]} times`, 'USART2_IRQHandler, once per letter', [8], ['usart', 'cpu']);
 }
 

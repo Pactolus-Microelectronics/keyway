@@ -1,4 +1,4 @@
-/* Tests the button, the lights and the tones on a laptop, without a board.
+/* Tests the button and the lights on a laptop, without a board.
    cc -std=c11 -Wall -Wextra -Werror -Ifirmware tests/ui_test.c firmware/ui.c -o ui_test && ./ui_test */
 #include "ui.h"
 #include <stdio.h>
@@ -8,7 +8,7 @@ static int checks, failed;
 #define CHECK(x) do { checks++; if (!(x)) { failed++; printf("%s:%d: wrong: %s\n", __FILE__, __LINE__, #x); } } while (0)
 
 static uint32_t now;                       /* the clock of the test */
-static struct ui_out out;                  /* what the lights and the piezo do right now */
+static struct ui_out out;                  /* what the lights do right now */
 static void pass(int pressed, uint32_t ms) { while (ms--) ui_tick(++now, pressed, &out); }
 static void start(uint32_t at, int pressed) { now = at; ui_start(now, pressed); }
 /* The contact jumps for ms milliseconds, a new random level each time. */
@@ -156,52 +156,6 @@ static void test_lights(void) {
     CHECK(apart == 0);
 }
 
-static void test_period(void) {
-    /* Timer steps of 1 us. The real pitch, 1000000 / period, is less than 0.1 % away for our five notes. */
-    static const uint32_t note[5] = { 110, 523, 659, 784, 1047 };
-    for (int i = 0; i < 5; i++) {
-        uint32_t p = ui_period(note[i]), got = 1000000000u / p, want = note[i] * 1000u;
-        CHECK((got > want ? got - want : want - got) * 1000u < want);
-    }
-    CHECK(ui_period(110) == 9091); CHECK(ui_period(1000) == 1000);
-    /* Outside of what the 16-bit timer and an ear can do: silence, never a division by 0. */
-    CHECK(ui_period(0) == 0); CHECK(ui_period(15) == 0); CHECK(ui_period(16) == 62500);
-    CHECK(ui_period(20000) == 50); CHECK(ui_period(20001) == 0); CHECK(ui_period(0xFFFFFFFFu) == 0);
-}
-
-/* Counts the ms that a note sounds and the silence after it. */
-static void hear(uint32_t hz, uint32_t *on, uint32_t *off) {
-    for (*on = 0; *on < 1000 && out.period == ui_period(hz); ++*on) pass(0, 1);
-    for (*off = 0; *off < 1000 && out.period == 0; ++*off) pass(0, 1);
-}
-static void test_tone(void) {
-    uint32_t on, off;
-    start(0u - 100u, 0);                  /* the clock starts again during the first note */
-    pass(0, 10); CHECK(out.period == 0);
-    ui_tone(440); pass(0, 1); hear(440, &on, &off);
-    CHECK(on == UI_NOTE); CHECK(off == 1000);
-
-    /* The check act asks for four notes within 15 ms. All four are heard, one after the other. */
-    static const uint32_t note[4] = { 523, 110, 110, 1047 };
-    for (int i = 0; i < 4; i++) { ui_tone(note[i]); pass(0, 1); }
-    hear(523, &on, &off); CHECK(on == UI_NOTE - 3); CHECK(off == UI_GAP);
-    hear(110, &on, &off); CHECK(on == UI_NOTE); CHECK(off == UI_GAP);
-    hear(110, &on, &off); CHECK(on == UI_NOTE); CHECK(off == UI_GAP);   /* two equal notes are two notes */
-    hear(1047, &on, &off); CHECK(on == UI_NOTE); CHECK(off == 1000);
-
-    /* A new start forgets the notes that wait. */
-    for (int i = 0; i < 4; i++) ui_tone(784);
-    start(0, 0); pass(0, 1); CHECK(out.period == 0);
-
-    /* No pitch, no note, and no waiting for it. */
-    ui_tone(0); ui_tone(5); ui_tone(660); pass(0, 1); CHECK(out.period == ui_period(660));
-    pass(0, 1000); CHECK(out.period == 0);
-
-    /* A script that checks without a pause: the sound never runs behind for more than 9 notes. */
-    for (int i = 0; i < 1000; i++) { ui_tone(784); pass(0, 1); }
-    pass(0, 9 * (UI_NOTE + UI_GAP)); CHECK(out.period == 0);
-}
-
 /* The self-test: 20 seconds that a person can follow. */
 static int all(int v) { return out.light[0] == v && out.light[1] == v && out.light[2] == v && out.light[3] == v; }
 static void test_selftest(void) {
@@ -211,18 +165,16 @@ static void test_selftest(void) {
         CHECK(ui_test_step() == 0);
         ui_lights(5); pass(0, 1000);
         ui_test();
-        /* Four lights, one after the other, each alone and each with its own note. */
-        uint32_t before = 0;
+        /* Four lights, one after the other, each alone. */
         for (int i = 0; i < 4; i++) {
             pass(0, 1); CHECK(ui_test_step() == i + 1);
-            CHECK(out.period > 0); CHECK(out.period != before); before = out.period;
-            pass(0, UI_FADE); CHECK(out.period == before);
+            pass(0, UI_FADE);
             for (int k = 0; k < 4; k++) CHECK(out.light[k] == (k == i ? UI_BRIGHT : 0));
-            pass(0, 1000); CHECK(out.period == 0);        /* the note ends before the light does */
-            pass(0, 1999 - UI_FADE - 1000); CHECK(ui_test_step() == i + 1);
+            pass(0, 1999 - UI_FADE); CHECK(ui_test_step() == i + 1);
+            for (int k = 0; k < 4; k++) CHECK(out.light[k] == (k == i ? UI_BRIGHT : 0));   /* to its last millisecond */
         }
         /* Four seconds for the voltage. Dark until main.c's side has measured. */
-        pass(0, 1); CHECK(ui_test_step() == 5); CHECK(all(0)); CHECK(out.period == 0);
+        pass(0, 1); CHECK(ui_test_step() == 5); CHECK(all(0));
         ui_test_supply(kind);
         pass(0, 1); CHECK(all(supply[kind][0]));
         pass(0, UI_BLINK); CHECK(all(supply[kind][1]));
@@ -241,7 +193,7 @@ static void test_selftest(void) {
     /* A second test forgets the voltage of the first one. */
     ui_test(); pass(0, 8001); CHECK(ui_test_step() == 5); CHECK(all(0));
     /* Real work ends the test at once, also when the lights stay the same. */
-    ui_lights(5); pass(0, 1); CHECK(ui_test_step() == 0); CHECK(out.light[0] == UI_BRIGHT); CHECK(out.period == 0);
+    ui_lights(5); pass(0, 1); CHECK(ui_test_step() == 0); CHECK(out.light[0] == UI_BRIGHT);
     /* A press that began in the test never counts, even if it's still held when the test is over. */
     ui_test(); pass(0, 19900); pass(1, 3000); pass(0, 100); CHECK(ui_test_step() == 0); CHECK(ui_button() == 0);
     pass(1, 100); pass(0, 100); CHECK(ui_button() == 1);
@@ -257,8 +209,6 @@ int main(void) {
     test_button_random();
     test_light();
     test_lights();
-    test_period();
-    test_tone();
     test_selftest();
     printf("ui: %d checks, %d failed\n", checks, failed);
     return failed != 0;

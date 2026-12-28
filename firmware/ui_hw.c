@@ -1,9 +1,8 @@
-/* The lights, the piezo, the blue button, the voltage and the small screen on the real
+/* The lights, the blue button, the voltage and the small screen on the real
    board. This file only moves values between the registers and ui.c, rail.c and oled.c,
    which hold the thinking. tests/ui_hw_test.c runs it against a model of the registers.
 
        PD12 to PD15   the four lights     TIM4, channels 1 to 4
-       PC6            the piezo           TIM3, channel 1
        PA0            the blue button     read once per millisecond, high when pressed
        PC1            the F-RAM's supply  ADC1, channel 11
        PB6, PB9       the small screen    I2C1, in i2c1.c
@@ -16,7 +15,7 @@
      ES0182     errata, rev 19
 
    Everything runs at 16 MHz, the clock after a reset. The buses aren't divided, so the
-   timers and the ADC get 16 MHz too (RM0090, 7.2, page 218). Chapter 7 is the one for the
+   timer and the ADC get 16 MHz too (RM0090, 7.2, page 218). Chapter 7 is the one for the
    STM32F407; chapter 6 looks the same, but belongs to the STM32F42x. */
 #include "board.h"
 #include "i2c1.h"
@@ -38,36 +37,29 @@ static void IRQ_BACK(uint32_t was) { __asm volatile ("msr primask, %0" :: "r" (w
 #define GPIOA(x) (0x40020000u + (x))
 #define GPIOC(x) (0x40020800u + (x))
 #define GPIOD(x) (0x40020C00u + (x))
-#define TIM3(x)  (0x40000400u + (x))
 #define TIM4(x)  (0x40000800u + (x))
 #define ADC1(x)  (0x40012000u + (x))
 enum { AHB1ENR = 0x30, APB1ENR = 0x40, APB2ENR = 0x44 };                                       /* RCC */
-enum { MODER = 0x00, PUPDR = 0x0C, IDR = 0x10, AFRL = 0x20, AFRH = 0x24 };                     /* GPIO */
-enum { CR1 = 0x00, EGR = 0x14, CCMR1 = 0x18, CCMR2 = 0x1C, CCER = 0x20, PSC = 0x28, ARR = 0x2C, CCR1 = 0x34 };   /* timers */
+enum { MODER = 0x00, PUPDR = 0x0C, IDR = 0x10, AFRH = 0x24 };                                  /* GPIO */
+enum { CR1 = 0x00, EGR = 0x14, CCMR1 = 0x18, CCMR2 = 0x1C, CCER = 0x20, PSC = 0x28, ARR = 0x2C, CCR1 = 0x34 };   /* the timer */
 enum { SR = 0x00, CR2 = 0x08, SMPR1 = 0x0C, SQR3 = 0x34, DR = 0x4C, CCR = 0x304 };             /* ADC */
 
 /* Changes only the bits in mask. The other pins belong to somebody else. */
 static void change(uint32_t a, uint32_t mask, uint32_t bits) { REG_SET(a, (REG_GET(a) & ~mask) | bits); }
 
-/* ---- the timers ---- */
-/* Both count 1 us steps from 0 to ARR. In PWM mode 1 the pin is high while the counter is below
-   CCRx: with 0 never, and with more than ARR always (RM0090, 18.3.9). The new values of ARR and CCRx
-   wait for the end of the running period, so a light doesn't flicker and a note doesn't crack. */
+/* ---- the timer ---- */
+/* It counts 1 us steps from 0 to ARR. In PWM mode 1 a pin is high while the counter is below
+   CCRx: with 0 never, and with more than ARR always (RM0090, 18.3.9). The new values of CCRx
+   wait for the end of the running period, so a light doesn't flicker. */
 enum { PWM1 = 0x68, ENABLE = 0x81 };          /* OCxM = 110 with OCxPE (RM0090, 18.4.7); ARPE and CEN (18.4.1) */
-static void timers(void) {
+static void timer(void) {
     REG_SET(TIM4(PSC), 16 - 1);               /* 16 MHz / 16 */
     REG_SET(TIM4(ARR), UI_BRIGHT - 1);        /* 1,000 steps are 1 ms: 1 kHz, too fast for the eye */
     REG_SET(TIM4(CCMR1), PWM1 << 8 | PWM1);   /* channels 2 and 1 */
     REG_SET(TIM4(CCMR2), PWM1 << 8 | PWM1);   /* channels 4 and 3 */
     REG_SET(TIM4(CCER), 0x1111);              /* all four outputs on (18.4.9) */
-    REG_SET(TIM3(PSC), 16 - 1);
-    REG_SET(TIM3(ARR), UI_BRIGHT - 1);        /* silence, but short: after a reset it is 65,535, and the first note would wait 65 ms */
-    REG_SET(TIM3(CCMR1), PWM1);
-    REG_SET(TIM3(CCER), 1);
     REG_SET(TIM4(EGR), 1);                    /* take over all of it before the start (18.3.9) */
-    REG_SET(TIM3(EGR), 1);
     REG_SET(TIM4(CR1), ENABLE);
-    REG_SET(TIM3(CR1), ENABLE);
 }
 
 /* ---- the voltage ---- */
@@ -208,16 +200,14 @@ static void show_test(void) {
 
 /* From board_init(), before the first interrupt. Ports A and D have their clock already. */
 void ui_board_start(void) {
-    change(RCC(AHB1ENR), 0, 1u << 2);         /* port C (RM0090, 7.3.10) */
-    change(RCC(APB1ENR), 0, 1u << 1 | 1u << 2);   /* TIM3 and TIM4 (7.3.13) */
+    change(RCC(AHB1ENR), 0, 1u << 2);         /* port C, for PC1 (RM0090, 7.3.10) */
+    change(RCC(APB1ENR), 0, 1u << 2);         /* TIM4 (7.3.13) */
     change(RCC(APB2ENR), 0, 1u << 8);         /* ADC1 (7.3.14) */
     (void)REG_GET(RCC(APB2ENR));              /* they need two cycles to wake up; reading back waits (ES0182, 2.2.13) */
 
-    timers();
+    timer();
     change(GPIOD(AFRH), 0xFFFF0000u, 0x22220000u);   /* PD12 to PD15: alternate function 2 is TIM4 (DS8626, table 9) */
     change(GPIOD(MODER), 0xFF000000u, 0xAA000000u);
-    change(GPIOC(AFRL), 15u << 24, 2u << 24);        /* PC6: alternate function 2 is TIM3 */
-    change(GPIOC(MODER), 3u << 12, 2u << 12);
 
     adc_start();                                     /* PC1 stays the input that it is after a reset */
     ready = 1;
@@ -229,13 +219,10 @@ void ui_board_ms(uint32_t now) {
     struct ui_out out;
     ui_tick(now, PRESSED, &out);
     for (uint32_t i = 0; i < 4; i++) REG_SET(TIM4(CCR1) + 4 * i, out.light[i]);
-    if (out.period) REG_SET(TIM3(ARR), out.period - 1u);
-    REG_SET(TIM3(CCR1), out.period / 2);      /* as long high as low; 0 is silence */
 }
 
 int ui_real(void) { return 1; }
 void lights(uint32_t mask) { ui_lights(mask); }
-void tone(uint32_t hz) { ui_tone(hz); }
 int button(void) { return ui_button(); }
 int button_held(void) { return ui_held(); }
 void board_test(void) { shown = -1; ui_test(); }   /* -1: show whatever comes next */

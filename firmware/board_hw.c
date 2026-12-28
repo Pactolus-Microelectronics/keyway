@@ -95,11 +95,11 @@ uint32_t millis(void) { return ms; }
       6 SPI, I2C     the F-RAM on SPI2                        while the F-RAM gives its ID
       7 ADC          the 1.8 V monitor                        while the last measurement gave a voltage
       8 Interrupts   the receive interrupt of USART2          always
-      9 Timers       TIM4 for the lights, TIM3 for the piezo  with ui_hw.c
+      9 Timers       TIM4 for the lights                      with ui_hw.c
      10 PWM          the brightness of the lights             with ui_hw.c
      11 ARM Cortex   the processor                            always
      12 GPIO         PA2 and PA3 given to USART2              always
-     13 PWM on ARM   the same lights and piezo                with ui_hw.c
+     13 PWM on ARM   the same lights                          with ui_hw.c
    Without ui_hw.c a light blinks too, but week 3 stays out: the page would then say that
    the four lights of the show are real. */
 STUB int ui_real(void) { return 0; }          /* ui_hw.c says 1 */
@@ -183,7 +183,6 @@ uint8_t fram_swap(uint8_t out) {
 }
 
 STUB void lights(uint32_t mask) { (void)mask; }
-STUB void tone(uint32_t hz) { (void)hz; }
 STUB int button(void) { return 0; }
 STUB int button_held(void) { return 0; }
 STUB uint32_t rail_mv(void) { return 0; }     /* not measured, so the F-RAM stays off: see fram.c */

@@ -354,6 +354,14 @@ const tests = {
     assert.deepStrictEqual(await s.dark(), [5, 8, 11, 12]); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/);
     return s;
   },
+  async 'the picture of the chip has the four lights, and nobody speaks of a note'(b) { // no piezo is connected. The sounds come from the laptop
+    const s = await Show.start(b, { real: ALL }); await s.click('Connect'); await s.act(3); await s.post('check'); await s.post('test'); await s.heard();
+    assert.match(await s.text('#log'), /EXPO light on.*TIM4 channel 4 on pin PD15/s); assert.strictEqual(/piezo|buzzer|TIM3|PC6|Note of|lights, sound/i.exec(await s.page.eval('document.body.textContent'))?.[0], undefined);
+    const [words, out] = await s.page.eval(`(() => { const box = [...document.querySelectorAll('#bus rect')].map(e => e.getBBox()), words = [...document.querySelectorAll('#bus text')];
+      return [words.map(e => e.textContent), words.filter(e => { const t = e.getBBox(), in_ = box.some(r => t.x >= r.x && t.x + t.width <= r.x + r.width && t.y >= r.y && t.y + t.height <= r.y + r.height), off = box.every(r => t.x + t.width <= r.x || t.x >= r.x + r.width || t.y + t.height <= r.y || t.y >= r.y + r.height); return !in_ && !off; }).map(e => e.textContent)]; })()`);
+    assert.deepStrictEqual(words, ['Laptop', 'this page', 'STM32', 'C and Rust', 'F-RAM', '2 MB', 'Lights', 'TIM4', 'USART2', 'SPI2']); assert.deepStrictEqual(out, []); // and no word touches the edge of a box
+    return s;
+  },
   async 'with the F-RAM, and then it is gone'(b) {
     const s = await Show.start(b, { real: ALL }); await s.click('Connect'); assert.match(await s.words(), /^6 of 2,048 places are in use \| The F-RAM holds 1 real RAM card, /);
     await s.heard(); assert.match(await s.text('#wk'), /10 of 11 weeks run on the real chip/); assert((await s.dark()).includes(6));

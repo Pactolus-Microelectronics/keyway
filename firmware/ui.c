@@ -66,20 +66,6 @@ static void lights_tick(uint32_t now, struct ui_out *out) {
     }
 }
 
-/* ---- the notes ---- */
-static struct queue notes;            /* the periods of the notes that wait */
-static uint16_t note;                 /* the one that has its turn, or 0 */
-static uint32_t note_at;
-
-uint16_t ui_period(uint32_t hz) { return hz < 16 || hz > 20000 ? 0 : (uint16_t)((1000000 + hz / 2) / hz); }
-void ui_tone(uint32_t hz) { uint16_t p = ui_period(hz); if (p) put(&notes, p); }
-
-static void note_tick(uint32_t now, struct ui_out *out) {
-    if (note && now - note_at >= UI_NOTE + UI_GAP) note = 0;
-    if (!note) { note = take(&notes); note_at = now; }
-    out->period = now - note_at < UI_NOTE ? note : 0;
-}
-
 /* ---- the self-test ---- */
 static volatile uint8_t step, supply; /* where it is; what main.c's side has measured */
 static uint32_t test_at;
@@ -90,7 +76,6 @@ void ui_test_supply(int found) { supply = (uint8_t)found; }
 
 /* Runs last and takes over what the others have decided. */
 static void test_tick(uint32_t now, struct ui_out *out) {
-    static const uint16_t period[4] = { 1912, 1517, 1276, 955 };   /* the notes of the check act: 523, 659, 784 and 1,047 Hz */
     if (test == 1) { test = 2; test_at = now; }
     uint32_t t = now - test_at;
     if (t >= 20000) test = 0;
@@ -101,22 +86,19 @@ static void test_tick(uint32_t now, struct ui_out *out) {
         out->light[i] = step < 5 ? (i == step - 1 ? ui_light(1, t % 2000) : 0)
                       : step > 5 ? (down ? UI_BRIGHT : UI_BRIGHT / 20)
                       : supply == 1 ? UI_BRIGHT : supply ? ui_light(0, t - 8000) : 0;
-    out->period = step < 5 && t % 2000 < 500 ? period[step - 1] : 0;
 }
 
 /* ---- together ---- */
 void ui_start(uint32_t now, int pressed) {
-    presses.in = presses.out = notes.in = notes.out = 0;
+    presses.in = presses.out = 0;
     raw = down = !!pressed;           /* held at power-up: true at once, but it doesn't count as a press */
     counts = 0;
     changed = alive = now;
     test = 0;
     wanted = shown = UNKNOWN;
-    note = 0;
 }
 void ui_tick(uint32_t now, int pressed, struct ui_out *out) {
     button_tick(now, pressed);
     lights_tick(now, out);
-    note_tick(now, out);
     test_tick(now, out);
 }

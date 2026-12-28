@@ -12,7 +12,7 @@ NOT CONNECTED   the board itself says that this part isn't there. It is not a pa
 The voltage comes last, because the highest one of the whole run counts, and also the highest one that the board
 has measured since its start. On a real port, one that is too high also sets the alarm of keyway.py. As long as this
 alarm stands, the voltage is FAIL, whatever the board says today: only a person can end it, in keyway.py.
-The lights, the piezo, the button and the screen have no line in the table: no program can see or hear them.
+The lights, the button and the screen have no line in the table: no program can see them.
 
 The exit code is 0 only if nothing failed. The test writes over the stick (place 8 of the F-RAM) and
 the last card that you made (place 7), and it fills the list of repairs (place 9). At the end, the
@@ -414,8 +414,8 @@ class Bench:
             need((r["calc"], r["kept"]) == ([a for a, _ in right], [b for _, b in right]), "the checksums aren't those of the stick")
             lines = ["~fram r 002000 1024"]
             for i, (a, k) in enumerate(right):
-                lines += [f"~crc {i} {a} {k}", f"~light {i} {int(a == k)}", f"~tone {(523, 659, 784, 1047)[i] if a == k else 110}"]
-            need(said == lines, "the lines ~crc, ~light and ~tone are wrong")
+                lines += [f"~crc {i} {a} {k}", f"~light {i} {int(a == k)}"]
+            need(said == lines, "the lines ~crc and ~light are wrong")
 
         def poke():
             need(self.poke(854, CARD[854] ^ 0x5A) == CARD[854], "the old byte is wrong")
@@ -678,7 +678,7 @@ def main():
         parts += [f"{k} {v}" for k, v in bench.counts.items()] + [f"slowest answer {board.slowest * 1000:.0f} ms"]
     parts += [f"{len(count[PASS])} PASS", f"{len(count[FAIL])} FAIL" + (f" ({', '.join(count[FAIL])})" if count[FAIL] else ""),
               f"{len(count[ABSENT])} NOT CONNECTED" + (f" ({', '.join(count[ABSENT])})" if count[ABSENT] else ""),
-              "not tested: lights, piezo, button and screen need your eyes and ears"]
+              "not tested: lights, button and screen need your eyes"]
     if bench and bench.button:
         print("\n  The blue button was pressed. That changes the card on the stick, so a test that failed then ran again.")
         parts.append("button pressed")

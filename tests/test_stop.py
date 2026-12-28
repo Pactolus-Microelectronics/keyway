@@ -57,6 +57,8 @@ class Stop(unittest.TestCase):
         oe = [v for p, w, at, v in did if (p, w, at) == ("B", "write", 0x18) and v & (ON | OFF)]
         self.assertEqual(oe[-1], ON)
         self.assertGreater(did[did.index(("B", "write", 0x18, ON)):].count(("A", "read", 0x10, 0)), 100)
+        # Nobody uses PC6: it stays the input that it is after a reset, and its function is never chosen.
+        self.assertFalse([a for a in did if a[:2] == ("C", "write") and (a[2] == 0x20 or a[2] == 0 and a[3] & 3 << 12)])
 
     def test_every_way_to_break(self):
         for way, name in WAYS.items():
@@ -69,8 +71,8 @@ class Stop(unittest.TestCase):
                 rest = after[off[0] + 1:]
                 self.assertFalse([a for a in rest if a[0] == "B"], "somebody goes on with port B")
                 self.assertFalse([a for a in rest if a[0] == "A"], "the interrupt goes on, and it looks alive")
-                # Silence: PC6 is an input again. The lights are outputs, and only the red one, PD14, blinks.
-                self.assertIn(("C", "write", 0, 0), rest)
+                self.assertFalse([a for a in rest if a[0] == "C"], "nothing is left to do in port C")
+                # The lights are outputs, and only the red one, PD14, blinks.
                 self.assertIn(("D", "write", 0, 0x55000000), rest)
                 lights = [v for p, w, at, v in rest if (p, w, at) == ("D", "write", 0x18)]
                 self.assertEqual(lights[0], 1 << 14 | 0xB000 << 16)
@@ -78,13 +80,13 @@ class Stop(unittest.TestCase):
                 self.assertEqual(set(lights[1:]), {1 << 14, 1 << 30})
 
     def test_a_fault_before_any_port_has_its_clock(self):
-        """Without its clock a port may not listen. So Stop gives port B, C and D their clocks first."""
+        """Without its clock a port may not listen. So Stop gives port B and D their clocks first."""
         did = self.writes(8)
         self.assertEqual(did[0], ("B", "write", 0x18, OFF))
         self.assertIn(("D", "write", 0x18, 1 << 14), did)
         # AHB1ENR. A newer QEMU has a model of this register and traces it, an older one calls it unimplemented like the ports.
         clocks = re.search(r"(?:stm32_rcc_write .*addr: 0x30 val:|RCC: unimplemented device write .*offset 0x0*30, value) 0x(\w+)", self.log[:self.log.index("GPIOB")])
-        self.assertTrue(clocks and int(clocks[1], 16) & 0b1110 == 0b1110, "port B, C or D has no clock")
+        self.assertTrue(clocks and int(clocks[1], 16) & 0b1010 == 0b1010, "port B or D has no clock")
 
     def test_the_table(self):
         """Every entry of the vector table that isn't one of our handlers leads to Stop."""

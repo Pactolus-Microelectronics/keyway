@@ -13,7 +13,6 @@ int main(void) {
     board_init();
     uart_init();
     lights(15);                              /* a healthy card, */
-    tone(440);                               /* a note, */
     fram_pins(1);                            /* and the level shifter is on */
     pause(20);
 #if BREAK == 1

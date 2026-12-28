@@ -1,6 +1,6 @@
 /* Keyway: a repair tool for the ID card of a RAM stick.
    One text line comes in over USART2, one JSON line goes out. Lines that start
-   with ~ show the work: every F-RAM access, checksum, light and tone. One of them
+   with ~ show the work: every F-RAM access, checksum and light. One of them
    belongs to no command, and comes without a question: ~high, see main(). */
 #include "board.h"
 #include "rail.h"
@@ -74,14 +74,13 @@ static uint32_t number(const char **p, int base) {
 
 /* ---- the acts ---- */
 static void check(void) {
-    static const uint16_t note[4] = { 523, 659, 784, 1047 };
     uint16_t k[8];
     load(SLOT(STICK), card, 1024);
     uint32_t ok = kw_check(card, k);
     for (int i = 0; i < 4; i++) {
         put("~crc "); num((uint32_t)i); letter(' '); hex(k[2 * i], 4); letter(' '); hex(k[2 * i + 1], 4); put("\n");
-        lights(ok & ((2u << i) - 1)); tone(ok >> i & 1 ? note[i] : 110);
-        put("~light "); num((uint32_t)i); put(ok >> i & 1 ? " 1\n~tone " : " 0\n~tone "); num(ok >> i & 1 ? note[i] : 110); put("\n");
+        lights(ok & ((2u << i) - 1));
+        put("~light "); num((uint32_t)i); put(ok >> i & 1 ? " 1\n" : " 0\n");
     }
     news = 1;
     put("{\"r\":\"check\",\"ok\":"); num(ok); put(",\"calc\":[");
