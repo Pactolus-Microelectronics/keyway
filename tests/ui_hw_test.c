@@ -495,7 +495,8 @@ static void test_screen(void) {
         board_test();
         while (clock_ms < 23000) { next_ms(); board_idle(); idles++; }
         CHECK(fram_idles == idles); CHECK(idles > 20000);    /* every time, with every kind of screen, also in the self-test */
-        /* Every picture has its 67 pieces, or two tries if nobody is there. 11 more are the same ones again, at 2, 4 ... 22 seconds. */
+        /* Ten pictures: main.c's, four lights, the voltage, the button up, down and up, and main.c's again. Each has its 67 pieces,
+           or two tries if nobody is there. 11 more are the same ones again, at 2, 4 ... 22 seconds. */
         CHECK(pictures == 10); CHECK(sends == (kind == THERE ? 67 : 2) * (pictures + 11));
         if (kind == NONE) { memcpy(with, show, sizeof show); continue; }
         int late = 0, elsewhere = 0;

@@ -32,7 +32,7 @@ void oled_draw(const char *small, const char *big);
 int oled_step(void);
 
 /* The last picture goes out once more, with the whole setup, and nothing is drawn. The screen forgets everything when a
-   contact is loose for a moment, and it can't tell us. A picture that is on its way is sent to its end first. */
+   contact is loose for a moment, and afterwards it still acknowledges every byte, so we don't notice. A picture that is on its way is sent to its end first. */
 void oled_again(void);
 
 /* The board gives us this: START, address, n bytes, STOP. 0 = the screen
