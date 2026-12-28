@@ -70,7 +70,7 @@ defines the same function replaces the empty one.
 
 More than 1.89 V can destroy the F-RAM, so it has two locks. A person measures its supply and types the value
 (`--i-measured`), and from then on the board measures it too: at the start, around every access, and about every 0.1 s in
-between. Without a typed value the F-RAM stays off, and the board measures only when it is asked.
+between. Without a typed value the F-RAM stays off, and the board measures only for its small screen and for `hello`.
 If one of them says no, the board sends the F-RAM no signal, and 16 KB of ordinary memory take its place. The locks
 can't switch off the F-RAM's own supply, so they can't protect it from a supply that is set too high. Only the person
 with the multimeter can.
@@ -129,7 +129,7 @@ list of repairs.
 - The drivers for the F-RAM, lights, sound, button, voltage and screen (`firmware/*.c`): only on a laptop, with the
   C tests in `tests/`. They run against models of the registers and of the F-RAM, which we wrote from the datasheets.
   A model can have the same mistake as the driver, so only the real board can prove them.
-- `keyway.py`, `hil.py` and the `.bat` files: 223 tests on Windows 11 with a fake serial port that is busy,
+- `keyway.py`, `hil.py` and the `.bat` files: 227 tests on Windows 11 with a fake serial port that is busy,
   silent, noisy, pulled out in the middle of a line, or restarts. The `.bat` files ran in `cmd`, also from
   folders with a space, `ş`, `%`, `^` and `&` in the name.
 - The page: 55 tests in Microsoft Edge without a window (`node tests/test_page.js`, Node.js 22 or newer), on the same

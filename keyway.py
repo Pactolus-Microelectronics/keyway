@@ -193,8 +193,9 @@ class Emulator:
         self.q.wait()
 
 
-def greet(link):
+def greet(link, warned):
     """Is Keyway at the other end? Returns the answer to hello, or closes the link and raises Trouble.
+    warned() gets each warning about the voltage. A board that doesn't hear us never answers hello, but its warning still comes through.
     The empty line comes first: it ends a half line that an earlier program left in the board.
     hello goes out up to three times, because one letter of noise must not end the show.
     link.booted says if the board told us meanwhile that it has just started."""
@@ -209,7 +210,11 @@ def greet(link):
                     got, quiet = got + more, time.monotonic() + 0.3  # 0.3 s without a byte is the end
             seen += got
             link.booted = b'{"r":"boot"}' in seen
-            for answer in got.splitlines():
+            lines = got.splitlines()
+            for x in lines:
+                if x.startswith(b"~high"):
+                    warned(x.decode("ascii", "replace").strip())
+            for answer in lines:
                 if answer.startswith(b'{"r":"hello"') and answer.isascii():
                     with contextlib.suppress(ValueError):
                         return json.loads(answer)
@@ -244,7 +249,7 @@ class Wire:
         hub.real = kind == "real"
         self.over, self.quiet = False, 0
         self.link = connect()
-        self.meet(greet(self.link))
+        self.meet(greet(self.link, hub.warned))
         self.listener = threading.Thread(target=self.listen, daemon=True)
         self.listener.start()
         threading.Thread(target=self.watch, daemon=True).start()
@@ -321,7 +326,7 @@ class Wire:
             self.quiet, begin = 0, time.monotonic()
             try:
                 link = self.connect()
-                hello = greet(link)
+                hello = greet(link, self.hub.warned)
             except Trouble as e:
                 self.why = str(e)
                 if not self.count and isinstance(e, NoPort):
@@ -899,6 +904,7 @@ def opened(a):
     try:
         hub.board = find_board(a, hub)
     except Trouble as e:
+        hub.window.join()  # the order about a too high voltage comes before the reason
         sys.exit(str(e))
     return hub, server
 

@@ -487,8 +487,8 @@ const tests = {
   },
   async 'Act 2 stays readable on a small projector'(b) {
     const s = await Show.start(b), wrong = []; await s.click('Connect'); await s.click('Next'); await s.click('Decode');
-    for (const name of [null, 'WM-8800 CL48 XMP']) for (const [w, h] of [[1024, 768], [1100, 768], [1240, 720]]) {
-      await s.page.size(w, h); if (name) await s.page.eval(`document.querySelector('.facts b').textContent = ${JSON.stringify(name)}`); await sleep(100);
+    for (const name of [null, 'WM-8800 CL48 XMP']) for (const [w, h] of [[1024, 768], [1100, 768], [1240, 720], [1024, 640]]) {
+      await s.page.size(w, h); await s.page.eval('scrollTo(0, 9999)'); if (name) await s.page.eval(`document.querySelector('.facts b').textContent = ${JSON.stringify(name)}`); await sleep(100);
       const bad = await s.page.eval(`(() => { const out = [], all = [...document.querySelectorAll('.facts > *')], at = all.map(e => e.getBoundingClientRect()); if (all.length < 8) out.push('only ' + all.length + ' lines');
         at.forEach((r, i) => { if (i && r.top < at[i - 1].bottom - 1) out.push('this covers the line above: ' + all[i].textContent); });
         for (const e of document.querySelectorAll('.facts button')) if (e.scrollHeight > e.clientHeight + 1) out.push('too high: ' + e.textContent);

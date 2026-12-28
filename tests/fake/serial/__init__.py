@@ -94,7 +94,8 @@ class Board:
                 time.sleep(0.01)
                 for port in list(world.open.values()):
                     with port.news:  # between two answers, and before the boot line that follows when the board forgets it
-                        if highest() > 1890 and not self.asleep and time.monotonic() - last >= 1:
+                        # the board of the last test must not speak on the port of this one: its node ended before that port was opened
+                        if self.node.poll() is None and highest() > 1890 and not self.asleep and time.monotonic() - last >= 1:
                             last = time.monotonic()
                             port.push(b"~high %d\n" % highest())
         threading.Thread(target=run, daemon=True).start()

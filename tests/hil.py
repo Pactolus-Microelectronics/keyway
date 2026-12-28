@@ -194,7 +194,7 @@ class Board:
         self.rest = b""
         for _ in range(3):  # greet() also asks up to three times if an answer is damaged
             try:
-                info = greet(self.link)
+                info = greet(self.link, lambda line: None)  # listen() has heard each voltage already
             except NoPort:  # its sentence says that Keyway goes on by itself, but this test doesn't
                 raise Trouble(self.gone) from None
             self.restarted |= self.link.booted

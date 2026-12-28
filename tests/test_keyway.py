@@ -1384,6 +1384,54 @@ class Warned(Supplied):
                     self.assertEqual((supply.high, supply.mv, supply.top, self.hub.hurry, self.hub.talked), (high, None, high, not high, 7))
         self.assertEqual(self.lines(), [])
 
+    def test_a_board_that_talks_but_does_not_hear(self):
+        """The wire at PA3 is loose, so hello gets no answer and there is no link. The warning still comes through PA2, and it counts.
+        It is the finding of the sixth review."""
+        board = self.start(1800, every=1)
+        self.shows("in range", 1800)
+        with mock.patch.object(board, "heard", lambda data: (b"", None)):
+            soon(lambda: self.hub.board.why, LONG)
+            self.mv = 2600
+            soon(lambda: self.hub.supply.high == 2600, LONG)
+            self.assertTrue(self.hub.board.why)
+            self.shows("high", None)
+            self.assertEqual(self.page.supply[-1]["end"], [])
+        self.assertEqual(json.loads(keyway.Supply.FILE.read_text()), {"high": 2600})
+
+    def test_it_does_not_hear_when_keyway_starts(self):
+        """Keyway can't start like that. The person hears about the voltage first, and the next start still knows it."""
+        with mock.patch.object(serial.Board, "heard", lambda board, data: (b"", None)), self.assertRaises(SystemExit) as e:
+            self.start(2600)
+        self.assertIn("it isn't Keyway", str(e.exception))
+        self.assertIn("Switch the 1.8 V stick off now. The highest voltage was 2,600 mV", self.said.getvalue())
+        self.assertEqual(json.loads(keyway.Supply.FILE.read_text()), {"high": 2600})
+
+    def test_the_highest_one_stays(self):
+        """After a new start of the board the peak can be lower. The alarm keeps the highest one of all, because that one can have broken the F-RAM."""
+        self.quiet_board()
+        self.says(b"~high 3100\n")
+        self.shows("high", None)
+        self.black_button()  # the board forgets it
+        self.shows("high", 1800)
+        self.says(b"~high 1950\n")
+        self.shows("high", None)
+        self.assertEqual((self.page.supply[-1]["max"], self.page.supply[-1]["high"]), (1950, 3100))
+        self.assertEqual(json.loads(keyway.Supply.FILE.read_text()), {"high": 3100})
+
+    def test_the_same_one_again_changes_nothing(self):
+        """It comes each second. The number of now stays on the page."""
+        self.quiet_board()
+        self.top = 2600
+        self.says()
+        self.shows("high", None)
+        self.hub.hurry = True
+        self.shows("high", 1800)
+        news = len(self.page.supply)
+        for _ in range(5):
+            self.says()
+        time.sleep(0.3)
+        self.assertEqual((len(self.page.supply), self.hub.supply.mv), (news, 1800))
+
     def test_a_damaged_one_makes_us_ask_soon(self):
         board = self.quiet_board()
         self.top = 2600  # the board remembers it, and noise has eaten a digit of its warning
