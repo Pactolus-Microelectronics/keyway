@@ -100,11 +100,12 @@ uint32_t kw_heal(uint8_t *c) {
     return broken | (broken & ~left) << 4 | left << 8;
 }
 static const char *typed = "speed = 1";   /* the name of the card's first profile. 0: it has none */
+static const char *fast = "speed = 6000\n";
 size_t kw_file(const uint8_t *c, uint8_t *out, size_t cap) {
     char name[40] = "";
     (void)c;
     if (typed) snprintf(name, sizeof name, "name = \"%s\"\n", typed);
-    return (size_t)snprintf((char *)out, cap, "ofp = \"0.1\"\n\n[[profile]]\n%sspeed = 6000\ncl = 38\n", name);
+    return (size_t)snprintf((char *)out, cap, "ofp = \"0.1\"\n\n[[profile]]\n%s%scl = 38\n", name, fast);
 }
 size_t kw_read(const uint8_t *c, uint8_t *out, size_t cap) { (void)c; (void)out; (void)cap; return 0; }
 static uint32_t refuse;               /* the answer of the core to a file that it doesn't like */
@@ -375,7 +376,10 @@ int main(void) {
         laptop("poke 850 00", "check", "heal"); memcpy(whole, fram + SLOT(STICK), 1024); CHECK(start_up(FOREVER) == 2 && !strcmp(big, names[i]));
         laptop("plug 1", 0, 0); CHECK(start_up(FOREVER) == 2 && !strcmp(top, "UD5-6000") && !strcmp(big, "6000"));
     }
+    typed = "ABCDEFGHIJKLMNOPQRST"; laptop("make", 0, 0); CHECK(start_up(FOREVER) == 2 && !strcmp(big, "ABCDEFGHIJKLMNOP"));     /* never more than 16, whatever the core says */
     typed = 0; laptop("make", 0, 0); CHECK(start_up(FOREVER) == 2 && !strcmp(top, "DDR5-6000") && !strcmp(big, "6000"));   /* no name: the speed stays */
+    fast = "speed = 12800\n"; laptop(0, 0, 0); CHECK(start_up(FOREVER) == 2 && !strcmp(top, "DDR5-12800") && !strcmp(big, "12800"));
+    fast = ""; CHECK(start_up(FOREVER) == 2 && !strcmp(top, "KEYWAY-DEMO") && !strcmp(big, "OK"));      /* no speed in the text */
 
     printf("main: %ld checks, %ld failed\n", checks, failed);
     return failed != 0;
