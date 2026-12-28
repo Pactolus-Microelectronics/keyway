@@ -301,7 +301,7 @@ function buildFacts(text) {
   const by = a => `${hx(card[a])} ${hx(card[a + 1])}`, t = (n, i, d) => ({ k: n, v: `${p[5 + i]} ticks`, at: [T + 2 * i, 2], m: `${by(T + 2 * i)}  is  ${big(u16(T + 2 * i))} ps\n${big(u16(T + 2 * i))} / ${ck} ps per tick = ${p[5 + i]} ticks`, d });
   const nAt = 654 + 16 * prof;
   return [x && { k: 'Name', v: p[2] || 'none stored', at: [nAt, 16], m: `${Array.from(card.subarray(nAt, nAt + 8), b => hx(b)).join(' ')} ...\none byte per letter`, d: 'The name of the profile.' },
-    { k: 'Speed', v: `${big(+p[3])} MT/s`, at: [C, 2], m: `${by(C)}  is  ${ck} ps per tick\n2,000,000 / ${ck} = ${big(Math.round(2e6 / ck))}, sold as ${big(+p[3])}`, d: 'How many transfers a second, in millions.' },
+    { k: 'Speed', v: `${big(+p[3])} MT/s`, at: [C, 2], m: `${by(C)}  is  ${ck} ps per tick\n2,000,000 / ${ck} = ${big(Math.round(2e6 / ck))}, called ${big(+p[3])}`, d: 'How many transfers a second, in millions.' },
     t('CL', 0, 'The wait for the first data.'), t('tRCD', 1, 'Opening a row.'), t('tRP', 2, 'Closing a row.'), t('tRAS', 3, 'The shortest time that a row stays open.'),
     { k: 'Voltage', v: `${(+p[9] / 1000).toFixed(2)} V`, at: [V, 1], m: `${hx(card[V])}  is  ${card[V] >> 5} V + ${card[V] & 31} x 0.05 V\n= ${((card[V] >> 5) + (card[V] & 31) * .05).toFixed(2)} V`, d: 'What the memory chips get.' },
     x && e && { k: 'In EXPO', v: x.slice(3, 10).join() === e.slice(3, 10).join() ? 'the same numbers' : 'different', at: [842 + 40 * prof, 24], m: `The same settings, written again\nin AMD's order.`, d: 'This second copy is what heals a damaged card.' }].filter(Boolean);
@@ -598,7 +598,7 @@ async function showFile(a, mine) {
   if (!a.text) { go('file'); return say('No file from this card', 'It has no fast profile, or a block is damaged. Heal it first.'); }
   const stays = !setFile(a.text, mine); orig = null; go('file');
   const n = a.text.split('\n').filter(Boolean).length, u = (a.text.split('[[unknown]]').slice(1).join('').match(/0x/g) || []).length;
-  say(`This card in ${n} lines`, (u ? `${u} byte${u > 1 ? 's' : ''} of 320 had no key that describes them, so the file lists them openly as unknown.` : 'Plain numbers that anyone can read, change and share.') + (stays ? ' The box still shows the text that you typed.' : ''));
+  say(`This card in ${n} lines`, (u ? `${u} byte${u > 1 ? 's' : ''} of 320 had no key that describes them, so the file lists them openly as unknown.` : 'Plain numbers that anyone can read, change and share.') + (stays ? ' The text field still shows the text that you typed.' : ''));
 }
 
 /* ------------------------------------------------ act 6: make */

@@ -156,6 +156,9 @@ list of repairs.
 - **Not tested:** the played stick, a second board, a run of more than 30 minutes on the real board, and a supply
   that is really too high.
   No PC has started with a card made here.
+- Keyway doesn't know XMP profile 3 and the two user profiles. It calls a healthy card with XMP profile 3 damaged, and
+  healing deletes that profile. It doesn't tell you about a user profile in bytes 960 to 1023. None of the six real
+  cards that we have holds one of these.
 - In the emulator the F-RAM is ordinary memory, and the lights do nothing.
 
 ## Licences
