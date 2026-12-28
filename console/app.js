@@ -25,7 +25,7 @@ const net = (path, options) => fetch(path, { ...options, signal: off.signal });
 /* A browser opens only six connections to one address, for all its tabs together. So keyway.py lets four pages be awake, and with a fifth one
    the oldest one sleeps. It must not show an old state as if it were live, and a click that still waits must never be sent later. */
 function sleep(es) {
-  es.close(); off.abort(); clearTimeout(later); band = null; $('alarm').replaceChildren();
+  es.close(); off.abort(); clearTimeout(later); clearTimeout(missing); band = null; $('alarm').replaceChildren();
   document.body.className = 'asleep'; document.title = 'Asleep: ' + document.title;
 }
 let kind = 'practice', bridge = false, sim = new PracticeBoard(KW_CORE, KW_CARDS), real = [];
@@ -177,25 +177,34 @@ const millivolt = mv => `${big(mv)} mV${mv > 2800 ? ' or more' : ''}`;    // the
 /* Above 1,890 mV the F-RAM can break. Its supply is the 1.8 V stick and not USB, so that goes off first. This stands above everything, in
    every act. keyway.py asks the board and tells every page what it knows (class Supply). No reading ends the order, because a loose
    contact makes a high voltage look low. Only a person ends it, who has measured. */
-let band = null; // the last message about it, while the order stands here
+let band = null, missing; // the last message about it, while the order stands here
 const page = (path, body) => net(path, { method: 'POST', body, headers: { 'X-Page': ME } }).catch(() => {}); // without a link, the next stream brings the news
-const order = el('b'), details = el('span'), measured = el('button', 'b', 'I measured at the F-RAM\u2019s own contacts, and it is between 1.71 and 1.89 V'); measured.onclick = () => page('/api/measured');
-function supply(m) {
-  if (m.supply !== 'high' && band && m.run !== band.run) { page('/api/high', String(band.high)); m = { ...m, supply: 'high', high: band.high, free: false, run: band.run }; } // keyway.py has started again, and it doesn't know of the order
-  band = m.supply === 'high' ? m : null;
-  const now = m.mv > 1890, b = !band ? '' : now ? 'Switch the 1.8 V stick off now.' : `The 1.8 V stick was too high: ${millivolt(m.high)}.`;
-  const t = !band ? '' : now ? ` The board measures ${millivolt(m.mv)}, and above 2,400 mV the F-RAM can break. Pulling USB does not help, because the stick feeds the F-RAM. Switch the stick off first. Then unplug USB, set the stick to 1.8 V, and measure it before you use it again.`
-    : ` ${m.mv === null ? 'Now there is no number from the board' : `Now the board reads ${millivolt(m.mv)}`}. A loose contact can make a high voltage look low, so only the multimeter at the F-RAM\u2019s own contacts can tell. Switch the stick off first. Then unplug USB, set the stick to 1.8 V, and measure there.`;
-  const news = order.textContent !== b, parts = !band ? [] : m.free ? [order, details, measured] : [order, details];
-  order.textContent = b; details.textContent = t; // in place: a supply is never quite still, and a new button would take the click or the focus away
-  if (parts.length !== $('alarm').childNodes.length) $('alarm').replaceChildren(...parts);
+const order = el('b'), details = el('span'), ends = Object.entries({ measured: 'I measured at the F-RAM\u2019s own contacts, and it is between 1.71 and 1.89 V', none: 'No F-RAM is connected to this board', off: 'The 1.8 V stick is switched off' })
+  .map(([name, t]) => { const b = el('button', 'b', t); b.name = name; b.hidden = true; b.onclick = () => page('/api/alarm', name); return b; });
+order.setAttribute('role', 'alert'); $('alarm').append(order); // it is always there, but empty. And only the order is an alert: a screen reader would read each new number aloud
+/* What to do about the locks and the supply of the F-RAM. While the order stands, only the order says what to do, and style.css hides this. */
+const advice = t => el('span', 'advice', t);
+function supply(m, late) {
+  clearTimeout(missing);
+  // After one damaged answer the next one comes in a second. The button stays so long under the finger of the person, and keyway.py refuses it meanwhile.
+  if (!late && band && m.supply === 'high' && (m.mv === null || m.max === null) && $('alarm').contains(document.activeElement)) { missing = setTimeout(supply, 2000, m, true); return; }
+  band = m.supply === 'high' ? m : null; document.body.classList.toggle('alarm', !!band);
+  const news = band && !order.textContent, high = m.high ? `The highest was ${millivolt(m.high)}` : 'The highest number is lost';
+  const now = m.mv === null ? 'There is no number from the board now.' : m.mv ? `Now the board reads ${millivolt(m.mv)}.` : 'Now it is not measured.', danger = `${high}, and above 2,400 mV the F-RAM can break.`;
+  if (news) { order.textContent = 'Switch the 1.8 V stick off now.'; $('alarm').append(details, ...ends); }
+  if (!band) { if (order.textContent) { order.textContent = ''; $('alarm').replaceChildren(order); } return; }
+  details.textContent = m.end.includes('off') ? ` ${danger} This is not the real board, so the order comes back when that one is connected. `
+    : m.end.length ? ` ${now} ${high}. A loose contact can make a high voltage look low, so only the multimeter at the F-RAM\u2019s own contacts can tell. Switch the stick off first. Then unplug USB, set the stick to 1.8 V, and measure there. `
+    : ` ${now} ${danger} Pulling USB does not help, because the stick feeds the F-RAM. Switch the stick off first. Then unplug USB, set the stick to 1.8 V, and measure it at the F-RAM\u2019s own contacts. ${m.max > 1890 ? 'Then press the black button. After that,' : 'When the board reads a good voltage,'} the button that ends this alarm appears here.`;
+  for (const e of ends) e.hidden = !m.end.includes(e.name); // in place: a new button would take the click or the focus away
   const r = $('alarm').getBoundingClientRect(), q = $('tools').getBoundingClientRect();
-  if (band && news && q.top < r.bottom && q.bottom > r.top) scrollBy(0, q.top - r.bottom - 8); // the band has just come over the buttons of the act
+  if (news && q.top < r.bottom && q.bottom > r.top) scrollBy(0, q.top - r.bottom - 8); // the band has just come over the buttons of the act
 }
 /* The board says once that it has given the F-RAM up: in somebody's act, or in its answer to keyway.py. The words of an act stay, and this follows them. */
 function gaveUp() {
-  const title = $('say').textContent, quiet = !busy, t = ['The F-RAM is out of use now', 'Its supply or its answers were not good, so ordinary memory stands in for it. Measure at the F-RAM\u2019s own contacts with the multimeter. If it is between 1.71 and 1.89 V there, press the black button: the board starts again, and the F-RAM is back.'];
-  setTimeout(() => queueUp(() => quiet && $('say').textContent === title ? say(...t) : $('sub').append(` ${t[0]}. ${t[1]}`)), 500);
+  const title = $('say').textContent, quiet = !busy, t = ['The F-RAM is out of use now', 'Its supply or its answers were not good, so ordinary memory stands in for it.'];
+  const what = ' Measure at the F-RAM\u2019s own contacts with the multimeter. If it is between 1.71 and 1.89 V there, press the black button: the board starts again, and the F-RAM is back.';
+  setTimeout(() => queueUp(() => { if (quiet && $('say').textContent === title) say(...t); else $('sub').append(` ${t[0]}. ${t[1]}`); $('sub').append(advice(what)); }), 500);
 }
 const COMMANDS = { hello: 'Who are you?', map: 'Which cards do you hold?', dump: 'Send me the bytes', plug: 'Put this card on the stick', read: 'Decode the card', check: 'Check all four blocks', heal: 'Heal what you can', poke: 'Break one byte', src: 'Send one line of the file', write: 'Write both formats', file: 'Read the card as a file', make: 'Make a new card', test: 'Show that lights, sound and button work' };
 const logCmd = (c, from) => log((COMMANDS[c.split(' ')[0]] || c) + (from === 'script' ? ' (script)' : ''), '> ' + c, [5, 11], ['laptop', 'usart', 'cpu'], 'cmd');
@@ -266,9 +275,9 @@ const connect = () => queueUp(async () => {
   for (const i of [0, 1, 2, 3, 4, 5, 6, 7, 9]) { thumbs[i] = await fetchCard(i); drawChip(); await wait(90); }
   const c = await fetchCard(); await take(c, origin && sameCard(c)); drawChip(); // the same card again: the page still knows how it was
   const real = Object.keys(slots).filter(i => i < 7).length;
-  say(`${real + (slots[7] ? 6 : 5)}${realFram() ? ' of 2,048' : ''} places are in use`, `The ${realFram() ? 'F-RAM' : 'board'} holds ${real} real RAM card${real > 1 ? 's' : ''},${slots[7] ? ' a card made here,' : ''} the card that is on the stick now, a repair log, a list with a second copy, and a test pattern.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : '') + (!realFram() ? ' Ordinary memory stands in for the F-RAM here, so nothing stays without power.' : h.new ? ' At this start the board wrote all of it anew. If somebody had made a card before, it is gone, and so is the old repair log.' : '') + locked(h)
-    + (!h.mv ? '' : h.mv < 1710 ? ` Pin PC1 measures ${millivolt(h.mv)}, and that is too low. A loose contact can also make a high voltage look low, so measure with the multimeter before you turn anything.`
-    : h.mv > 1890 ? ` Pin PC1 measures ${millivolt(h.mv)}, but the F-RAM needs 1,710 to 1,890.` : ` Pin PC1 measures ${millivolt(h.mv)}. The F-RAM needs 1,710 to 1,890.`));
+  say(`${real + (slots[7] ? 6 : 5)}${realFram() ? ' of 2,048' : ''} places are in use`, `The ${realFram() ? 'F-RAM' : 'board'} holds ${real} real RAM card${real > 1 ? 's' : ''},${slots[7] ? ' a card made here,' : ''} the card that is on the stick now, a repair log, a list with a second copy, and a test pattern.` + (kind === 'emulated' ? ` The processor answered: ${h.cpu}, a Cortex-M4.` : '') + (!realFram() ? ' Ordinary memory stands in for the F-RAM here, so nothing stays without power.' : h.new ? ' At this start the board wrote all of it anew. If somebody had made a card before, it is gone, and so is the old repair log.' : ''));
+  $('sub').append(advice(locked(h) + (!h.mv ? '' : h.mv < 1710 ? ` Pin PC1 measures ${millivolt(h.mv)}, and that is too low. A loose contact can also make a high voltage look low, so measure with the multimeter before you turn anything.`
+    : h.mv > 1890 ? ` Pin PC1 measures ${millivolt(h.mv)}, but the F-RAM needs 1,710 to 1,890.` : ` Pin PC1 measures ${millivolt(h.mv)}. The F-RAM needs 1,710 to 1,890.`)));
 });
 async function take(c, keep) { card = c; orig = null; if (!keep) { ref = c.slice(); another(c); } state = [0, 0, 0, 0]; if (document.querySelector('.rows')) rowsPaint(); }
 

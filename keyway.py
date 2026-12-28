@@ -241,9 +241,10 @@ class Wire:
 
     def __init__(self, hub, kind, connect):
         self.hub, self.kind, self.connect, self.why, self.count = hub, kind, connect, None, None
+        hub.real = kind == "real"
         self.over, self.quiet = False, 0
         self.link = connect()
-        hub.supply.reading(greet(self.link))
+        self.meet(greet(self.link))
         self.listener = threading.Thread(target=self.listen, daemon=True)
         self.listener.start()
         threading.Thread(target=self.watch, daemon=True).start()
@@ -251,6 +252,10 @@ class Wire:
     @property
     def name(self):
         return self.link.name
+
+    def meet(self, hello):
+        self.hub.fw = str(hello.get("fw"))
+        self.hub.reading(hello)
 
     def send(self, line):
         link = self.link
@@ -328,7 +333,7 @@ class Wire:
             if not self.count and self.kind == "real" and link.booted:
                 self.count = "restarts"
             self.link, self.why = link, None
-            self.hub.supply.reading(hello)
+            self.meet(hello)
             return self.hub.back(self.name, self.count)
 
 
@@ -354,50 +359,93 @@ class Stream(queue.Queue):
 
 class Supply:
     """What we know about the 1.8 V of the F-RAM. Above 1,890 mV it can break. The multimeter is the real protection, not this:
-    a loose contact can make a real 2,600 mV look like 1,409. So one high reading sets the alarm, and no reading ends it. Only a
+    a loose contact can make a real 2,600 mV look like 1,409. So one high number sets the alarm, and no number ends it. Only a
     person does, who has measured at the F-RAM's own contacts. For the same reason a number below 1,710 is as good as none: unknown.
     Every page gets each change as a message, and the state of now as its first one."""
 
     LOW, HIGH = 1710, 1890
+    MOST = 3600  # the board never says more, because its own supply is 3.6 V at most (firmware/rail.c, with the source). A higher number is damage on the wire
+    FILE = HERE / ".keyway-alarm.json"  # as long as it is there, the alarm stands, also when Keyway starts again
 
     def __init__(self, hub):
         self.hub, self.changing = hub, threading.Lock()
-        self.mv = None  # the present reading. None: there is no number since the last trouble
-        self.high = 0  # the highest reading of this alarm, or 0
-        self.run = f"{random.getrandbits(48):x}"  # a page sees by this that keyway.py has started again and knows nothing of an alarm
+        self.mv = None  # what the board measures now. None: there is no good number since the last trouble
+        self.top = None  # the highest one since the board's start, in the same way. A board with an older firmware doesn't say it
+        self.typed = None  # the voltage that a person has typed for the F-RAM. 0: nobody has
+        self.high = self.saved()  # the highest number of this alarm, 0 if it is lost, and None if there is no alarm
+        self.away = False  # without a real board, somebody has put the alarm away until the next start
+        self.told = False
+
+    def saved(self):
+        try:
+            high = json.loads(self.FILE.read_text("utf-8"))["high"]
+            return high if type(high) is int and self.HIGH < high <= self.MOST else 0
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, LookupError, TypeError, RecursionError):
+            return 0  # a damaged file is an alarm too
+
+    def save(self):
+        try:
+            if self.high is None:
+                self.FILE.unlink(missing_ok=True)
+            else:
+                self.FILE.write_text(json.dumps({"high": self.high}), "utf-8")
+        except OSError:
+            if self.high is None:
+                self.hub.say(f"The alarm is over, but {self.FILE} can't be deleted. Delete it, or the alarm is back at the next start.")
+            elif not self.told:
+                self.told = True
+                self.hub.say("The alarm can't be saved here, so don't close this window.")
 
     def message(self):
-        state = "high" if self.high else "in range" if self.mv is not None and self.LOW <= self.mv <= self.HIGH else "unknown"
-        return {"supply": state, "mv": self.mv, "high": self.high, "free": self.free(), "run": self.run}
+        state = "high" if self.high is not None and not self.away else "in range" if self.mv is not None and self.LOW <= self.mv <= self.HIGH else "unknown"
+        return {"supply": state, "mv": self.mv, "max": self.top, "high": self.high, "end": self.buttons() if state == "high" else []}
 
-    def free(self):
-        """May a person end the alarm now? No number isn't a good number. But if the page plays the board, none will ever come."""
-        practice = self.hub.board is not None and self.hub.board.kind == "practice"
-        return practice if self.mv is None else self.mv <= self.HIGH
+    def good(self):
+        """Are both numbers there, and is none of them too high?"""
+        return None not in (self.mv, self.top) and max(self.mv, self.top) <= self.HIGH
 
-    def change(self, mv, high):
-        before, self.mv, self.high = self.message(), mv, high
-        if self.message() != before:
-            self.hub.tell(self.message())
+    def buttons(self):
+        """What a person can say now about the alarm. "none": no F-RAM is connected. On a bare board, a damp finger at pin PC1 is enough for an alarm."""
+        if not self.hub.real:
+            return ["off"]
+        return [] if not self.good() else ["measured", "none"] if self.typed == 0 else ["measured"]
+
+    @contextlib.contextmanager
+    def change(self):
+        """The pages hear what is new, and after that the file follows. A slow disk must not hold back the news."""
+        with self.changing:
+            before, high = self.message(), self.high
+            yield
+            if self.message() != before:
+                self.hub.tell(self.message())
+            if self.high != high:
+                self.save()
 
     def reading(self, answer):
-        """answer: what the board says to hello, or None if there is no valid answer."""
-        mv = answer.get("mv") if answer else None
-        mv = mv if type(mv) is int and 0 <= mv < 10_000 else None
-        with self.changing:
-            self.change(mv, max(self.high, mv or 0) if self.high or (mv or 0) > self.HIGH else 0)
+        """answer: what the board says to hello, or None if there is no valid answer. Each good number can set the alarm, also if
+        the other one is damaged. Returns if all of it was whole. Only a real board measures anything."""
+        if not self.hub.real:
+            return True
+        answer = answer or {}
+        mv, top = (v if type(v) is int and 0 <= v <= self.MOST else None for v in (answer.get("mv"), answer.get("max", answer.get("mv"))))
+        highest = max(mv or 0, top or 0)
+        with self.change():
+            self.mv, self.top, self.typed = mv, top, answer.get("typed")
+            if highest > max(self.high or 0, self.HIGH):
+                self.high = highest
+        return None not in (mv, top)
 
-    def remember(self, high):
-        """An open page knows of an alarm from before keyway.py started again."""
-        with self.changing:
-            self.change(self.mv, max(self.high, high))
-
-    def measured(self):
-        """A person says: I have measured, and it is between 1.71 and 1.89 V. Returns False if that can't be."""
-        with self.changing:
-            if not self.free():
+    def press(self, button):
+        """A person presses this button of the alarm. Returns False if it isn't there now."""
+        with self.change():
+            if button not in self.message()["end"]:
                 return False
-            self.change(self.mv, 0)
+            if button == "off":
+                self.away = True
+            else:
+                self.high = None
             return True
 
 
@@ -406,6 +454,9 @@ class Hub:
 
     EVERY = 4  # seconds between two questions for the voltage
     QUIET = 1  # so long nobody has said anything
+    LATEST = 30  # after so long we ask also if somebody always says something. It takes 0.02 s
+    PRESS = 2  # so long the blue button can be silent in the middle of its work. The slowest answer takes a quarter of a second
+    TRIES = 3  # so often we ask again at once after a damaged answer
     ACT = 20  # so long an act of a page can be silent. Then the page is gone
     TABS = 4  # A browser opens six connections to one address, for all its tabs together, and each page holds one for ever: its stream.
     # With six pages, no button worked any more in any of them, and a click could be sent much later.
@@ -413,11 +464,15 @@ class Hub:
     def __init__(self, port):
         self.port, self.pages, self.answers, self.lock, self.board = port, [], queue.Queue(), threading.Lock(), None
         self.counts = {"reconnects": 0, "restarts": 0}
-        self.pressed = False  # the next JSON line belongs to the blue button
+        self.pressed = False  # or the time of the last whole line of a press. The next JSON line belongs to the blue button
         self.presses = 0  # commands of the blue button. A short press sends two: plug and check
         self.window = queue.Queue()
         threading.Thread(target=self.print_all, daemon=True).start()
+        self.real = False  # is it a real board, and not the emulator or the page?
+        self.fw = ""  # the name of its firmware
         self.supply = Supply(self)
+        self.tries, self.hurry = self.TRIES, False  # hurry: the next question doesn't wait for its time
+        self.error = ""  # the last one in our own code
         self.mine = None  # the ends of the answers to our own question, while we wait for them
         self.command = ""  # the one that somebody waits for
         self.asleep = set()  # the pages that must be quiet, because newer ones are open. They wake up only when somebody loads them again
@@ -455,6 +510,13 @@ class Hub:
         for q in list(self.pages):
             q.put(message)
 
+    def reading(self, answer):
+        """After a damaged one we ask again at once, but not for ever: a board can always send the same nonsense."""
+        if self.supply.reading(answer):
+            self.tries, self.hurry = self.TRIES, False
+        elif self.tries:
+            self.tries, self.hurry = self.tries - 1, True
+
     def answered(self, line, page=None):
         """Is it a whole answer? Then the pages get their message, and ask gets the answer. If not, ask gets an error, at once.
         The pages come first: they must hear this answer before the next command."""
@@ -463,10 +525,11 @@ class Hub:
             if page:
                 self.tell(page)
                 if answer.get("r") == "hello":
-                    self.supply.reading(answer)
+                    self.fw = str(answer.get("fw"))
+                    self.reading(answer)
         except (ValueError, RecursionError):
             if self.command == "hello":
-                self.supply.reading(None)
+                self.reading(None)
             answer = {"r": "err", "m": "The board sent a broken line: try that again.", "lost": None}
         self.answers.put(answer)
 
@@ -477,13 +540,15 @@ class Hub:
         clean = line if line.isprintable() and line.isascii() else ""
         if clean == "~fram lost":  # is it the voltage? We ask as soon as nobody talks
             self.supply.reading(None)
-            self.asked = 0
+            self.hurry = True
         elif (mine := self.mine) and not self.pressed and not line.startswith("~press "):  # once: the question can end at any moment
             return self.answer_to_us(clean, mine)
         self.talked = time.monotonic()
         if line.startswith("~press "):
-            self.pressed = True
+            self.pressed = self.talked
             self.presses += 1
+        elif self.pressed and clean[:1] == "~":  # only a whole line, so garbage can't keep a press alive
+            self.pressed = self.talked
         if line[:1] == "{" and self.pressed:
             self.pressed = False
             try:
@@ -502,30 +567,46 @@ class Hub:
         with contextlib.suppress(ValueError, RecursionError):
             answer = json.loads(line) if line[:1] == "{" else {}
             if answer.get("r") == "hello":
-                self.valid = answer
+                self.valid = True
+                self.reading(answer)  # at once: the end of this answer may never come
 
     def free(self):
         """Is this a moment in which our question disturbs nobody?"""
         now = time.monotonic()
-        return (now - self.asked > self.EVERY and now - self.talked > self.QUIET and not self.pressed and not self.board.why
+        quiet = now - self.talked > self.QUIET or now - self.asked > self.LATEST
+        return ((self.hurry or now - self.asked > self.EVERY) and quiet and not self.pressed and not self.board.why
+                and self.fw.startswith("keyway")  # the test program for the wires never sends ~irq, so it would look silent
                 and all(now - t > self.ACT for t in list(self.acts.values())))
 
     def watch_supply(self):
         """Asks the real board for its voltage, again and again, as long as Keyway runs."""
         while not getattr(self.board, "over", False):
             time.sleep(min(0.2, self.EVERY))
-            if self.board and self.board.kind == "real" and self.lock.acquire(blocking=False):  # if somebody has it, it isn't our moment
-                try:
-                    if self.free():
-                        self.question()
-                finally:
-                    self.lock.release()
+            try:
+                self.look()
+            except Exception as e:  # a mistake of ours. Nobody would notice that the questions have ended, so they go on
+                self.asked, self.hurry = time.monotonic(), False
+                if self.error != repr(e):
+                    self.error = repr(e)
+                    self.say(f"The question for the voltage has an error: {self.error}")
+                self.supply.reading(None)
+
+    def look(self):
+        if (pressed := self.pressed) and time.monotonic() - pressed > self.PRESS:  # noise has eaten its end, and each page waits for that too
+            self.pressed = False
+            self.tell({"line": '{"r":"err","m":"noise"}'})
+        if self.board and self.real and self.lock.acquire(blocking=False):  # if somebody has it, it isn't our moment
+            try:
+                if self.free():
+                    self.question()
+            finally:
+                self.lock.release()
 
     def question(self):
         """One hello of our own. The board answers it in about 0.02 s, and whoever wants to talk now waits so long.
         If noise has eaten the end of our line, the board waits for it. So an empty line follows after 0.5 s, and it ends the half one.
         After the usual patience the board is silent for everybody. Then the link opens again: a late answer must not reach somebody else."""
-        self.valid, self.mine, self.asked = None, queue.Queue(), time.monotonic()
+        self.valid, self.mine, self.asked, self.hurry = False, queue.Queue(), time.monotonic(), False
         try:
             self.board.send("hello")
             try:
@@ -534,9 +615,9 @@ class Hub:
                 self.board.send("")
                 self.mine.get(timeout=self.board.PATIENCE)
                 with contextlib.suppress(queue.Empty):
-                    self.mine.get(timeout=0.2)  # the board was only slow, so there are two answers
-            if not self.board.why:
-                self.supply.reading(self.valid)
+                    self.mine.get(timeout=1)  # the board was only slow, so there are two answers
+            if not self.valid and not self.board.why:
+                self.reading(None)
         except queue.Empty:
             self.board.drop(SILENT)
         finally:
@@ -705,18 +786,13 @@ def site(hub, port):
                 lines = [x.rstrip()[:470] for x in body.splitlines() if x.strip()] or [""]
                 source = page if self.headers.get("Origin") else "script"
                 return self.give(200, json.dumps(hub.ask(lines, source)).encode())
-            if self.path in ("/api/rest", "/api/measured", "/api/high") and not self.headers.get("Origin"):
+            if self.path in ("/api/rest", "/api/alarm") and not self.headers.get("Origin"):
                 return self.refuse()  # only a page has a person in front of it
             if self.path == "/api/rest":  # the page has finished its act
                 hub.acts.pop(page, None)
                 return self.give(200, b"{}")
-            if self.path == "/api/measured":
-                return self.give(200, b'{"r":"measured"}' if page not in hub.asleep and hub.supply.measured() else b'{"r":"err"}')
-            if self.path == "/api/high":
-                if not (body.isascii() and body.isdigit() and Supply.HIGH < int(body) < 10_000):
-                    return self.give(400, b"{}")
-                hub.supply.remember(int(body))
-                return self.give(200, b"{}")
+            if self.path == "/api/alarm":  # the body says which button
+                return self.give(200, b'{"r":"ended"}' if page not in hub.asleep and hub.supply.press(body) else b'{"r":"err"}')
             if self.path == "/api/answer" and hub.board.kind == "practice":
                 hub.answered(body)
                 return self.give(200, b"{}")

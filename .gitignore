@@ -10,3 +10,5 @@ console/cards-private.js
 *_test
 *_test.exe
 oled-*.pbm
+# keyway.py writes it when the 1.8 V of the F-RAM was too high, and a person deletes it with a button on the page.
+.keyway-alarm.json

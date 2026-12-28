@@ -5,6 +5,7 @@ the bytes are there or the time is over, and a pulled cable raises SerialExcepti
 (console/sim.js) answers. The variable KW_FAKE describes the ports for a test in another process, for
 example "COM3=bluetooth COM5=cp2102 COM7=busy"; "missing" stands for a computer without pyserial.
 """
+import json
 import os
 import pathlib
 import subprocess
@@ -17,6 +18,23 @@ if os.environ.get("KW_FAKE") == "missing":
 
 class SerialException(IOError):
     pass
+
+
+def hello(out, **fields):
+    """Changes these fields in the answer to hello. max=None is a board with an older firmware, which has no such field.
+    A change that finds nothing would test nothing, so that is an error."""
+    lines = out.split(b"\n")
+    at = next(i for i, line in enumerate(lines) if line.startswith(b'{"r":"hello"'))
+    old, new = json.loads(lines[at]), {}
+    fields.setdefault("max", old.get("max"))
+    assert not {*fields} - {*old, "max"}, f"hello has no {fields}"
+    for name in old:
+        if name != "max":
+            new[name] = fields.get(name, old[name])
+        if name == "mv" and fields["max"] is not None:
+            new["max"] = fields["max"]  # right after mv, as the firmware sends it
+    lines[at] = json.dumps(new, separators=(",", ":")).encode()
+    return b"\n".join(lines)
 
 
 class Board:
@@ -107,7 +125,7 @@ class Serial:
         if kind == "busy" or name in world.open:
             raise SerialException(f"could not open port '{name}': PermissionError(13, 'Access is denied.', None, 5)")
         self.name, self.kind, self.timeout, self.gone, self.waiting = name, kind, timeout, False, b""
-        self.cut, self.news = False, threading.Condition()
+        self.cut, self.news, self.closed = False, threading.Condition(), False
         world.open[name] = self
         if kind == "cp2102" and not world.board:
             world.board = Board()
@@ -118,6 +136,8 @@ class Serial:
             world.free.wait(60)
 
     def check(self):
+        if self.closed:
+            raise SerialException("Attempting to use a port that is not open")
         if self.gone:
             raise SerialException("ClearCommError failed (PermissionError(13, 'The device does not recognize the command.', None, 22))")
 
@@ -164,5 +184,6 @@ class Serial:
 
     def close(self):
         self.hang("close")
+        self.closed = True
         if world.open.get(self.name) is self:
             del world.open[self.name]

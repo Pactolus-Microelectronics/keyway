@@ -19,7 +19,7 @@ static uint8_t memory[16 * 1024];
 static uint32_t id;              /* the last answer, also a wrong one. 0: nobody asked, or nobody answered */
 static int real;                 /* the F-RAM holds the cards */
 static int open;                 /* the pins are ours, and the level shifter is on */
-static uint32_t gaps;            /* how often we had to let go of the pins */
+static uint32_t gaps;            /* how often we had to let go of the pins, or got a wrong ID */
 
 /* TWO LOCKS, and the pins open only when both are open.
    1. A person has measured the supply at the F-RAM with a multimeter on that day, and has typed the
@@ -74,11 +74,11 @@ static int supply_stays(void) {
     return 0;
 }
 
-/* Takes the pins and looks who is there. The chip may still be unlocked, from a write that the reset
-   button has cut off, so we lock it first of all. */
+/* Takes the pins and looks who is there, twice if need be: one wrong bit isn't a missing chip. The chip may
+   still be unlocked, from a write that the reset button has cut off, so we lock it first of all. */
 static int hello(void) {
     fram_pins(1);
-    open = answers();
+    open = answers() || answers();
     if (open) one(WRDI); else fram_pins(0);
     return open;
 }
@@ -88,7 +88,9 @@ static int hello(void) {
 static int ready(void) {
     if (!real) return 0;
     if (open && supply_ok()) {
-        if (!answers()) give_up();              /* a loose wire */
+        if (answers()) return 1;
+        gaps++;                                 /* one wrong bit, or a loose wire? The access around us starts again: see THE RULE below */
+        if (!answers()) give_up();              /* at once, so a supply that was gone for a moment has no time to come back unseen */
         return real;
     }
     let_go();
@@ -129,9 +131,9 @@ void fram_start(void) {
 }
 void fram_idle(void) {
     static uint32_t last;
-    if (!open || millis() - last < 100) return;
+    if (!rail_ok(FRAM_HAND_MV) || millis() - last < 100) return;
     last = millis();
-    if (!supply_ok()) let_go();
+    if (!supply_ok() && open) let_go();         /* with closed pins too: rail_max() must hear of a voltage that is too high */
 }
 int fram_real(void) { return real; }
 uint32_t fram_id(void) { ready(); return id; }

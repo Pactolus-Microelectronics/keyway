@@ -98,7 +98,7 @@ static int convert(uint32_t channel) {
    the pin, then analog mode and read at once. No interrupt may come between these two, an open pin would
    drift. That takes about 6 us.
    Then back to input mode, because in analog mode the pin isn't 5 V tolerant (8.3.12). That makes a mixed-up
-   wire less dangerous, not harmless: we measure at every start. A resistor in the wire helps more. */
+   wire less dangerous, not harmless: with a typed voltage we measure ten times a second. A resistor in the wire helps more. */
 static int convert_pin(void) {
     PAUSE(25);                                /* 50 kOhm and 100 pF are 5 us. More than that is reserve, and it spreads
                                                  the 16 readings over half a millisecond, so that a swing shows */
@@ -145,8 +145,14 @@ static int measure(uint32_t pull, uint32_t *mv) {
    How long? By counting the machine code at 16 MHz: one reading of the pin takes 570 to 920 cycles, most of them
    for the pull resistor, and one of VREFINT 290 to 320. With 16 of each, the arithmetic and the SysTick
    interrupt, that is 0.9 to 1.4 ms for a wrong voltage, and 1.8 to 2.8 ms for a good one. Without a steady voltage
-   it's about 4 ms, and with a bad contact up to 9 ms. If the ADC never answers, less than 0.1 ms. */
-static uint32_t last_mv;
+   it's about 4 ms, and with a bad contact up to 9 ms. If the ADC never answers, less than 0.1 ms.
+
+   With a typed voltage, fram_idle() does this every 100 ms, also in the middle of a long answer. A card needs 0.2 s to the
+   laptop, so there are two at most in it, and each one makes it 2 to 3 ms longer, or up to 9 with a bad contact.
+   No byte from the laptop gets lost: the interrupts are off for about 6 us at a time, and the ring in uart.c is full only
+   after 22 ms. A line of up to 254 letters fits into it, however long we are away, and the laptop sends the next line only
+   after our answer. */
+static uint32_t last_mv, max_mv;
 static int ready;
 uint32_t rail_mv(void) {
     if (!ready) return 0;
@@ -157,9 +163,15 @@ uint32_t rail_mv(void) {
         last_mv = rail_ok(down) ? rail_both(down, up) : down;
     }
     change(GPIOC(PUPDR), 3u << 2, 0);         /* the resistors are on only while we measure */
+    if (last_mv > max_mv) max_mv = last_mv;
     return last_mv;
 }
 uint32_t rail_last(void) { return last_mv; }
+/* With a typed voltage, fram_idle() measures between two questions of the laptop. Without this, a voltage that is too high
+   for a second would stay our secret. "Since the start" can't get lost with an answer, but only the black button ends it.
+   Only results count. A voltage above RAIL_MAX is one after the first measurement already, with the pull-down. If only
+   the pull-up shows a high one, the result is 0: that can come from our own resistor, behind a bad contact. */
+uint32_t rail_max(void) { return max_mv; }
 
 /* ---- the small screen ---- */
 /* Only oled_step() calls this, and only board_idle() calls that: from main.c's loop, never from an interrupt,

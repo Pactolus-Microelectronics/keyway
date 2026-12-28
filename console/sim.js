@@ -24,7 +24,7 @@ class PracticeBoard {
       return [c, card[at + n - 2] | card[at + n - 1] << 8];
     });
     const [cmd, ...rest] = line.split(' '), arg = +rest[0] & 15;
-    if (cmd === 'hello') say('{"r":"hello","fw":"keyway 0.1","cpu":"00000000","fram":"00000000","mv":0,"typed":0,"new":1,"real":[]}');
+    if (cmd === 'hello') say('{"r":"hello","fw":"keyway 0.1","cpu":"00000000","fram":"00000000","mv":0,"max":0,"typed":0,"new":1,"real":[]}');
     else if (cmd === 'map') {
       const s = [];
       for (let i = 1; i <= 8; i++) { const n = String.fromCharCode(...fram.subarray(i * 1024 + 521, i * 1024 + 551)).split('\0')[0]; if (n) s.push(`[${i},"${n.replace(/ +$/, "").replace(/[^ !#-\[\]-~]/g, "?")}"]`); }

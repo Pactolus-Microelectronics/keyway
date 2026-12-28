@@ -146,7 +146,7 @@ static void test_real(void) {
     last = 3000;                             /* also a wrong voltage is a real measurement */
     CHECK(!strcmp(board_real(), want[2]));
     last = 0;
-    CHECK(!ui_real_void() && !rail_last_void() && !board_rail_mv());   /* without that driver nothing is real */
+    CHECK(!ui_real_void() && !rail_last_void() && !board_rail_mv() && !rail_max());   /* without that driver nothing is real */
 }
 
 int main(void) {
