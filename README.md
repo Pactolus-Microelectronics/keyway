@@ -150,7 +150,10 @@ list of repairs.
   500 healed blocks of 500, in 161 seconds. A card made there was still in the F-RAM after both USB cables had been out:
   all 8,192 bytes of the eight card places were the same. In the self-test a person saw the lights, the button and the
   small screen do what they should.
-- **Not tested:** the played stick, a second board, a run of more than three minutes on the real board, and a supply
+- The whole show again and again on the same board and the same day, `python keyway.py rehearse` for 30 minutes: 358 shows,
+  29,714 commands, 0 errors, 0 reconnects and 0 restarts. The F-RAM's supply was between 1,800 and 1,805 mV each time that
+  the board said it (414 times).
+- **Not tested:** the played stick, a second board, a run of more than 30 minutes on the real board, and a supply
   that is really too high.
   No PC has started with a card made here.
 - In the emulator the F-RAM is ordinary memory, and the lights do nothing.
