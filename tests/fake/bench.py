@@ -3,6 +3,7 @@
   real 5,8,11,12      from now on the board lists these weeks as real
   mv 2600 1800        from now on the board measures 2,600 mV, and somebody has typed 1,800. It remembers the highest one until it starts again
   old                 the board has an older firmware, which doesn't say the highest voltage
+  mute                the board has a firmware that says it only when we ask, and doesn't warn by itself
   gone COMMAND        the F-RAM stops answering when this command comes
   plan TEXT|FAULT     right after TEXT in an answer comes the fault, see Board.heard in serial/__init__.py. \n is a line end
   pull, plug          the cable of the CP2102 goes out, or in again
@@ -32,7 +33,7 @@ import serial  # noqa: E402
 assert pathlib.Path(serial.__file__).parent == HERE / "serial", "this must never open a real port"
 keyway.Supply.FILE = pathlib.Path(os.environ.get("KW_ALARM") or tempfile.mkdtemp() + "/alarm.json")  # never the real one: a test must not end a real alarm
 hubs, hub_begin = [], keyway.Hub.__init__
-begin, state = serial.Board.__init__, {"real": b"", "gone at": None, "after": None, "slow": 0, "mv": 0, "typed": 0, "max": 0, "old": False}
+begin, state = serial.Board.__init__, {"real": b"", "gone at": None, "after": None, "slow": 0, "mv": 0, "typed": 0, "max": 0, "old": False, "mute": False}
 
 
 def pressed(run, command):
@@ -61,6 +62,7 @@ def disguised(board):
             out += pressed(run, command)
         return out
     board.run = answer
+    board.warns(lambda: 0 if state["old"] or state["mute"] or not state["typed"] else state["max"])
 
 
 def port():
@@ -84,8 +86,8 @@ def hands():
         elif word == "mv":
             state["mv"], state["typed"] = map(int, rest.split())
             state["max"] = max(state["max"], state["mv"])
-        elif word == "old":
-            state["old"] = True
+        elif word in ("old", "mute"):
+            state[word] = True
         elif word == "gone":
             state["gone at"] = rest
         elif word == "hang":

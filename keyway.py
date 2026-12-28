@@ -357,6 +357,16 @@ class Stream(queue.Queue):
             return True
 
 
+# What a person must do, in this order. The stick is set while nothing hangs on it: the F-RAM must never see how it is set. The page says the same.
+STEPS = """Pulling USB alone does not help, because the stick feeds the F-RAM.
+  1. Unplug the board's USB cable.
+  2. Pull out the stick's 1.8 V wire, so that nothing hangs on the stick.
+  3. Switch the stick on, set it to 1.8 V with the multimeter, and switch it off again.
+  4. Put the wire back, switch the stick on, and measure at the F-RAM's own contacts.
+  5. Only if it is between 1.71 and 1.89 V there, plug USB in. If not, switch the stick off and start again.
+After that, the button that ends this alarm is on Keyway's page."""
+
+
 class Supply:
     """What we know about the 1.8 V of the F-RAM. Above 1,890 mV it can break. The multimeter is the real protection, not this:
     a loose contact can make a real 2,600 mV look like 1,409. So one high number sets the alarm, and no number ends it. Only a
@@ -371,10 +381,11 @@ class Supply:
         self.hub, self.changing = hub, threading.Lock()
         self.mv = None  # what the board measures now. None: there is no good number since the last trouble
         self.top = None  # the highest one since the board's start, in the same way. A board with an older firmware doesn't say it
-        self.typed = None  # the voltage that a person has typed for the F-RAM. 0: nobody has
+        self.typed = None  # the voltage that a person has typed for the F-RAM. 0: nobody has. None: we don't know
         self.high = self.saved()  # the highest number of this alarm, 0 if it is lost, and None if there is no alarm
         self.away = False  # without a real board, somebody has put the alarm away until the next start
         self.told = False
+        self.ordered, self.orders = False, 0  # has the window said what to do about this alarm? And how many alarms were there?
 
     def saved(self):
         try:
@@ -398,9 +409,15 @@ class Supply:
                 self.told = True
                 self.hub.say("The alarm can't be saved here, so don't close this window.")
 
+    def order(self):
+        """What the window says about this alarm. Perhaps nobody looks at the page."""
+        high = f"The highest voltage was {self.high:,} mV{' or more' if self.high > 2800 else ''}" if self.high else "The highest number is lost"
+        return (f"\nSwitch the 1.8 V stick off now. {high}, and above 2,400 mV the F-RAM can break.\n{STEPS}\n"
+                + ("No F-RAM is connected? Then just press the black button, and the page has a button for that.\n" if self.typed == 0 else ""))
+
     def message(self):
         state = "high" if self.high is not None and not self.away else "in range" if self.mv is not None and self.LOW <= self.mv <= self.HIGH else "unknown"
-        return {"supply": state, "mv": self.mv, "max": self.top, "high": self.high, "end": self.buttons() if state == "high" else []}
+        return {"supply": state, "mv": self.mv, "max": self.top, "high": self.high, "typed": self.typed, "end": self.buttons() if state == "high" else []}
 
     def good(self):
         """Are both numbers there, and is none of them too high?"""
@@ -420,6 +437,11 @@ class Supply:
             yield
             if self.message() != before:
                 self.hub.tell(self.message())
+            if self.high is None:
+                self.ordered = False
+            elif self.hub.real and not self.ordered:
+                self.ordered, self.orders = True, self.orders + 1
+                self.hub.say(self.order())
             if self.high != high:
                 self.save()
 
@@ -429,13 +451,21 @@ class Supply:
         if not self.hub.real:
             return True
         answer = answer or {}
-        mv, top = (v if type(v) is int and 0 <= v <= self.MOST else None for v in (answer.get("mv"), answer.get("max", answer.get("mv"))))
+        mv, top, typed = (v if type(v) is int and 0 <= v <= self.MOST else None for v in (answer.get("mv"), answer.get("max", answer.get("mv")), answer.get("typed")))
         highest = max(mv or 0, top or 0)
         with self.change():
-            self.mv, self.top, self.typed = mv, top, answer.get("typed")
+            self.mv, self.top, self.typed = mv, top, typed
             if highest > max(self.high or 0, self.HIGH):
                 self.high = highest
         return None not in (mv, top)
+
+    def warned(self, highest):
+        """The board says by itself how high its voltage was since its start."""
+        if self.hub.real:
+            with self.change():
+                if highest > (self.top or 0):
+                    self.mv, self.top = None, highest  # what we knew about now is too old
+                self.high = max(self.high or 0, highest)
 
     def press(self, button):
         """A person presses this button of the alarm. Returns False if it isn't there now."""
@@ -525,7 +555,8 @@ class Hub:
             if page:
                 self.tell(page)
                 if answer.get("r") == "hello":
-                    self.fw = str(answer.get("fw"))
+                    if str(answer.get("fw")).startswith("keyway"):  # one damaged letter must not end our questions. Wire.meet() hears of any other program
+                        self.fw = answer["fw"]
                     self.reading(answer)
         except (ValueError, RecursionError):
             if self.command == "hello":
@@ -537,6 +568,8 @@ class Hub:
         """The board sends plain ASCII. The page never sees a line with anything else, or half an answer.
         ~press: somebody pressed the blue button, and the board runs a command by itself. Everything up to the next
         JSON line belongs to that. The pages hear it, but it isn't the answer that ask() waits for."""
+        if line.startswith("~high"):
+            return self.warned(line)
         clean = line if line.isprintable() and line.isascii() else ""
         if clean == "~fram lost":  # is it the voltage? We ask as soon as nobody talks
             self.supply.reading(None)
@@ -559,6 +592,16 @@ class Hub:
             return self.answered(clean, {"line": clean})
         if clean:
             self.tell({"line": clean})
+
+    def warned(self, line):
+        """~high 2600: between two commands, the board says by itself that its voltage was too high, again and again until it starts anew.
+        So it is no answer, no part of a press, and nobody who talks. A damaged one is a reason to ask, if we don't know it yet."""
+        mv = line[6:]
+        if line[:6] == "~high " and len(mv) == 4 and mv.isascii() and mv.isdecimal() and Supply.HIGH < int(mv) <= Supply.MOST:
+            self.supply.warned(int(mv))
+        elif (self.supply.top or 0) <= Supply.HIGH:
+            self.supply.reading(None)
+            self.hurry = True
 
     def answer_to_us(self, line, mine):
         """A line of the answer to our own question. Nobody else hears it."""
@@ -683,9 +726,8 @@ class Hub:
 
 
 # ------------------------------------------------------------ the local site
-# The browser runs only the scripts in console/, whatever text the board or a file puts into the page.
-POLICY = ("default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
-          "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+# The browser takes scripts and styles only from console/, whatever text the board or a file puts into the page. And the page asks no other computer.
+POLICY = "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 
 STUCK = 5  # seconds. A browser can freeze a page that nobody looks at, and it reads nothing more. Then its stream ends, so the other pages have that connection
@@ -1115,7 +1157,7 @@ def rehearse(a):
         return answer
 
     def status():
-        return f"{shows} shows | {commands} commands | {errors} errors | {hub.counts['reconnects']} reconnects | {hub.counts['restarts']} restarts"
+        return f"{shows} shows | {commands} commands | {errors + hub.supply.orders} errors | {hub.counts['reconnects']} reconnects | {hub.counts['restarts']} restarts"
 
     print(f"Rehearsal on {place} for {a.minutes:g} minutes. Stop earlier with Ctrl+C.\n", flush=True)
     try:
@@ -1146,6 +1188,8 @@ def rehearse(a):
     if hub.board.why:
         errors += 1
         print(f"The board isn't back. {hub.board.why}")
+    if hub.supply.orders and hub.supply.high is not None:  # each alarm is an error. The first time was perhaps long ago
+        print(hub.supply.order())
     if hub.counts["reconnects"]:
         print("If nobody pulled the cable, look for a loose one.")
     if hub.counts["restarts"] and hub.board.kind == "real":
@@ -1156,7 +1200,7 @@ def rehearse(a):
     print(f"\nCopy this line:\n\nKeyway rehearsal | {datetime.datetime.now():%Y-%m-%d %H:%M} | {place} | {lasted / 60:.1f} minutes | "
           f"{status()} | slowest answer {slowest * 1000:.0f} ms ({slow})" + (f" | {disturbed} shows disturbed by the blue button" if hub.presses else "")
           + (f" | the computer slept for {slept / 60:.0f} minutes, not counted" if slept else ""))
-    return 1 if errors or not shows else 0
+    return 1 if errors or hub.supply.orders or not shows else 0
 
 
 def page_port(text):
