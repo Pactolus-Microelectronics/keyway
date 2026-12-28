@@ -1690,6 +1690,13 @@ class Web(Bench):
         self.assertEqual(policy["default-src"], "'self'")
         self.assertNotIn("script-src", policy)  # so scripts follow default-src
 
+    def test_the_page_asks_no_other_computer(self):
+        """In the room of the show, the network can swallow a request. Then a page with fonts from the internet is empty for 30 s."""
+        self.assertEqual([w for w in keyway.POLICY.replace(";", " ").split() if not re.fullmatch(r"[a-z]+-[a-z]+|'self'|'none'", w)], [])  # no address
+        for name in "index.html", "style.css", "core.js", "cards.js", "sim.js", "app.js":  # each one by its name: cards-private.js is nobody's business
+            text = (ROOT / "console" / name).read_text("utf-8").replace("'http://www.w3.org/2000/svg'", "")  # the name of SVG. Nobody loads it
+            self.assertEqual(re.findall(r"(?i)(?:https?|wss?)://[^\s\"']*|(?:src|href)=[\"']?//.*|(?:url\(|@import)\s*[\"']?//.*", text), [], name)
+
     def test_the_page_never_builds_html_from_text(self):
         for name in "app.js", "sim.js":
             text = (ROOT / "console" / name).read_text("utf-8")

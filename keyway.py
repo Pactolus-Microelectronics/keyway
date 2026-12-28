@@ -683,9 +683,8 @@ class Hub:
 
 
 # ------------------------------------------------------------ the local site
-# The browser runs only the scripts in console/, whatever text the board or a file puts into the page.
-POLICY = ("default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
-          "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+# The browser takes scripts and styles only from console/, whatever text the board or a file puts into the page. And the page asks no other computer.
+POLICY = "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 
 STUCK = 5  # seconds. A browser can freeze a page that nobody looks at, and it reads nothing more. Then its stream ends, so the other pages have that connection
