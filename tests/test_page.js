@@ -498,6 +498,17 @@ const tests = {
     }
     assert.deepStrictEqual(wrong, []); return s;
   },
+  async 'in a low window nothing covers the buttons of an act'(b) { // a projector with 1280x720, and the bars of the browser take 130 of them
+    const s = await Show.start(b), wrong = []; await s.click('Connect'); await s.act(2); await s.click('Decode');
+    for (const act of [2, 1, 3, 4, 5, 6]) { await s.act(act); await s.idle(); if (act === 2) await s.click('Decode');
+      for (const [w, h] of [[1280, 590], [1024, 640], [960, 540]]) {
+        await s.page.size(w, h); await s.page.eval('scrollTo(0, 0)'); await sleep(100);
+        const bad = await s.page.eval(`[...document.querySelectorAll('#tools button, #tools input, #tools select')].filter(e => { const r = e.getBoundingClientRect(), at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !(at && e.contains(at)) || r.bottom > innerHeight; }).map(e => e.textContent || e.tagName)`);
+        if (bad.length) wrong.push(`act ${act}, ${w}x${h}: ${bad.join(', ')}`);
+      }
+    }
+    assert.deepStrictEqual(wrong, []); return s;
+  },
   async 'seven tabs: the newest four work, and the others sleep'(b) {
     const s = await Show.start(b); s.tabs = [s.page]; for (let i = 2; i <= 7; i++) await s.tab(); await s.asleep(1, 2, 3); await s.idle(); const others = async () => (await s.commands()).filter(c => c !== 'hello'), before = await others(); // keyway.py itself says hello every 4 s
     for (const p of s.tabs.slice(0, 3)) {
