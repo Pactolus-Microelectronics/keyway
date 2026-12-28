@@ -1397,6 +1397,7 @@ class Warned(Supplied):
             self.assertTrue(self.hub.board.why)
             self.shows("high", None)
             self.assertEqual(self.page.supply[-1]["end"], [])
+        soon(lambda: keyway.Supply.FILE.exists() and keyway.Supply.FILE.read_text(), LONG)  # the news goes to the page first, and the file follows
         self.assertEqual(json.loads(keyway.Supply.FILE.read_text()), {"high": 2600})
 
     def test_it_does_not_hear_when_keyway_starts(self):
