@@ -1,6 +1,7 @@
 /* Keyway: a repair tool for the ID card of a RAM stick.
    One text line comes in over USART2, one JSON line goes out. Lines that start
-   with ~ show the work: every F-RAM access, checksum, light and tone. */
+   with ~ show the work: every F-RAM access, checksum, light and tone. One of them
+   belongs to no command, and comes without a question: ~high, see main(). */
 #include "board.h"
 #include "rail.h"
 #include "keyway.h"
@@ -311,7 +312,8 @@ static void start(void) {
 }
 int main(void) {
     static char line[480];
-    int again = 0;
+    int again = 0, warned = 0;
+    uint32_t last = 0;
     board_init();
     uart_init();
     start();
@@ -326,6 +328,16 @@ int main(void) {
             put("~irq "); num(before); put("\n");
             uart_interrupts -= before;
         } else if ((how = button())) pressed(how == 2);
-        else board_idle();
+        else {
+            board_idle();
+            /* The F-RAM's supply was too high. The laptop's next question can come too late: the black button makes us forget
+               it. So we say it at once, and again every second until that button. Only here, between two commands, so it's
+               never inside an answer. Without a typed voltage nobody uses the F-RAM, and the compiler leaves this out. */
+            if (FRAM_HAND_MV > 0 && rail_max() > RAIL_MAX && (!warned || millis() - last >= 1000)) {
+                warned = 1;
+                last = millis();
+                put("~high "); num(rail_max()); put("\n");
+            }
+        }
     }
 }

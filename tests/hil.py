@@ -10,7 +10,8 @@ PASS            it was done, and the result is right.
 FAIL            it was done, and the result is wrong, or the board didn't answer.
 NOT CONNECTED   the board itself says that this part isn't there. It is not a pass.
 The voltage comes last, because the highest one of the whole run counts, and also the highest one that the board
-has measured since its start. Only the black button makes the board forget that one.
+has measured since its start. On a real port, one that is too high also sets the alarm of keyway.py. As long as this
+alarm stands, the voltage is FAIL, whatever the board says today: only a person can end it, in keyway.py.
 The lights, the piezo, the button and the screen have no line in the table: no program can see or hear them.
 
 The exit code is 0 only if nothing failed. The test writes over the stick (place 8 of the F-RAM) and
@@ -25,10 +26,11 @@ import random
 import re
 import sys
 import time
+import types
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(1, str(ROOT))
-from keyway import PYSERIAL, Emulator, NoPort, Port, Trouble, Wire, cp2102, greet, which  # noqa: E402
+from keyway import PYSERIAL, Emulator, NoPort, Port, Supply, Trouble, Wire, cp2102, greet, which  # noqa: E402
 CARD = (ROOT / "cards" / "teamgroup-6000.spd").read_bytes()  # the public card, place 1 of the library
 BOX = (ROOT / "cards" / "teamgroup-6000.ofp.toml").read_text("utf-8")
 REAL_CPU, QEMU_CPU = "410FC241", "410FC240"  # the ID register of a Cortex-M4: revision r0p1, and QEMU's r0p0
@@ -37,9 +39,14 @@ SPI, ADC = 6, 7  # the weeks that board_real() lists when the F-RAM and the volt
 CHIP = 0x06805160  # the ID of a CY15V116QSN. Its last 3 bits are the revision. firmware/fram.c asks for the same
 LOW, HIGH = 1710, 1890  # mV, the supply that the F-RAM needs
 TOP = 3600  # mV. The board can't measure more than its own supply, and firmware/rail.c takes no higher one. A larger number is a damaged letter
-VOLTS = re.compile(rb'"(mv|max)":(\d{1,9})[,}]')  # only the answer to hello has these two: the voltage now, and the highest one since the start
+# The answer to hello has "mv", the voltage now, and "max", the highest one since the start. "~high 2600" comes by itself, at any
+# moment between two answers: at once when the voltage is too high, and then every second until the board starts again.
+VOLTS = re.compile(rb'"(mv|max)":(\d{1,9})[,}]|~(high) (\d{1,9})(?=\D)')
 ORDER = "SWITCH THE 1.8 V STICK OFF NOW"
-MULTIMETER = "Measure with the multimeter before you turn anything"
+# What comes after it. Nobody may set the stick while the F-RAM hangs on it. The same words stand in build-hw.sh.
+STEPS = ("Then unplug the board's USB cable. Pull out the stick's 1.8 V wire, so that nothing hangs on the stick. Switch the stick on, set it to 1.8 V with the multimeter, "
+         "and switch it off again. Put the wire back, switch the stick on, and measure at the F-RAM's own contacts. Only if it is between 1.71 and 1.89 V there, plug USB in. If not, switch the stick off and start again")
+MULTIMETER = "Measure with the multimeter before you turn anything, and pull out the stick's 1.8 V wire before you set it"
 WIRING = "wire|contact|cable|ground|loose"  # words that send a person to a wire
 PATIENCE = Wire.PATIENCE  # an answer that comes later than this is lost for the page too
 # What the firmware must say about the public card. The practice board says the same (tests/test_hil.py).
@@ -69,13 +76,31 @@ def supply(mv):
     gets its power from the 1.8 V stick and not from the board, so the stick goes off first, and USB comes later.
     A low value, or none, is no proof of a low voltage: in our model of the pin (ui_hw_test.c), 2.6 V look like 1.4 V through a bad contact."""
     if mv > HIGH:
-        return (f"{ORDER}. The board measured {mv} mV, and above 2400 mV the F-RAM can break. Pulling USB doesn't help, "
-                "because the stick feeds the F-RAM. Then unplug USB, set the stick to 1.8 V, and measure it before you use it again")
+        return f"{ORDER}. The board measured {mv} mV, and above 2400 mV the F-RAM can break. Pulling USB doesn't help, because the stick feeds the F-RAM. {STEPS}"
     if not mv:
         return f"The board can't measure the 1.8 V any more: the stick is off, or a contact is loose. That can also hide a HIGH voltage. {MULTIMETER}"
     if mv < LOW:
         return f"{mv} mV is too low: the F-RAM needs {LOW} to {HIGH} mV. A loose contact can also make a HIGH voltage look low. {MULTIMETER}"
     return ""
+
+
+def alarm_of_keyway():
+    """The alarm of keyway.py, from its file. .high: the voltage, 0 if the file is damaged, None if there is no alarm. .reading() sets
+    it and writes the file. There is no page here, so nobody hears its news. We never end it: only a person can, and only in keyway.py."""
+    return Supply(types.SimpleNamespace(real=True, tell=lambda news: None, say=lambda words: None))
+
+
+def danger(highest, alarm):
+    """What the row "voltage" says after a voltage that was too high, in this run or in an alarm that still stands, or ""."""
+    stands = alarm is not None and alarm.high is not None
+    if highest > HIGH:
+        said = supply(highest)
+    elif stands:
+        much = f"{alarm.high} mV" if alarm.high else "too much, and nobody knows how much,"
+        said = f"{ORDER}. An alarm still stands: the board measured {much} before this run. Nobody has said since then that the F-RAM's supply is right. {STEPS}"
+    else:
+        return ""
+    return said + ". To end this alarm after that, start keyway.py, and press the button there" * stands
 
 
 class Wrong(Exception):
@@ -138,11 +163,12 @@ class Board:
         """Takes the place of link.read(), for greet() too. Both ways to read throw an answer away when anything about it is damaged, and
         with it a voltage that is too high. So each voltage is heard here first."""
         got = self.read()
-        *said, tail = VOLTS.split(self.tail + got)
-        self.tail = tail[-20:]  # half a number can wait for its end
-        for name, mv in zip(said[1::3], said[2::3]):
-            if int(mv) <= TOP:
-                self.heard(name, int(mv))
+        text, end = self.tail + got, 0
+        for found in VOLTS.finditer(text):
+            end, mv = found.end(), int(found[2] or found[4])
+            if mv <= TOP:
+                self.heard(found[1] or found[3], mv)
+        self.tail = text[end:][-20:]  # half a number can wait for its end
         return got
 
     def line(self, until):
@@ -195,6 +221,10 @@ class Board:
             if line is None:
                 raise Wrong(f"no full answer to {name} within {wait} s")
             self.bytes += len(line) + 1
+            if line.startswith("~high"):  # the board says this by itself, and listen() has heard it. It belongs to no command
+                if re.fullmatch(r"~high \d{4}", line) and HIGH < int(line[6:]) <= TOP:
+                    continue
+                raise Wrong(f"a damaged line in the answer to {name}")
             if line.startswith("~irq "):
                 break
             if line.endswith('{"r":"boot"}'):  # half a line from before can stand in front of it
@@ -248,8 +278,8 @@ def need(true, otherwise):
 
 # ------------------------------------------------------------------ the tests
 class Bench:
-    def __init__(self, board, emulated, quick, pull=False):
-        self.b, self.emulated, self.info, self.counts = board, emulated, {}, {}
+    def __init__(self, board, emulated, quick, pull=False, alarm=None):
+        self.b, self.emulated, self.info, self.counts, self.alarm = board, emulated, {}, {}, alarm
         self.volts, self.highest = [0], 0  # every "mv" that the board said, because one good value between bad ones is no good supply. 0 is no value
         board.heard = self.heard
         self.links, self.bytes, self.heals = QUICK if quick else FULL
@@ -268,10 +298,16 @@ class Bench:
         return int(r["was"], 16)
 
     def heard(self, name, mv):
-        """Every voltage that the board says, also in an answer that is good for nothing else. Of "max", only a high one counts: a low
-        one is older than this run."""
-        if mv > HIGH and not self.high():  # the table comes much too late for this
-            self.tell(f"\n  {supply(mv)}.\n")
+        """Every voltage that the board says, also in an answer that is good for nothing else. Of "max" and "~high", only a high one
+        counts: a low one is older than this run, or damaged."""
+        if mv > HIGH:
+            first = not self.high()
+            if first:  # the table comes much too late for this
+                self.tell(f"\n  {supply(mv)}.\n")
+            if self.alarm:  # and the file comes now, because this run can end at any moment
+                self.alarm.reading({"mv": mv})
+                if first and self.alarm.saved() != self.alarm.high:
+                    self.tell("\n  The alarm can't be saved in this folder, so keyway.py won't know of it. Write the voltage down.\n")
         self.highest = max(self.highest, mv)
         if name == b"mv":
             self.volts.append(mv)
@@ -481,13 +517,14 @@ class Bench:
         """A card that was made just now must still be there after a restart without power."""
         if not self.real(SPI):
             return ABSENT, "only the real F-RAM keeps a card without power"
-        need(not self.high(), "this test didn't run, because it needs the stick once more")
+        need(not danger(self.highest, self.alarm), "this test didn't run, because it needs the stick once more")
         b, name = self.b, f"HIL-{self.dice.randrange(10 ** 6):06}"
         b.ask("src")
         for line in filter(None, BOX.replace("TG-6000-38-38-78", name).splitlines()):
             b.ask("src " + line)
         need(b.ask("make")["err"] == 0, "the board refused the new card")
         before = b.dump(7), b.dump(8)
+        need(not self.high(), "the test stopped, because it needs the stick once more")  # it can rise during the commands above too
         # The stick feeds the F-RAM. The cable goes out first and in last, so that no signal is higher than the F-RAM's supply.
         self.tell("Pull the board's own USB cable now. Then switch off the 1.8 V stick and count to five.\n"
                   "Switch the stick on again first, and plug the cable in after it. The CP2102 stays in. You have 2 minutes.")
@@ -495,6 +532,7 @@ class Bench:
         while True:
             line = b.line(until)
             need(line is not None, "the board didn't restart within 2 minutes, so nothing is proved")
+            need(not self.high(), "the voltage was too high when the stick came back")
             if line.startswith("~press "):
                 b.pressed = True
             if line.endswith('{"r":"boot"}'):
@@ -526,11 +564,9 @@ class Bench:
     def verdict(self, name, status, words):
         """One line of the table. After a voltage that was too high, the stick comes first: the row "voltage" fails whatever the
         board says later, and no other row sends the person to a wire."""
-        if not self.high():
-            return name, status, words
-        if name == "voltage":
-            return name, FAIL, supply(self.highest)
-        if status != PASS:
+        if name == "voltage" and (said := danger(self.highest, self.alarm)):
+            return name, FAIL, said
+        if self.high() and status != PASS:
             words = f"{ORDER}. The board measured {self.highest} mV, see the row voltage" + ("" if re.search(WIRING, words) else f". Also: {words}")
         return name, status, words
 
@@ -605,16 +641,19 @@ def main():
     start, live = time.monotonic(), sys.stdout.isatty()
     place = "EMULATOR, not the board" if a.emu else a.port
     results, link, bench = [], None, None
+    alarm = None if a.emu else alarm_of_keyway()  # the emulator measures nothing, and the alarm belongs to the real board
 
     def row(name, status, words):
         results.append((name, status))
         print(("\r" + " " * 20 + "\r" if live else "") + f"  {name:<13} {status:<14} {words}", flush=True)
 
     print(f"Keyway bench test on {place}\n")
+    if stands := danger(0, alarm):
+        print(f"  {stands}.\n", flush=True)
     try:
         link = Emulator() if a.emu else Port(a.port)
         board = Board(link)
-        bench = Bench(board, a.emu, a.quick, a.pull)
+        bench = Bench(board, a.emu, a.quick, a.pull, alarm)
         if live:
             bench.progress = lambda done, of: print(f"\r  {done} of {of} ", end="", flush=True)
         for result in bench.run():
@@ -627,8 +666,9 @@ def main():
         if link:
             link.close()
 
-    if bench and bench.high() and "voltage" not in dict(results):  # the run ended early
-        row(*bench.verdict("voltage", FAIL, ""))
+    said = danger(bench.highest if bench else 0, alarm)
+    if said and "voltage" not in dict(results):  # the run ended early
+        row("voltage", FAIL, said)
     count = {s: [n for n, x in results if x == s] for s in (PASS, FAIL, ABSENT)}
     done = bench and {n for n, _ in bench.tests} <= {"the end", *dict(results)}
     if not done:

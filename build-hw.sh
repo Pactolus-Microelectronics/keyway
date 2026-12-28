@@ -26,7 +26,8 @@ for typed in "$@"; do
   typed=${typed#*=}
   if LC_ALL=C awk -v v="${typed/,/.}" 'BEGIN { v += 0; if (v >= 1000) v /= 1000; exit !(v > 1.89) }'; then
     echo "SWITCH THE 1.8 V STICK OFF NOW. You typed $typed, and more than 1.89 V can destroy the F-RAM. Pulling USB doesn't help, because the stick feeds the F-RAM."
-    echo "Then unplug USB, set the stick to 1.8 V, and measure it before you use it again. Nothing was built."
+    # Nobody may set the stick while the F-RAM hangs on it. tests/hil.py says the same words.
+    echo "Then unplug the board's USB cable. Pull out the stick's 1.8 V wire, so that nothing hangs on the stick. Switch the stick on, set it to 1.8 V with the multimeter, and switch it off again. Put the wire back, switch the stick on, and measure at the F-RAM's own contacts. Only if it is between 1.71 and 1.89 V there, plug USB in. If not, switch the stick off and start again. Nothing was built."
     exit 1
   fi
 done
