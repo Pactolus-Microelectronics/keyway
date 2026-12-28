@@ -35,7 +35,7 @@ jobs:
         with:
           persist-credentials: false
           repository: Pactolus-Microelectronics/open-fast-profile
-          ref: main
+          ref: voltage-rule
           path: open-fast-profile # Keyway looks for it beside itself
       - name: Tools, and their versions
         run: |
