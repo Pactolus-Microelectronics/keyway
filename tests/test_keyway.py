@@ -803,6 +803,38 @@ class Rehearsal(Rehearsing):
         self.assertEqual((code, n["errors"], n["reconnects"]), (1, 1, 0), text)
         self.assertIn("The board isn't back", text)
 
+    def high(self, top):
+        """A rehearsal with a board that measures 2,600 mV in its first answer, and then 1,800. After that, its highest number is top."""
+        keyway.Supply.FILE.unlink(missing_ok=True)
+        answers = []
+
+        def change(run, line):
+            if line != b"hello":
+                return run(line)
+            answers.append(line)
+            return serial.hello(run(line), mv=2600 if len(answers) == 1 else 1800, max=2600 if len(answers) == 1 else top, typed=1800)
+        return self.rehearse(shows=2, change=change)
+
+    def test_a_high_voltage_is_not_a_good_day(self):
+        """All answers are right, but the F-RAM is in danger. The window says the order at once, and again at the end."""
+        code, n, text = self.high(2600)
+        self.assertEqual((code, n["shows"], n["errors"]), (1, 2, 1), text)
+        self.assertEqual(text.count("Switch the 1.8 V stick off now."), 2)
+        self.assertRegex(text.splitlines()[-1], r"^Keyway rehearsal .* 1 errors")
+
+    def test_a_high_voltage_counts_also_when_it_is_over(self):
+        """A person has pressed the black button, and then ended the alarm on the page."""
+        hubs, opened = [], keyway.opened
+
+        def noted(a):
+            hubs.append(opened(a))
+            self.assertTrue(hubs[0][0].supply.reading({"mv": 1800, "max": 1800, "typed": 1800}))
+            self.assertTrue(hubs[0][0].supply.press("measured"))
+            return hubs[0]
+        with mock.patch.object(keyway, "opened", noted):
+            code, n, text = self.high(1800)
+        self.assertEqual((code, n["errors"], text.count("Switch the 1.8 V stick off now.")), (1, 1, 1), text)
+
     def test_without_a_board(self):
         with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(io.StringIO()):
             serial.world.__init__("COM3=bluetooth")
@@ -1380,6 +1412,46 @@ class Saved(Supplied):
         self.assertEqual({m["supply"] for m in self.page.supply}, {"in range"})
         self.assertFalse(keyway.Supply.FILE.exists())
 
+    def orders(self):
+        """What the window has said about the voltage, one text for each time."""
+        self.hub.window.join()
+        return ["Switch the 1.8 V stick off now." + x for x in self.said.getvalue().split("Switch the 1.8 V stick off now.")[1:]]
+
+    def test_the_window_says_the_order_once(self):
+        """Perhaps nobody looks at the page. The window says it once for each alarm, with every step in the safe order."""
+        self.start(1800)
+        self.shows("in range", 1800)
+        self.assertEqual(self.orders(), [])
+        for self.mv in 2600, 3100, 0, 2700:
+            self.shows("high", self.mv)
+        self.world.pull("COM5")
+        self.shows("high", None)
+        self.world.ports["COM5"] = "cp2102"
+        self.shows("high", 2700)
+        said, = self.orders()
+        self.assertIn("was 2,600 mV", said)
+        self.assertTrue(said.isascii())  # an old Windows console can't show more
+        steps = "Pulling USB alone does not help", "1. Unplug USB", "2. Pull out the wire", "3. Switch the stick on, set it to 1.8 V", "4. Put the wire back", "measure at the F-RAM's own contacts", "5. Only then plug USB in", "the button that ends this alarm"
+        places = [said.index(x) for x in steps]
+        self.assertEqual(places, sorted(places))
+        self.assertNotIn("black button", said)  # a person has typed a voltage, so there is an F-RAM
+        self.mv = 1800
+        self.black_button()
+        soon(lambda: self.press(), LONG)
+        self.mv = 2500
+        self.shows("high", 2500)
+        self.assertEqual(len(self.orders()), 2)  # a new alarm
+        self.again(1800)
+        self.shows("high", 1800)
+        said, = self.orders()  # and a new Keyway knows it from the file
+        self.assertIn("was 2,500 mV", said)
+        keyway.Supply.FILE.write_text("{")
+        self.again(3000, typed=0)
+        self.shows("high", 3000)
+        said, = self.orders()
+        self.assertIn("was 3,000 mV or more", said)
+        self.assertIn("No F-RAM is connected? Then only press the black button", said)
+
     def test_a_damaged_file_is_an_alarm_without_a_number(self):
         file = keyway.Supply.FILE
         for text in b"", b"{", b"\xff\xfe\x00", b"[]", b"null", b"7", b"{}", b'{"high":"2600"}', b'{"high":1800}', b'{"high":99999}', b'{"high":true}', b"[" * 9999, None:
@@ -1395,9 +1467,10 @@ class Saved(Supplied):
                 self.shows("in range", 1800)
                 self.assertEqual(file.exists(), text is None)
                 self.hub.board.close()
-        self.hub.window.join()
-        self.assertIn("can't be deleted", self.said.getvalue())
         file.rmdir()
+        said, = self.orders()
+        self.assertIn("The highest number is lost", said)
+        self.assertIn("can't be deleted", self.said.getvalue())
 
     def test_a_folder_that_cannot_be_written(self):
         with mock.patch.object(keyway.Supply, "FILE", FOLDER / "not there" / "alarm.json"):
@@ -1459,6 +1532,7 @@ class Saved(Supplied):
                 self.shows("unknown", None, page)
                 self.assertEqual(page.supply[-1]["end"], [])
             self.assertEqual(file.read_bytes(), saved)
+            self.assertEqual(self.orders(), [])  # the page has said it, and this is not the board with the stick
         self.again(1800)
         self.shows("high", 1800)
         self.assertEqual((self.page.supply[-1]["end"], self.page.supply[-1]["high"]), (["measured"], 2600))

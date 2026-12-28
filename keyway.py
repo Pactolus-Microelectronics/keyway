@@ -357,6 +357,15 @@ class Stream(queue.Queue):
             return True
 
 
+# What a person must do, in this order. The stick is set while nothing hangs on it: the F-RAM must never see how it is set. The page says the same.
+STEPS = """Pulling USB alone does not help, because the stick feeds the F-RAM.
+  1. Unplug USB.
+  2. Pull out the wire that brings the stick's 1.8 V to the breadboard.
+  3. Switch the stick on, set it to 1.8 V with the multimeter, and switch it off again.
+  4. Put the wire back, switch the stick on, and measure at the F-RAM's own contacts.
+  5. Only then plug USB in: after that, the button that ends this alarm is on Keyway's page."""
+
+
 class Supply:
     """What we know about the 1.8 V of the F-RAM. Above 1,890 mV it can break. The multimeter is the real protection, not this:
     a loose contact can make a real 2,600 mV look like 1,409. So one high number sets the alarm, and no number ends it. Only a
@@ -375,6 +384,7 @@ class Supply:
         self.high = self.saved()  # the highest number of this alarm, 0 if it is lost, and None if there is no alarm
         self.away = False  # without a real board, somebody has put the alarm away until the next start
         self.told = False
+        self.ordered, self.orders = False, 0  # has the window said what to do about this alarm? And how many alarms were there?
 
     def saved(self):
         try:
@@ -398,6 +408,12 @@ class Supply:
                 self.told = True
                 self.hub.say("The alarm can't be saved here, so don't close this window.")
 
+    def order(self):
+        """What the window says about this alarm. Perhaps nobody looks at the page."""
+        high = f"The highest voltage was {self.high:,} mV{' or more' if self.high > 2800 else ''}" if self.high else "The highest number is lost"
+        return (f"\nSwitch the 1.8 V stick off now. {high}, and above 2,400 mV the F-RAM can break.\n{STEPS}\n"
+                + ("No F-RAM is connected? Then only press the black button, and the page has a button for that.\n" if self.typed == 0 else ""))
+
     def message(self):
         state = "high" if self.high is not None and not self.away else "in range" if self.mv is not None and self.LOW <= self.mv <= self.HIGH else "unknown"
         return {"supply": state, "mv": self.mv, "max": self.top, "high": self.high, "end": self.buttons() if state == "high" else []}
@@ -420,6 +436,11 @@ class Supply:
             yield
             if self.message() != before:
                 self.hub.tell(self.message())
+            if self.high is None:
+                self.ordered = False
+            elif self.hub.real and not self.ordered:
+                self.ordered, self.orders = True, self.orders + 1
+                self.hub.say(self.order())
             if self.high != high:
                 self.save()
 
@@ -1135,7 +1156,7 @@ def rehearse(a):
         return answer
 
     def status():
-        return f"{shows} shows | {commands} commands | {errors} errors | {hub.counts['reconnects']} reconnects | {hub.counts['restarts']} restarts"
+        return f"{shows} shows | {commands} commands | {errors + hub.supply.orders} errors | {hub.counts['reconnects']} reconnects | {hub.counts['restarts']} restarts"
 
     print(f"Rehearsal on {place} for {a.minutes:g} minutes. Stop earlier with Ctrl+C.\n", flush=True)
     try:
@@ -1166,6 +1187,8 @@ def rehearse(a):
     if hub.board.why:
         errors += 1
         print(f"The board isn't back. {hub.board.why}")
+    if hub.supply.orders and hub.supply.high is not None:  # each alarm is an error. The first time was perhaps long ago
+        print(hub.supply.order())
     if hub.counts["reconnects"]:
         print("If nobody pulled the cable, look for a loose one.")
     if hub.counts["restarts"] and hub.board.kind == "real":
@@ -1176,7 +1199,7 @@ def rehearse(a):
     print(f"\nCopy this line:\n\nKeyway rehearsal | {datetime.datetime.now():%Y-%m-%d %H:%M} | {place} | {lasted / 60:.1f} minutes | "
           f"{status()} | slowest answer {slowest * 1000:.0f} ms ({slow})" + (f" | {disturbed} shows disturbed by the blue button" if hub.presses else "")
           + (f" | the computer slept for {slept / 60:.0f} minutes, not counted" if slept else ""))
-    return 1 if errors or not shows else 0
+    return 1 if errors or hub.supply.orders or not shows else 0
 
 
 def page_port(text):
