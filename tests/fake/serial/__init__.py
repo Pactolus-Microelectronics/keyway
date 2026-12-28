@@ -86,6 +86,21 @@ class Board:
         return out, None
 
 
+    def warns(self, highest):
+        """From now on the board warns by itself, as firmware/main.c does: ~high and the highest voltage since its start, as soon as
+        this is above 1,890 mV, and then each second until the board starts again. highest() returns that voltage."""
+        def run():
+            last = 0
+            while self.node.poll() is None:
+                time.sleep(0.01)
+                for port in list(world.open.values()):
+                    with port.news:  # between two answers, and before the boot line that follows when the board forgets it
+                        if highest() > 1890 and not self.asleep and time.monotonic() - last >= 1:
+                            last = time.monotonic()
+                            port.push(b"~high %d\n" % highest())
+        threading.Thread(target=run, daemon=True).start()
+
+
 # Somebody presses the blue button on a broken card: README.md, "The text protocol"
 PRESS = (b'~press heal\n~fram r 002000 1024\n{"r":"heal","broken":4,"healed":0,"left":4,"names":0,"repairs":7}\n'
          b'~press check\n~crc 0 1111 1111\n{"r":"check","ok":11,"calc":["1111","2222","3333","4444"],"kept":["1111","2222","0000","4444"]}\n')

@@ -437,6 +437,14 @@ class Supply:
                 self.high = highest
         return None not in (mv, top)
 
+    def warned(self, highest):
+        """The board says by itself how high its voltage was since its start."""
+        if self.hub.real:
+            with self.change():
+                if highest > (self.top or 0):
+                    self.mv, self.top = None, highest  # what we knew about now is too old
+                self.high = max(self.high or 0, highest)
+
     def press(self, button):
         """A person presses this button of the alarm. Returns False if it isn't there now."""
         with self.change():
@@ -538,6 +546,8 @@ class Hub:
         """The board sends plain ASCII. The page never sees a line with anything else, or half an answer.
         ~press: somebody pressed the blue button, and the board runs a command by itself. Everything up to the next
         JSON line belongs to that. The pages hear it, but it isn't the answer that ask() waits for."""
+        if line.startswith("~high"):
+            return self.warned(line)
         clean = line if line.isprintable() and line.isascii() else ""
         if clean == "~fram lost":  # is it the voltage? We ask as soon as nobody talks
             self.supply.reading(None)
@@ -560,6 +570,16 @@ class Hub:
             return self.answered(clean, {"line": clean})
         if clean:
             self.tell({"line": clean})
+
+    def warned(self, line):
+        """~high 2600: between two commands, the board says by itself that its voltage was too high, again and again until it starts anew.
+        So it is no answer, no part of a press, and nobody who talks. A damaged one is a reason to ask, if we don't know it yet."""
+        mv = line[6:]
+        if line[:6] == "~high " and len(mv) == 4 and mv.isascii() and mv.isdecimal() and Supply.HIGH < int(mv) <= Supply.MOST:
+            self.supply.warned(int(mv))
+        elif (self.supply.top or 0) <= Supply.HIGH:
+            self.supply.reading(None)
+            self.hurry = True
 
     def answer_to_us(self, line, mine):
         """A line of the answer to our own question. Nobody else hears it."""

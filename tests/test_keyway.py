@@ -992,6 +992,7 @@ class Supplied(Bench):
     """The F-RAM needs 1,710 to 1,890 mV. A loose contact can make a real 2,600 mV look like 1,409, so a low number proves nothing."""
 
     old = False  # a board with an older firmware, which doesn't say the highest voltage since its start
+    warns = True  # the board says ~high by itself. A test that proves our questions must switch this off, or it would prove nothing
     top = 0
 
     @property
@@ -1026,6 +1027,7 @@ class Supplied(Bench):
                     self.top = self.mv
                 return serial.hello(run(line), mv=self.mv, typed=typed, max=None if self.old else self.top) if line == b"hello" else run(line)
             board.run = answer
+            board.warns(lambda: self.top if self.warns and typed and not self.old else 0)
         with mock.patch.object(serial.Board, "__init__", measuring):
             board = self.begin()
         self.me, self.page = {"Origin": f"http://localhost:{self.a.http}"}, Page(self.a.http)
@@ -1044,6 +1046,7 @@ class Voltage(Supplied):
     """What the pages hear about the voltage, and who can end the alarm."""
 
     def test_the_board_remembers_what_nobody_asked_for(self):
+        self.warns = False
         board = self.start(1800, every=1)
         self.shows("in range", 1800)
         with self.hub.lock:  # so nobody can ask while it is high
@@ -1134,6 +1137,7 @@ class Voltage(Supplied):
         self.shows("high", 2600)
 
     def test_the_limits(self):
+        self.warns = False
         self.start(1890)
         self.shows("in range", 1890)
         for self.mv, state in (1710, "in range"), (1709, "unknown"), (1409, "unknown"), (0, "unknown"), (1800, "in range"), (1891, "high"):
@@ -1153,6 +1157,7 @@ class Voltage(Supplied):
         self.assertEqual([m for m in self.page.heard if "line" in m], [{"line": "~fram lost"}])
 
     def test_the_answer_to_anybodys_hello_counts(self):
+        self.warns = False
         board = self.start(1800, every=99)
         self.shows("in range", 1800)  # keyway.py itself has asked at its start
         self.mv = 2600
@@ -1211,6 +1216,144 @@ class Voltage(Supplied):
         page = Page(self.a.http)
         soon(lambda: len(page.supply) == 2, LONG)
         self.assertEqual([m["supply"] for m in page.supply], ["in range", "high"])
+
+
+class Warned(Supplied):
+    """The board says by itself that its voltage was too high: ~high 2600. No question can come too late for that."""
+
+    def quiet_board(self, **options):
+        """A board that is well. The test itself sends the lines, and Keyway asks for nothing."""
+        self.warns = False
+        board = self.start(1800, **{"every": 99, **options})
+        self.shows("in range", 1800)
+        return board
+
+    def says(self, line=b"~high 2600\n"):
+        self.world.open["COM5"].push(line)
+
+    def lines(self):
+        return [m["line"] for m in self.page.heard if "line" in m]
+
+    def test_a_short_peak_and_then_the_black_button(self):
+        """The board forgets the peak before we have asked. It is the finding of the fifth review."""
+        board = self.start(1800, every=99)
+        self.shows("in range", 1800)
+        before = board.commands.count("hello")
+        self.mv = 2600
+        time.sleep(0.3)
+        self.mv = 1800
+        self.black_button()
+        self.shows("high", 1800)
+        self.assertEqual((self.page.supply[-1]["high"], self.page.supply[-1]["end"]), (2600, ["measured"]))
+        self.assertEqual(json.loads(keyway.Supply.FILE.read_text()), {"high": 2600})
+        self.assertEqual(board.commands.count("hello"), before + 1)  # only the one of the new start
+        self.assertTrue(self.press())
+        time.sleep(1.3)
+        self.shows("in range", 1800)  # the board has forgotten it, so it says nothing more
+
+    def test_in_the_middle_of_a_long_act(self):
+        """While a page plays an act, we ask nothing. The warning comes, and the old number of now is no longer true."""
+        board = self.start(1800, every=0.2)
+        self.shows("in range", 1800)
+        self.request("POST", "/api/cmd", "check", **self.me, **{"X-Page": "one"})
+        before = board.commands.count("hello")
+        self.mv = 2600
+        self.shows("high", None)
+        self.assertEqual((self.page.supply[-1]["high"], self.page.supply[-1]["max"], self.page.supply[-1]["end"]), (2600, 2600, []))
+        self.assertEqual(json.loads(self.request("POST", "/api/cmd", "check", **self.me, **{"X-Page": "one"})[2])["ok"], 15)
+        self.assertEqual(board.commands.count("hello"), before)
+        self.request("POST", "/api/rest", "", **self.me, **{"X-Page": "one"})
+        self.shows("high", 2600)
+
+    def test_it_is_never_an_answer(self):
+        """Right before an answer, in it and behind it, for somebody's command and for our own question."""
+        board = self.quiet_board()
+        self.ask("check")
+        soon(lambda: self.lines()[-1:] == ["~irq 6"], LONG)
+        right = self.lines()
+        for place in b"", b"}\n", b"~irq 6\n":
+            for ours in False, True:
+                with self.subTest(place, ours=ours):
+                    self.hub.supply.high = None
+                    self.page.heard.clear()
+                    board.plan = [(place, b"~high 2600\n")]
+                    if ours:
+                        self.hub.hurry = True
+                        soon(lambda: not board.plan and not self.hub.mine, LONG)
+                        self.assertTrue(self.hub.valid)
+                    self.assertEqual(self.ask("check")["ok"], 15)
+                    soon(lambda: self.lines()[-1:] == ["~irq 6"], LONG)
+                    self.assertEqual(self.lines(), right)  # and no page hears the raw line
+                    self.assertEqual(self.hub.supply.high, 2600)
+        self.assertTrue(self.hub.answers.empty())
+        self.assertEqual([m for m in self.page.heard if "lost" in m], [])
+
+    def test_in_the_middle_of_a_press(self):
+        """It neither ends the press of the blue button nor keeps it alive."""
+        self.quiet_board()
+        self.says(b"~press heal\n~high 2600\n~fram r 002000 1024\n")
+        self.shows("high", None)
+        soon(lambda: len(self.lines()) == 2, LONG)
+        self.assertTrue(self.hub.pressed)
+        self.says(b'~high 2600\n{"r":"heal"}\n~high 2600\n')
+        soon(lambda: len(self.lines()) == 3, LONG)
+        self.assertEqual((self.hub.pressed, self.lines()), (False, ["~press heal", "~fram r 002000 1024", '{"r":"heal"}']))
+        with mock.patch.object(keyway.Hub, "PRESS", 1):
+            self.says(b"~press check\n")
+            begun = time.monotonic()
+            while time.monotonic() - begun < LONG and "noise" not in self.lines()[-1]:
+                self.says()
+                time.sleep(0.05)
+        self.assertIn("noise", self.lines()[-1])
+
+    def test_a_board_without_a_name(self):
+        """The first hello was damaged, so we ask nothing. The warning counts."""
+        self.warns = False
+        board = Question.named(self, b"~eyway 0.1")
+        self.shows("in range", 1800)
+        self.says()
+        self.shows("high", None)
+        self.assertEqual(board.commands.count("hello"), 1)  # only the one of the start
+
+    def test_the_questions_keep_their_pace(self):
+        """The warning is no sign that somebody talks, and no reason to ask."""
+        board = self.quiet_board(every=0.5, quiet=0.3)
+        with mock.patch.object(keyway.Hub, "LATEST", 9999):
+            before, begun = board.commands.count("hello"), time.monotonic()
+            while (took := time.monotonic() - begun) < 4:
+                self.says()
+                time.sleep(0.02)
+            asked = board.commands.count("hello") - before
+        self.assertTrue(2 <= asked <= took / 0.5 + 1, asked)
+
+    def test_every_line(self):
+        """Only ~high and four digits from 1891 to 3600 are a warning. All else that begins so is damage, and we ask."""
+        self.quiet_board()
+        with self.hub.lock:  # nobody asks now
+            for line, high in (("~high 1891", 1891), ("~high 2600", 2600), ("~high 3600", 3600), ("~high 1890", None), ("~high 3601", None), ("~high 0000", None), ("~high 9999", None),
+                               ("~high 260", None), ("~high 26000", None), ("~high 02600", None), ("~high  260", None), ("~high 2600 ", None), ("~high 26OO", None), ("~high 26\ufffd0", None),
+                               ("~high \u0662\u0666\u0660\u0660", None), ("~high +260", None), ("~high -260", None), ("~high 2_60", None), ("~high 2600 1", None), ("~high", None), ("~high2600", None), ("~high\ufffd2600", None),
+                               ("~highest 2600", None), ("~high\t2600", None)):
+                with self.subTest(line):
+                    self.hub.supply.reading({"mv": 1800, "max": 1800, "typed": 1800})
+                    self.hub.supply.high, self.hub.hurry, self.hub.talked = None, False, 7
+                    self.hub.heard(line)
+                    supply = self.hub.supply
+                    self.assertEqual((supply.high, supply.mv, supply.top, self.hub.hurry, self.hub.talked), (high, None, high, not high, 7))
+        self.assertEqual(self.lines(), [])
+
+    def test_a_damaged_one_makes_us_ask_soon(self):
+        board = self.quiet_board()
+        self.top = 2600  # the board remembers it, and noise has eaten a digit of its warning
+        self.says(b"~high 26\xff0\n")
+        self.shows("high", 1800)
+        self.assertEqual(self.page.supply[-1]["max"], 2600)
+        soon(lambda: not self.hub.mine, LONG)
+        before = board.commands.count("hello")
+        for _ in range(20):  # now we know it, so more damage is no reason to ask, and the band doesn't change
+            self.says(b"~high 26\xff0\n")
+            time.sleep(0.05)
+        self.assertEqual((board.commands.count("hello"), self.page.supply[-1]["mv"]), (before, 1800))
 
 
 class Saved(Supplied):
@@ -1306,6 +1449,7 @@ class Saved(Supplied):
             self.assertEqual((pages[0].supply[-1]["end"], pages[0].supply[-1]["high"]), (["off"], 2600))
             for wrong in "measured", "none", "":
                 self.assertFalse(self.press(wrong))
+            self.hub.heard("~high 2600")
             for mv in 1800, 3000:  # whatever it says
                 self.hub.answered(json.dumps({"r": "hello", "fw": "keyway 0.1", "mv": mv, "max": mv, "typed": 0}), {"line": "x"})
             self.assertEqual([len(p.supply) for p in pages], [1, 1])
@@ -1322,6 +1466,8 @@ class Saved(Supplied):
 
 class Question(Supplied):
     """keyway.py asks the board by itself. Nobody may notice it, whatever happens to the question."""
+
+    warns = False
 
     def test_the_question_never_mixes_with_anybody(self):
         """Questions without a pause, two scripts, and the blue button: every answer finds the one who waits for it."""
@@ -1774,4 +1920,4 @@ class Web(Bench):
 
 
 if __name__ == "__main__":
-    main(__file__, Noise, Question, Rehearsal, Voltage, Saved, Tabs, Minutes, Faults, Driver, Finding, Web, Together, Button, Emulated, Sentences, Practice)
+    main(__file__, Noise, Question, Rehearsal, Voltage, Warned, Saved, Tabs, Minutes, Faults, Driver, Finding, Web, Together, Button, Emulated, Sentences, Practice)
