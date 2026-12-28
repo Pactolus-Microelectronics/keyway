@@ -43,7 +43,7 @@ static const uint8_t light[] = { 0x8D, 0x14, 0xAF };  /* make the panel's voltag
 enum { PIECE = 16, FIRST = 2, LAST = FIRST + sizeof memory / PIECE, DONE = LAST + 1 };
 _Static_assert(sizeof setup <= PIECE && sizeof home <= PIECE && sizeof light <= PIECE, "a piece is too long");
 static int step = DONE;                 /* the next piece */
-static int fresh, tries;                /* is there a new picture; attempts left for this one */
+static int fresh, tries;                /* does the picture have to go out (again); attempts left for this one */
 static uint8_t address = 0x3C, known;   /* 0x3C or 0x3D; has it answered? */
 
 void oled_draw(const char *small, const char *big) {
@@ -52,6 +52,8 @@ void oled_draw(const char *small, const char *big) {
     line(big, 16, 48, 6);
     fresh = 1;                          /* a picture on its way is sent to its end first, or new ones could stop it forever */
 }
+
+void oled_again(void) { fresh = 1; }    /* what is in memory now. If a picture is on its way, this waits for its end */
 
 int oled_step(void) {
     if (step == DONE) {

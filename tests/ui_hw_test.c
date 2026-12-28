@@ -18,11 +18,13 @@ static void chip_unmask(uint32_t was);
 #define IRQ_OFF chip_mask
 #define IRQ_BACK chip_unmask
 #define oled_draw drawn                    /* the texts for the screen end here */
+#define millis board_clock
 #include "../firmware/ui_hw.c"
 #undef oled_draw
+#undef millis
 void oled_draw(const char *small, const char *big);
-static char texts[400];
-void drawn(const char *small, const char *big) { size_t n = strlen(texts); snprintf(texts + n, sizeof texts - n, "%s/%s ", small, big); oled_draw(small, big); }
+static char texts[400]; static int pictures;   /* and how many */
+void drawn(const char *small, const char *big) { pictures++; size_t n = strlen(texts); snprintf(texts + n, sizeof texts - n, "%s/%s ", small, big); oled_draw(small, big); }
 
 static int checks, failed;
 #define CHECK(x) do { checks++; if (!(x)) { failed++; printf("%s:%d: wrong: %s\n", __FILE__, __LINE__, #x); } } while (0)
@@ -32,6 +34,7 @@ enum { RC = 0x40023800, PA = 0x40020000, PC = 0x40020800, PD = 0x40020C00, T4 = 
 static uint32_t rcc[64], pa[16], pc[16], pd[16], t4[20], adc[256];
 static double ns;                          /* the time */
 static uint32_t clock_ms;
+uint32_t board_clock(void) { return clock_ms; }
 static int in_irq, sends;                  /* are we in the SysTick interrupt? transfers to the screen */
 static int masked, strange;                /* interrupts off? how often was something wrong? */
 static double masked_since, masked_longest;
@@ -170,7 +173,7 @@ static void power_up(void) {
     t4[11] = 0xFFFF;
     memset(&w, 0, sizeof w); w.vdda = 3; w.pf = 15; w.calibration = 1502; w.noise = 2; w.down = 50; w.up = 40;
     ns = 0; masked = strange = 0; masked_longest = 0; pin = cap = 0; vref_on = adc_on = sampled = done = -1; calibration_read = starts = in_row = fresh = sends = 0;
-    ready = 0; last_mv = max_mv = highest = 0; clock_ms = 0; ups = 0; pulled_up = -9;
+    sent_at = 0; ready = 0; last_mv = max_mv = highest = 0; clock_ms = 0; ups = 0; pulled_up = -9;
     used4[0] = 0; used4[1] = 0xFFFF;
 }
 static void board(void) { power_up(); ui_board_start(); pass(1e6); }
@@ -484,7 +487,7 @@ static void test_short_selftest(void) {
 static void test_screen(void) {
     static uint32_t with[24000];
     for (int kind = NONE; kind <= HANGS; kind++) {
-        board(); w.wire = 1; w.rail = 1.8; w.noise = 0; w.screen = kind; memset(show, 0, sizeof show);
+        board(); w.wire = 1; w.rail = 1.8; w.noise = 0; w.screen = kind; memset(show, 0, sizeof show); pictures = 0;
         CHECK(sends == 0);
         lights(15); screen("CARD 1", "6000");
         int idles = 0; fram_idles = 0;
@@ -492,13 +495,51 @@ static void test_screen(void) {
         board_test();
         while (clock_ms < 23000) { next_ms(); board_idle(); idles++; }
         CHECK(fram_idles == idles); CHECK(idles > 20000);    /* every time, with every kind of screen, also in the self-test */
-        CHECK(kind == THERE ? sends > 8 * 67 : sends >= 9 && sends < 40);     /* nobody there: a few tries for each picture */
+        /* Every picture has its 67 pieces, or two tries if nobody is there. 11 more are the same ones again, at 2, 4 ... 22 seconds. */
+        CHECK(pictures == 10); CHECK(sends == (kind == THERE ? 67 : 2) * (pictures + 11));
         if (kind == NONE) { memcpy(with, show, sizeof show); continue; }
         int late = 0, elsewhere = 0;
         for (int i = 1; i < 23000; i++) if (show[i] != with[i]) { late++; elsewhere += i < 9000 || i > 9100; }
         printf("ui_hw: the show with a screen that %s: %d of 23,000 ms differ\n", kind == HANGS ? "hangs" : "works", late);
         CHECK(late <= 8); CHECK(elsewhere == 0);
     }
+}
+
+/* A screen forgets everything when a contact is loose for a moment. So it gets the same picture again every 2 seconds, also in the
+   self-test, and nobody draws it again. */
+static void test_same_again(void) {
+    static const uint32_t start[] = { 0, 5000, 0xFFFFFFFF - 7000 };   /* in the last one, millis() wraps around */
+    for (int k = 0; k < 3; k++) {
+        board(); w.screen = THERE; clock_ms = sent_at = start[k];
+        lights(15); screen("CARD 1", "6000"); texts[0] = 0; pictures = 0;
+        for (uint32_t t = 0; t < 21000; t++) {
+            int before = sends;
+            tick(clock_ms + 1); board_idle();
+            CHECK(sends - before <= 1);                       /* one piece, and then main.c looks for a command */
+            uint32_t since = (t + 1) % 2000;                  /* 67 ms of sending, and then nothing until the next time */
+            CHECK(sends - before == (t < 67 || (t > 1000 && since < 67)));
+        }
+        CHECK(sends == 67 * 11); CHECK(!texts[0] && !pictures);
+    }
+    /* main.c draws a second time after 1,000 ms, for a screen that wakes up late. That one doesn't move the others. */
+    board(); w.screen = THERE; lights(15); screen("CARD 1", "6000");
+    while (clock_ms < 1000) { tick(clock_ms + 1); board_idle(); }
+    CHECK(sends == 67); screen("CARD 1", "6000");
+    while (clock_ms < 1999) { tick(clock_ms + 1); board_idle(); }
+    CHECK(sends == 2 * 67);
+    while (clock_ms < 2100) { tick(clock_ms + 1); board_idle(); }
+    CHECK(sends == 3 * 67);
+    /* A command keeps main.c busy for 7 seconds: one picture for all of them, and not four in a row. */
+    clock_ms += 7000; int before = sends;
+    for (int i = 0; i < 1900; i++) { tick(clock_ms + 1); board_idle(); }
+    CHECK(sends == before + 67);
+    /* In the self-test the picture of the test comes again, not the one of main.c, and no text is new because of it. */
+    board(); w.wire = 1; w.rail = 1.8; w.noise = 0; w.screen = THERE; screen("CARD 1", "6000"); board_test(); texts[0] = 0; pictures = 0;
+    while (clock_ms < 1900) { tick(clock_ms + 1); board_idle(); }
+    before = sends; CHECK(!strcmp(texts, "LIGHT/GREEN "));
+    while (clock_ms < 11900) { tick(clock_ms + 1); board_idle(); }
+    CHECK(!strcmp(texts, "LIGHT/GREEN LIGHT/ORANGE LIGHT/RED LIGHT/BLUE PIN PC1 mV/1800 "));
+    CHECK(pictures == 5); CHECK(sends - before == (4 + 5) * 67);     /* four new ones, and one again at 2, 4 ... 10 seconds */
 }
 
 /* A measurement every 100 ms, and each one as long as it can be: a bad contact that needs all three tries, and a screen
@@ -549,6 +590,7 @@ int main(void) {
     test_selftest();
     test_short_selftest();
     test_screen();
+    test_same_again();
     test_steady();
     CHECK(never == 0); CHECK(analog > 1000);             /* PC1, in everything above */
     printf("ui_hw: %d checks, %d failed\n", checks, failed);

@@ -112,6 +112,7 @@ static void forget(void) {
 static void test_picture(void) {
     connect(0x3C);
     CHECK(oled_step() == 0); CHECK(transfers == 0);       /* nothing drawn, nothing to send */
+    oled_again(); CHECK(send_all() == 67); CHECK(chip.on && dots(0, 64) == 0);    /* asked before anything is drawn: an empty screen */
     us = longest = 0;
     oled_draw("I", "I");
     CHECK(us == 0);                                       /* drawing never touches the bus */
@@ -228,6 +229,49 @@ static void test_trouble(void) {
     oled_draw("CARD 3", "6000"); send_all(); CHECK(!memcmp(good, chip.ram, 1024));
 }
 
+/* The same picture once more, without drawing it: for a screen that lost its power and that nobody has told anything new. */
+static void test_again(void) {
+    uint8_t good[1024], other[1024];
+    connect(0x3C); oled_draw("CARD 3", "6000"); send_all(); memcpy(good, chip.ram, 1024);
+    uint32_t want = dots(0, 64);
+    /* It is dark after a loose contact, and stays dark. Then the whole picture comes back, with the setup. */
+    chip_off(); CHECK(oled_step() == 0); CHECK(dots(0, 64) == 0);
+    transfers = 0; oled_again(); CHECK(transfers == 0);   /* this never touches the bus either */
+    CHECK(send_all() == 67); CHECK(!memcmp(good, chip.ram, 1024)); CHECK(chip.on && chip.pump); CHECK(dots(0, 64) == want);
+    CHECK(oled_step() == 0);                              /* once, not for ever */
+    /* A screen that is well shows the same picture all the time. */
+    oled_again(); do CHECK(dots(0, 64) == want); while (oled_step());
+    /* In the middle of a picture, at every place: this one goes to its end first, and doesn't start over. Then comes the other one. */
+    for (int at = 1; at < 67; at++) {
+        oled_draw("X", "88"); send_all(); memcpy(other, chip.ram, 1024);
+        oled_draw("CARD 3", "6000");
+        for (int i = 0; i < at; i++) oled_step();
+        oled_again();
+        for (int i = at; i < 67; i++) CHECK(oled_step() == 1);
+        CHECK(!memcmp(good, chip.ram, 1024));             /* 67 pieces in all, and it is complete */
+        CHECK(memcmp(good, other, 1024)); CHECK(send_all() == 67); CHECK(!memcmp(good, chip.ram, 1024));
+    }
+    /* Asked again and again, after every 10 pieces: each picture still gets to its end. */
+    chip_off(); for (int i = 0; i < 100; i++) { oled_again(); for (int k = 0; k < 10; k++) oled_step(); }
+    CHECK(!memcmp(good, chip.ram, 1024)); CHECK(dots(0, 64) == want); send_all();
+    /* A picture that is drawn and not on its way yet isn't lost, and isn't sent twice. */
+    oled_draw("X", "88"); oled_again(); CHECK(send_all() == 67); CHECK(!memcmp(other, chip.ram, 1024));
+    oled_again(); oled_draw("CARD 3", "6000"); CHECK(send_all() == 67); CHECK(!memcmp(good, chip.ram, 1024));
+    /* The contact is lost in the middle, at every place, and comes back: the next time helps. */
+    for (int at = 0; at < 67; at++) {
+        oled_again(); for (int i = 0; i < at; i++) oled_step();
+        chip.there = 0; send_all(); CHECK(oled_step() == 0);
+        chip.there = 1; chip_off(); oled_again(); send_all(); CHECK(!memcmp(good, chip.ram, 1024)); CHECK(dots(0, 64) == want);
+    }
+    /* Without a screen it costs two short attempts, and with a stuck bus no more than a new picture. */
+    chip.there = 0; oled_again(); send_all();
+    us = transfers = 0; oled_again(); for (int i = 0; i < 1000; i++) oled_step();
+    CHECK(transfers == 2); CHECK(us < 300);
+    chip.hangs = 1; us = transfers = 0; oled_again(); for (int i = 0; i < 1000; i++) oled_step();
+    CHECK(transfers == 2); CHECK(us < 5000);
+    chip.hangs = 0; connect(0x3C); oled_again(); send_all(); CHECK(dots(0, 64) == want);
+}
+
 static void pictures(void) {
     static const char *text[][2] = {
         { "TEAMGROUP", "6000" }, { "CARD 3 OF 6", "HEALTHY" }, { "BLOCK 2", "BROKEN" }, { "F-RAM SUPPLY", "1.80 V" },
@@ -244,6 +288,7 @@ int main(int n, char **arg) {
     test_length();
     test_missing();
     test_trouble();
+    test_again();
     if (n == 2) pictures();
     printf("oled: %d checks, %d failed\n", checks, failed);
     return failed != 0;

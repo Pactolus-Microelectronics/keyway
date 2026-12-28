@@ -65,8 +65,9 @@ You need Rust 1.88 or newer with the target `thumbv7em-none-eabihf`, and `arm-no
 | Build the core for the page again, after a change in `core/` | `bash build-core.sh`; its first lines name the tools that it needs |
 
 `firmware/board_hw.c` starts the real board. `ui_hw.c` drives the lights, the button and the
-voltage meter, and `i2c1.c` the small screen. The stick is still an empty function. A driver file that
-defines the same function replaces the empty one.
+voltage meter, and `i2c1.c` the small screen. The screen gets its picture again every 2 seconds, so it comes back by
+itself after a loose contact. The stick is still an empty function. A driver file that defines the same function
+replaces the empty one.
 
 More than 1.89 V can destroy the F-RAM, so it has two locks. A person measures its supply and types the value
 (`--i-measured`), and from then on the board measures it too: at the start, around every access, and about every 0.1 s in

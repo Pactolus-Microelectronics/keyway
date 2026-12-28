@@ -25,11 +25,15 @@
 void oled_draw(const char *small, const char *big);
 
 /* Sends the next piece. 1: call me again. 0: all is sent, or no screen answers. In that
-   case it tries again only after the next oled_draw(). So a missing screen costs two short
-   attempts per picture: 0.2 ms, or 4 ms if something holds the bus.
-   Only the next picture repairs a screen that lost its power in between, or whose very
-   first transfer failed. Draw once more a little after the start. */
+   case it tries again only after the next oled_draw() or oled_again(). So a missing screen costs two
+   short attempts each time: 0.2 ms, or 4 ms if something holds the bus.
+   A screen that lost its power in between, or whose very first transfer failed, stays dark until
+   the next picture or the next oled_again(). */
 int oled_step(void);
+
+/* The last picture goes out once more, with the whole setup, and nothing is drawn. The screen forgets everything when a
+   contact is loose for a moment, and it can't tell us. A picture that is on its way is sent to its end first. */
+void oled_again(void);
 
 /* The board gives us this: START, address, n bytes, STOP. 0 = the screen
    acknowledged every byte. It must give up after 2 ms, also when the bus hangs. */
