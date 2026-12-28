@@ -426,10 +426,11 @@ class Broken(Bench):
         """The F-RAM has a supply of its own, the 1.8 V stick. So USB comes second, and the order can't wait for the table."""
         for mv in 1891, 2600:
             text = self.only("voltage", f"{mv} mV", disguise={**PARTS, b'"mv":0': b'"mv":%d' % mv})
-            self.assertRegex(text, r"voltage +FAIL +SWITCH THE 1\.8 V STICK OFF NOW\. .*Pulling USB doesn't help.*Then unplug USB")
+            self.assertRegex(text, r"voltage +FAIL +SWITCH THE 1\.8 V STICK OFF NOW\. .*Pulling USB doesn't help.*Then unplug the board's USB cable")
             for order in re.findall("SWITCH THE.*", text):  # nobody may set the stick while the F-RAM hangs on it
-                at = [order.index(step) for step in ("unplug USB", "Pull out the wire", "Switch the stick on", "set it to 1.8 V with the multimeter", "switch it off again",
-                                                     "Put the wire back", "switch the stick on", "measure at the F-RAM's own contacts", "Only then plug USB in")]
+                at = [order.index(step) for step in ("unplug the board's USB cable", "Pull out the stick's 1.8 V wire", "Switch the stick on", "set it to 1.8 V with the multimeter", "switch it off again",
+                                                     "Put the wire back", "switch the stick on", "measure at the F-RAM's own contacts",
+                                                     "Only if it is between 1.71 and 1.89 V there, plug USB in", "If not, switch the stick off and start again")]
                 self.assertEqual(at, sorted(at), order)
                 self.assertNotIn("black button", order)  # USB comes in last, and that starts the board anyway
             self.assertLess(text.index("SWITCH THE 1.8 V STICK OFF NOW"), text.index("  hello  "), text)
@@ -911,7 +912,7 @@ class Alarm(Bench):
             for parts in PARTS, None:
                 with self.subTest(alarm, bare=not parts):
                     text = self.only("voltage", number, disguise=parts, alarm=alarm)
-                    self.assertRegex(text, r"voltage +FAIL +SWITCH THE 1\.8 V STICK OFF NOW\. .*Pull out the wire.*start keyway\.py.*press the button there")
+                    self.assertRegex(text, r"voltage +FAIL +SWITCH THE 1\.8 V STICK OFF NOW\. .*Pull out the stick's 1.8 V wire.*start keyway\.py.*press the button there")
                     self.assertLess(text.index("SWITCH THE"), text.index("  hello  "))  # the table comes much too late
                     self.assertEqual(ALARM.read_bytes(), alarm)
 

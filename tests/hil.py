@@ -44,8 +44,8 @@ TOP = 3600  # mV. The board can't measure more than its own supply, and firmware
 VOLTS = re.compile(rb'"(mv|max)":(\d{1,9})[,}]|~(high) (\d{1,9})(?=\D)')
 ORDER = "SWITCH THE 1.8 V STICK OFF NOW"
 # What comes after it. Nobody may set the stick while the F-RAM hangs on it. The same words stand in build-hw.sh.
-STEPS = ("Then unplug USB. Pull out the wire that brings the stick's 1.8 V to the breadboard. Switch the stick on, set it to 1.8 V with the multimeter, "
-         "and switch it off again. Put the wire back, switch the stick on, and measure at the F-RAM's own contacts. Only then plug USB in")
+STEPS = ("Then unplug the board's USB cable. Pull out the stick's 1.8 V wire, so that nothing hangs on the stick. Switch the stick on, set it to 1.8 V with the multimeter, "
+         "and switch it off again. Put the wire back, switch the stick on, and measure at the F-RAM's own contacts. Only if it is between 1.71 and 1.89 V there, plug USB in. If not, switch the stick off and start again")
 MULTIMETER = "Measure with the multimeter before you turn anything, and pull out the stick's 1.8 V wire before you set it"
 WIRING = "wire|contact|cable|ground|loose"  # words that send a person to a wire
 PATIENCE = Wire.PATIENCE  # an answer that comes later than this is lost for the page too
