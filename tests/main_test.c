@@ -24,10 +24,12 @@ static long power, written;           /* bytes until the power fails; bytes that
 static int held, idle;
 static uint32_t lies;                 /* bit n: the n-th read after power-up arrives with one wrong bit */
 static int reads, bad_line, gone;     /* bad_line: a 0 after three 1s always arrives as a 1. gone: fram.c noticed, and uses normal memory */
-static const char *lines[8];          /* what the laptop sends */
+static const char *lines[8];          /* what the laptop sends. "...": a pause, in which the first two letters of the next line arrive */
 static int presses[8], next_line, next_press;
 static char said[1 << 16], top[32], big[32];
 static uint32_t said_n, light, mv, most, now;     /* most: the highest voltage that somebody has measured since the start */
+static uint32_t begin, nap = 600, early;          /* what the clock says at power-up; how long one board_idle() takes, in ms; letters that came in the pause */
+static int naps = 12, high_nap;       /* so many times board_idle(), then the test is over; in this one it measures 2,600 mV, and later all is well again */
 static jmp_buf off;
 volatile uint32_t uart_interrupts;
 
@@ -61,13 +63,15 @@ static uint32_t rises;                /* the supply climbs: each measurement sho
 uint32_t rail_mv(void) { mv += rises; if (mv > most) most = mv; return mv; }
 uint32_t rail_max(void) { return most; }
 void screen(const char *a, const char *b) { snprintf(top, sizeof top, "%s", a); snprintf(big, sizeof big, "%s", b); }
-void board_idle(void) { now += 600; if (++idle > 12) longjmp(off, 2); }   /* nothing left to do: the test is over */
+void board_idle(void) { now += nap; if (++idle > naps) longjmp(off, 2); if (idle == high_nap) most = 2600; }
 void board_test(void) { }
 void uart_init(void) { }
 void uart_put(char c) { if (said_n < sizeof said - 1) said[said_n++] = c; said[said_n] = 0; }
 int uart_line(char *to, int cap) {
     if (next_line == 8 || !lines[next_line]) return 0;
+    if (!strcmp(lines[next_line], "...")) { next_line++; uart_interrupts += early = 2; return 0; }
     snprintf(to, (size_t)cap, "%s", lines[next_line++]);
+    uart_interrupts += (uint32_t)strlen(to) + 1 - early; early = 0;       /* one for each letter, and one for the line end */
     if (next_line == goes_line) gone = 1;
     return 1;
 }
@@ -104,7 +108,7 @@ uint32_t kw_unbrand(uint8_t *c, const uint8_t *name, size_t n) { memset(c + 521,
 
 /* Power on. Runs until the power fails (1) or until there is nothing left to do (2). */
 static int start_up(long bytes) {
-    power = bytes; written = 0; reads = gone = writes = 0; looks = 0; idle = 0; now = 0; next_line = next_press = 0; said_n = 0; said[0] = 0; top[0] = big[0] = 0; most = 0;
+    power = bytes; written = 0; reads = gone = writes = 0; looks = 0; idle = 0; now = begin; uart_interrupts = early = 0; next_line = next_press = 0; said_n = 0; said[0] = 0; top[0] = big[0] = 0; most = 0;
     repairs = 0; file_len = 0; plugged = 1; news = 1; anew = fram_was = 0;                     /* the RAM of a chip that just got power */
     int how = setjmp(off);
     if (!how) firmware();
@@ -114,6 +118,13 @@ static void laptop(const char *a, const char *b, const char *c) { memset(lines, 
 static void press_on(int a, int b, int c) { memset(presses, 0, sizeof presses); presses[0] = a; presses[1] = b; presses[2] = c; }
 static void noise(uint32_t seed) { for (int i = 0; i < SIZE; i++) { seed = seed * 1103515245 + 12345; fram[i] = (uint8_t)(seed >> 16); } }
 static int times(const char *what) { int n = 0; for (const char *p = said; (p = strstr(p, what)); p++) n++; return n; }
+/* Every line ~high stands between two commands: right behind the boot line, the end of an answer, the button's work or another ~high. */
+static int high_outside(void) {
+    const char *before = "";
+    for (char *p = said; *p; before = p, p = strchr(p, '\n') + 1)
+        if (!strncmp(p, "~high ", 6) && strncmp(before, "{\"r\":\"boot\"}", 12) && strncmp(before, "~irq ", 5) && strncmp(before, "~high ", 6) && strncmp(before, "{\"r\":\"check\"", 12)) return 0;
+    return 1;
+}
 
 int main(void) {
     CHECK(anew == 0);                                             /* like the start code of the board, start_up() sets it to 0 */
@@ -259,6 +270,36 @@ int main(void) {
     high_line = 0; rises = 1; laptop("hello", 0, 0);                                             /* max knows the measurement of this very answer */
     CHECK(start_up(FOREVER) == 2 && strstr(said, "\"mv\":1802,\"max\":1802,"));                  /* the first one was for the screen */
     mv = rises = 0;
+
+    /* The board says a voltage that is too high by itself, because the laptop's next question can come too late: somebody
+       presses the black button first, and then nobody ever hears of it. Only a firmware with a typed voltage does. */
+    laptop(0, 0, 0); mv = 2600; CHECK(start_up(FOREVER) == 2 && !strstr(said, "~high"));
+    typed_mv = 1800; nap = 10; naps = 1000;                       /* 10 seconds */
+    static const uint32_t good_mv[] = { 0, 1409, 1800, 1890 }, high_mv[] = { 1891, 2600, 3600 }, clocks[] = { 0, 0xFFFFFFFFu - 4995, 0xFFFFFFFFu - 5 };
+    for (int i = 0; i < 4; i++) { mv = good_mv[i]; CHECK(start_up(FOREVER) == 2 && !strstr(said, "~high")); }
+    for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) {     /* at once, and then every second. The clock starts again after 49 days */
+        char line_[20]; snprintf(line_, sizeof line_, "}\n~high %u\n", (unsigned)high_mv[i]);
+        mv = high_mv[i]; begin = clocks[k];
+        naps = 1; CHECK(start_up(FOREVER) == 2 && times("~high ") == 1 && strstr(said, line_) && high_outside());
+        naps = 95; CHECK(start_up(FOREVER) == 2 && times("~high ") == 1);
+        naps = 1000; CHECK(start_up(FOREVER) == 2 && times("~high ") >= 9 && times("~high ") <= 11 && times(line_ + 2) == times("~high "));
+    }
+    /* It rises for one measurement, long after the start and whatever the clock says, and later all is well again. */
+    mv = 1800; high_nap = 500;
+    for (int k = 0; k < 3; k++) {
+        begin = clocks[k];
+        naps = 499; CHECK(start_up(FOREVER) == 2 && !strstr(said, "~high"));
+        naps = 500; CHECK(start_up(FOREVER) == 2 && times("~high 2600\n") == 1);   /* in the same moment */
+        naps = 3000; CHECK(start_up(FOREVER) == 2 && times("~high 2600\n") >= 24 && times("~high 2600\n") <= 26);
+    }
+    /* Never inside an answer, and the number behind ~irq stays the number of letters of the command. */
+    begin = 0; high_nap = 0; high_line = 1; naps = 400;
+    laptop("dump 1", "...", "hello");
+    CHECK(start_up(FOREVER) == 2 && strstr(said, "\"}\n~irq 7\n~high 2600\n{\"r\":\"hello\"") && strstr(said, "}\n~irq 6\n") && high_outside());
+    CHECK(times("~high ") >= 4);
+    laptop("dump 1", "check", "hello"); press_on(1, 2, 2);        /* nobody has time for it before the last answer, and the button's work */
+    CHECK(start_up(FOREVER) == 2 && strstr(said, "~irq 7\n") && strstr(said, "~irq 6\n") && high_outside() && times("~high ") >= 3);
+    high_line = 0; begin = 0; nap = 600; naps = 12; typed_mv = mv = 0; press_on(0, 0, 0);
 
     /* A long answer takes 0.2 s. In that time too, somebody looks after the F-RAM's supply. */
     laptop("dump 1", 0, 0); CHECK(start_up(FOREVER) == 2 && looks >= 2048);
