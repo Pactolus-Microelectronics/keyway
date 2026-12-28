@@ -70,7 +70,8 @@
      from one measurement to the next, the pin creeps through the window, and two values in a row look good. In our
      model that begins suddenly, between 102 and 104 nF, and up to 4.5 V look good there. A part with "100 nF" on it
      can have 110 nF or more, so it is dangerous too. With 200 nF and 100 kOhm, up to 2.6 and 3.3 V look good in two
-     models, and with 300 nF 3.1 and 2.9 V. So the board can't protect the F-RAM from that. The multimeter can, at
+     models, and with 300 nF 3.1 and 2.9 V. fram_idle() measures all the time: that doesn't move the limit, but above
+     it a few more wrong voltages look good. So the board can't protect the F-RAM from that. The multimeter can, at
      the F-RAM's own contacts.
 
    A WIRE WITH 3.3 OR 5 V AT PC1. While the ADC reads the pin, it isn't five-volt tolerant (note 5, page 63). Then its

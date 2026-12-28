@@ -149,6 +149,7 @@ static void chip_set(uint32_t a, uint32_t v) {
     if (r == &adc[193] && v >> 23 & 1 && !(was >> 23 & 1)) vref_on = ns;
 }
 
+static uint32_t highest;                   /* of all results of rail_mv() since the start */
 /* A board after the reset. The bits of the others are set, to see that they survive. */
 static void power_up(void) {
     memset(rcc, 0, sizeof rcc); memset(pa, 0, sizeof pa); memset(pc, 0, sizeof pc); memset(pd, 0, sizeof pd);
@@ -160,7 +161,7 @@ static void power_up(void) {
     t3[11] = t4[11] = 0xFFFF;
     memset(&w, 0, sizeof w); w.vdda = 3; w.pf = 15; w.calibration = 1502; w.noise = 2; w.down = 50; w.up = 40;
     ns = 0; masked = strange = 0; masked_longest = 0; pin = cap = 0; vref_on = adc_on = sampled = done = -1; calibration_read = starts = in_row = fresh = sends = 0;
-    ready = 0; last_mv = 0; clock_ms = 0; ups = 0; pulled_up = -9;
+    ready = 0; last_mv = max_mv = highest = 0; clock_ms = 0; ups = 0; pulled_up = -9;
     used3[0] = used4[0] = 0; used3[1] = used4[1] = 0xFFFF;
 }
 static void board(void) { power_up(); ui_board_start(); pass(1e6); }
@@ -174,9 +175,18 @@ static void next_ms(void) {
     for (int i = 0; i < 4; i++) h = h * 1009 + t4[13 + i];
     if (clock_ms < 24000) show[clock_ms] = h;
 }
-/* fram.c switches the F-RAM off here when its supply is gone. */
-static int fram_idles;
-void fram_idle(void) { fram_idles++; }
+/* fram.c looks after the F-RAM's supply here. With a typed voltage it measures every 100 ms, for as long as the board runs.
+   main.c's side waits for that, and the interrupts go on. */
+enum { COUNTED = 9 };                      /* ms for one rail_mv() with a bad contact: ui_hw.c counts the machine code, this model only the registers */
+static int fram_idles, steady;
+void fram_idle(void) {
+    static uint32_t last;
+    fram_idles++;
+    if (!steady || clock_ms - last < 100) return;
+    last = clock_ms;
+    rail_mv();
+    for (int i = 0; i < COUNTED; i++) next_ms();
+}
 /* i2c1.c has a test of its own. It needs the SysTick, and the main loop: never from an interrupt. */
 int i2c1_send(uint8_t address, const uint8_t *bytes, uint32_t n) {
     (void)bytes;
@@ -187,6 +197,17 @@ int i2c1_send(uint8_t address, const uint8_t *bytes, uint32_t n) {
 }
 
 /* ---- the tests ---- */
+/* Every measurement of these tests goes through here. rail_max() must be the highest result since the start: a lower
+   one doesn't take it back, and a reading that was no result (0) doesn't raise it. */
+static uint32_t measured(void) {
+    uint32_t mv = rail_mv(), before = (uint32_t)starts;
+    if (mv > highest) highest = mv;
+    CHECK(rail_max() == highest); CHECK(rail_max() == highest);   /* asking changes nothing, and measures nothing */
+    CHECK((uint32_t)starts == before);
+    return mv;
+}
+#define rail_mv measured
+
 static void test_start(void) {
     board(); CHECK(ui_real());
     CHECK(strange == 0); CHECK(!masked);
@@ -333,6 +354,21 @@ static void test_contact(void) {
     for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) { board(); w.wire = 1; w.ohm = 4.7; w.rail = bad[i]; rail_mv(); CHECK(ups == 0); }
 }
 
+/* What rail_max() keeps, one case after the other. hello says it, because between two questions fram_idle() sees a voltage
+   that nobody else sees. */
+static void test_max(void) {
+    power_up(); CHECK(rail_max() == 0); CHECK(rail_mv() == 0);           /* before the start of the ADC, nobody has measured */
+    board(); CHECK(rail_max() == 0);
+    w.wire = 1; w.rail = 1.8; rail_mv(); CHECK(rail_ok(rail_max()));
+    w.rail = 2.6; rail_mv(); CHECK(rail_max() > 2590 && rail_max() < 2610);   /* one measurement, with the pull-down only */
+    static const double later[] = { 1.8, 1.4, 0, 2.2 };                       /* right again, a bad contact, the stick is off */
+    for (int i = 0; i < 4; i++) { w.rail = later[i]; rail_mv(); CHECK(rail_max() > 2590 && rail_max() < 2610); }
+    /* 1.88 V are allowed. Through a bad contact with a capacitor behind it, the pull-down shows 1.84 V, which is good too, and
+       the pull-up 1.91 V. That comes from our own resistor, so it is no reason to call for the multimeter. */
+    board(); w.wire = 1; w.rail = 1.88; w.ohm = 1; w.pf = 1e5; w.down = 50; w.up = 40; w.vdda = 3; pass(2e6);
+    CHECK(rail_mv() == 0); CHECK(ups == 3 * RAIL_SAMPLES); CHECK(pulled_up + w.vdda > 1.9); CHECK(rail_max() == 0);
+}
+
 /* fram.c measures up to five times, 2 ms apart, and two good values in a row are enough (supply_stays). A capacitor at
    the pin keeps its charge from one measurement to the next. */
 static int looks_good(double volt, double kohm, double farad_p, int corner) {
@@ -363,7 +399,7 @@ static void test_open(void) {
         w.leak = (rand() % 201 - 100) / 100.; w.pf = 5 + rand() % 96; w.vdda = 2.9 + rand() % 21 / 100.;
         pin = cap = w.vdda * (rand() % 101) / 100;
         if (round < 8) { w.leak = round & 1 ? 1 : -1; w.pf = 5; w.vdda = round & 2 ? 2.9 : 3.1; pin = cap = round & 4 ? w.vdda : 0; }   /* the corners */
-        CHECK(rail_mv() == 0); CHECK(rail_mv() == 0);
+        CHECK(rail_mv() == 0); CHECK(rail_mv() == 0); CHECK(rail_max() == 0);   /* the bare board on the stage: no false alarm */
         CHECK(calibration_read == 0);      /* nothing to calculate, so nothing to read */
         CHECK(strange == 0);
     }
@@ -458,6 +494,40 @@ static void test_screen(void) {
     }
 }
 
+/* A measurement every 100 ms, and each one as long as it can be: a bad contact that needs all three tries, and a screen
+   that holds the bus. First a picture and a note, then the self-test.
+   The lights and the notes must not stutter, and no byte of the UART may get lost: its interrupt has to come in time, and
+   main.c has to be back before the ring in uart.c is full, which holds 255 bytes. */
+static void test_steady(void) {
+    enum { BYTE = 86806, SYSTICK = 31000, WHOLE = 12 * RAIL_SAMPLES };   /* ns: 10 bits at 115,200 baud, the longest SysTick interrupt */
+    static uint32_t calm[2][24000];
+    double away[2] = { 0, 0 };             /* the longest time that main.c waits for board_idle(), in ms */
+    int late[2] = { 0, 0 }, elsewhere = 0, all = 0;
+    for (steady = 0; steady < 2; steady++) for (int test = 0; test < 2; test++) {
+        board(); w.wire = 1; w.rail = 1.88; w.ohm = 1; w.pf = 1e5; w.noise = 0; w.screen = HANGS;
+        memset(show, 0, sizeof show); starts = 0;
+        screen("CARD 1", "6000");
+        if (test) board_test(); else { lights(15); tone(440); }
+        while (clock_ms < 22000) {
+            int sent = sends, before = starts;
+            next_ms(); board_idle();
+            if (!steady) continue;
+            before = starts - before; all += before / WHOLE;
+            double t = (before + WHOLE - 1) / WHOLE * COUNTED + (sends - sent) * 1.82;   /* i2c1.c gives up after 1.82 ms */
+            if (t > away[test]) away[test] = t;
+        }
+        if (!steady) { memcpy(calm[test], show, sizeof show); continue; }
+        for (int i = 1; i < 22000; i++) if (show[i] != calm[test][i]) { late[test]++; elsewhere += i < 8000 || i > 8100; }
+        CHECK(strange == 0); CHECK(masked_longest < 20000 && 20000 + SYSTICK < BYTE);
+    }
+    steady = 0;
+    printf("ui_hw: measuring all the time, %d times: main.c is away for %.1f ms at most, in the self-test for %.1f. Of 22,000 ms of the show, %d and %d differ\n",
+           all, away[0], away[1], late[0], late[1]);
+    CHECK(all > 400);                      /* nearly all of them took all three tries, each with the pull-up */
+    CHECK(late[0] == 0 && elsewhere == 0 && late[1] <= 20);   /* only the light for the voltage, which main.c's side measures, comes a little later */
+    CHECK(away[0] * 1e6 < 255. * BYTE);
+}
+
 int main(void) {
     test_start();
     test_lights_and_notes();
@@ -465,12 +535,14 @@ int main(void) {
     test_voltage();
     test_noise();
     test_contact();
+    test_max();
     test_capacitor();
     test_open();
     test_dead();
     test_selftest();
     test_short_selftest();
     test_screen();
+    test_steady();
     printf("ui_hw: %d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

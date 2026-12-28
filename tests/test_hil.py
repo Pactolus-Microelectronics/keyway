@@ -221,12 +221,13 @@ class Storage(Bench):
     def test_survival(self):
         """--pull: the board says boot, and the card made before must be there."""
         def change(run, line):
-            if line == b"dump 7" and not change.done:
-                change.done = True
+            change.makes += line == b"make"
+            if line == b"dump 8" and change.makes == 2:  # the last question before the wait. An earlier restart would hit another test
+                change.makes += 1
                 threading.Timer(0.5, lambda: serial.world.open["COM5"].push(change.boot(run))).start()
             return run(line)
         for boot, status in (lambda run: b'\0\xff{"r":"boot"}\n', "PASS"), (lambda run: run(b"\x01"), "FAIL"):
-            change.done, change.boot = False, boot
+            change.makes, change.boot = 0, boot
             code, rows, text = self.run_hil(PARTS, change=change, args=("--port", "COM5", "--pull"))
             self.assertEqual((code, rows["survival"]), (int(status == "FAIL"), status), text)
             self.assertIn("switch off the 1.8 V stick", text)  # it feeds the F-RAM, so the cable alone proves nothing
@@ -518,10 +519,11 @@ class Broken(Bench):
 
 class Firmware:
     """Does what firmware/fram.c does, with everything connected: as soon as the voltage isn't good, the F-RAM is given up until
-    the next start, and the next access says ~fram lost. volts(n) is the voltage at this moment. n counts each command."""
+    the next start, and the next access says ~fram lost. volts(n) is the voltage at this moment. n counts each command.
+    "max" is the highest one since the start."""
 
     def __init__(self, volts):
-        self.volts, self.n, self.fram, self.tell = volts, collections.Counter(), None, False
+        self.volts, self.n, self.fram, self.tell, self.max = volts, collections.Counter(), None, False, 0
 
     def __call__(self, run, line):
         name = line.split(b" ")[0].decode("latin-1")
@@ -529,14 +531,15 @@ class Firmware:
         mv = self.volts(self.n)
         good = hil.LOW <= mv <= hil.HIGH
         if self.fram is None or name == "\x01":
-            self.fram, self.tell = good, False
+            self.fram, self.tell, self.max = good, False, 0
+        self.max = max(self.max, mv)
         if self.fram and not good:
             self.fram, self.tell = False, True
         out = run(line)
         if self.tell and b"~fram" in out:
             out, self.tell = out.replace(b"~fram", b"~fram lost\n~fram", 1), False
         real = [3, 5, *[6] * self.fram, *[7] * (mv > 0), 8, 11, 12]
-        for old, new in {'"fram":"00000000"': '"fram":"06805160"' if self.fram else '"fram":"00000000"', '"mv":0': f'"mv":{mv}', '"real":[]': f'"real":{real}'}.items():
+        for old, new in {'"fram":"00000000"': '"fram":"06805160"' if self.fram else '"fram":"00000000"', '"mv":0': f'"mv":{mv}', '"max":0': f'"max":{self.max}', '"real":[]': f'"real":{real}'}.items():
             out = out.replace(old.encode(), new.encode())
         return out
 
@@ -600,6 +603,76 @@ class Voltage(Bench):
         for end in "pull", "sleep":
             text = self.high(["storage", "voltage"], lambda n: 2600, plan=[(b'{"r":"dump"', end)])
             self.assertIn("The other tests didn't run.", text)
+
+    def once(self, spoil, at=3):
+        """Only the n-th answer to hello is another one."""
+        hellos = []
+
+        def change(run, line):
+            hellos.extend([line] * (line == b"hello"))
+            return spoil(run(line)) if line == b"hello" and len(hellos) == at else run(line)
+        return change
+
+    def test_a_damaged_answer_still_says_it(self):
+        """2,600 mV stand in one answer, and nobody can use this answer. The next ones say 1,800."""
+        for name, spoil in {
+            "one letter of the question came twice": lambda a: a.replace(b"~irq 6", b"~irq 7"),
+            "the last line is damaged": lambda a: a.replace(b"~irq 6", b"~i\xffq 6"),
+            "the F-RAM was lost": lambda a: b"~fram lost\n" + a,
+            "a line of noise": lambda a: a.replace(b"~irq", b"\xfe\n~irq"),
+            "the board restarted": lambda a: a.replace(b"~irq 6", b'{"r":"boot"}'),
+            "a second answer": lambda a: a.replace(b"2600", b"1800").replace(b"~irq 6\n", b"") + a,
+            "noise in front": lambda a: b"~fram r 00\xff" + a,
+            "a damaged letter somewhere else": lambda a: a.replace(b"keyway", b"key\xffay").replace(b'"new"', b'"n\xffw'),
+            "its line end is gone": lambda a: a.replace(b"\n~irq", b"~irq"),
+        }.items():
+            with self.subTest(name):
+                text = self.high(["serial link", "voltage"], self.once(lambda a: spoil(a.replace(b'"mv":1800', b'"mv":2600'))))
+                self.assertRegex(text, r"serial link +FAIL .* Also: ")
+        # greet() doesn't take a damaged line either, and asks again. Then nothing else is wrong in the whole run.
+        self.high(["voltage"], self.once(lambda a: a.replace(b'"mv":1800', b'"mv":2600').replace(b"keyway", b"key\xffay"), at=1))
+
+    def test_an_answer_that_comes_letter_by_letter(self):
+        """A real port gives what is there at this moment, so a number can come in two pieces."""
+        with mock.patch.object(serial.Serial, "in_waiting", 0):
+            self.high(["serial link", "voltage"], self.once(lambda a: a.replace(b'"mv":1800', b'"mv":2600').replace(b"~irq 6", b"~irq 7")), rounds=(20, 1, 1))
+
+    def test_a_voltage_that_only_the_board_has_seen(self):
+        """It was too high between two questions, or before this run. "mv" is good in every answer."""
+        self.high(["voltage"], self.once(lambda a: a.replace(b'"max":0', b'"max":2600'), at=6))
+        self.high(["voltage"], self.once(lambda a: a.replace(b'"max":0', b'"max":2600'), at=1))
+        code, rows, text = self.run_hil({b'"max":0': b'"max":1891'})  # a board that measures nothing any more
+        self.assertEqual((code, rows["voltage"]), (1, "FAIL"), text)
+        self.high(["hello", "voltage"], self.once(lambda a: a.replace(b'"max":0', b'"max":2600').replace(b"~irq 6", b"~irq 7"), at=2))
+
+    def test_max_is_no_second_voltage(self):
+        """Only the highest one can alarm. A low "max" is older than this run, or a bare board that somebody has touched."""
+        for highest in 300, 1409, 1800:
+            code, rows, text = self.run_hil({b'"max":0': b'"max":%d' % highest})
+            self.assertEqual((code, rows["voltage"]), (0, "NOT CONNECTED"), text)
+
+    def test_an_old_firmware_without_max(self):
+        code, rows, text = self.run_hil({**PARTS, b'"max":0,': b""})
+        self.assertEqual((code, set(rows.values())), (0, {"PASS"}), text)
+        self.high(["voltage"], self.once(lambda a: a.replace(b'"mv":1800', b'"mv":2600').replace(b'"max":0,', b""), at=1))
+
+    def test_a_number_that_no_board_can_say(self):
+        """The chip works up to 3.6 V, so it can't measure more. A larger number is a damaged letter, and not a voltage."""
+        self.high(["voltage"], self.once(lambda a: a.replace(b'"mv":1800', b'"mv":3600'), at=1), first=3600, highest=3600)
+        for old, new in (b'"mv":1800', b'"mv":3601'), (b'"max":0', b'"max":18000'), (b'"mv":1800', b'"mv":-1800'), (b'"mv":1800', b'"mv":"1800"'):
+            with self.subTest(new):
+                text = self.only("serial link", "a damaged answer to hello", disguise=PARTS, change=self.once(lambda a: a.replace(old, new)))
+                self.assertRegex(text, r"voltage +PASS +1800 mV")
+                self.assertNotIn("SWITCH", text)
+                code, rows, text = self.run_hil(PARTS, change=self.once(lambda a: a.replace(old, new), at=1))  # as with any noise in the first answer
+                self.assertEqual((code, set(rows.values())), (0, {"PASS"}), text)
+        code, rows, text = self.run_hil({**PARTS, b'"mv":0': b'"mv":9800'})  # always
+        self.assertEqual((code, rows["hello"], rows["voltage"]), (1, "FAIL", "FAIL"), text)
+        self.assertNotIn("SWITCH", text)
+
+    def test_one_of_the_two_numbers_is_damaged(self):
+        for mv, highest in (2600, 9600), (9600, 2600):
+            self.high(["serial link", "voltage"], self.once(lambda a: a.replace(b'"mv":1800', b'"mv":%d' % mv).replace(b'"max":0', b'"max":%d' % highest)))
 
     def test_ctrl_c_after_it(self):
         fw = Firmware(lambda n: 2600)

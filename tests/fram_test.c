@@ -32,6 +32,9 @@ static struct {
     int forgets, power;              /* does it forget the write enable after a write? */
     int cut;                         /* so many more bytes arrive, then the power goes */
     int good_bytes, loose_bytes;     /* so many more bytes arrive, then the data wire is loose for so many */
+    int good_again, loose_again;     /* and then the same once more. 0: no */
+    int good_looks, bad_looks;       /* so many more times it says its ID right, then so many times with a wrong bit */
+    int bad_byte, bad_now;           /* in this byte; is it this time? */
     int flip;                        /* so many more bytes come out right, then one has a wrong bit. 0: all are right */
     int bad_read;                    /* so many reads (03h) from now, one arrives as a write (02h): one wrong bit. 0: none */
     int reset;                       /* so many more steps on the wire, then only the STM32 starts anew. 0: never */
@@ -42,11 +45,12 @@ static struct {
     uint32_t dip_again;              /* and once more, so long after that. 0: no */
     int dip_seen;                    /* a measurement that sees only a part of it says: 1 bad, 0 good */
     int in_a_row, bad_seen;          /* good measurements in a row; was the last one bad? */
+    uint32_t highest;                /* of all measurements. rail_max() says it, and "hello" prints it: tests/ui_hw_test.c, main_test.c */
     int pins, selected, enabled;
     uint32_t n, at;                  /* bytes in this conversation; the next cell */
     uint8_t op;
     int broken;                      /* rules that fram.c broke */
-    uint32_t opened, bytes, measured;   /* how often the pins opened; all bytes on the wire; all measurements */
+    uint32_t opened, bytes, measured, looks;   /* how often the pins opened; all bytes on the wire; all measurements; all questions for the ID */
 } chip;
 static uint32_t now = 1;
 static int stands;                   /* the clock stands still, as in board_emu.c */
@@ -96,6 +100,7 @@ uint32_t rail_mv(void) {
     fine = mv >= 1710 && mv <= 1890;
     chip.in_a_row = fine ? chip.in_a_row + 1 : 0;
     chip.bad_seen = !fine;
+    if (mv > chip.highest) chip.highest = mv;
     if (!fine) chip.good = 0;
     else if (!chip.good) chip.good = now;
     return mv;
@@ -142,6 +147,7 @@ uint8_t fram_swap(uint8_t out) {
     if (++unseen > longest) longest = unseen;
     if (chip.good_bytes) chip.good_bytes--;
     else if (chip.loose_bytes) { chip.loose_bytes--; loose = 1; out = 0xFF; }
+    if (!chip.good_bytes && !chip.loose_bytes) { chip.good_bytes = chip.good_again; chip.loose_bytes = chip.loose_again; chip.good_again = chip.loose_again = 0; }
     if (!chip.cut) chip.power = chip.enabled = 0;
     else if (chip.cut > 0) chip.cut--;
     if (!chip.power || now < chip.deaf_until) { chip.op = 0; return in; }
@@ -149,8 +155,12 @@ uint8_t fram_swap(uint8_t out) {
         if (out == 0x03 && chip.bad_read && !--chip.bad_read) out = 0x02;
         chip.op = out;
         chip.at = 0;
+        if (out == 0x9F) { chip.looks++; chip.bad_now = !chip.good_looks && chip.bad_looks; if (chip.good_looks) chip.good_looks--; else if (chip.bad_looks) chip.bad_looks--; }
         if (!loose && out != 0x06 && out != 0x04 && out != 0x02 && out != 0x03 && out != 0x9F) chip.broken++;   /* reserved: page 11 */
-    } else if (chip.op == 0x9F) in = chip.n <= 8 ? chip.id[chip.n - 1] : 0xEE;
+    } else if (chip.op == 0x9F) {
+        in = chip.n <= 8 ? chip.id[chip.n - 1] : 0xEE;
+        if (chip.bad_now && (int)chip.n - 1 == chip.bad_byte) in ^= 8;
+    }
     else if (chip.n <= 3) chip.at = (chip.at << 8 | out) % SIZE;                       /* A23 to A21 don't count */
     else {
         if (chip.op == 0x03) in = cells[chip.at];
@@ -464,6 +474,67 @@ static void test_noise(void) {
         chip.noise_flips = 0;
     }
 }
+/* One wrong bit in the ID, in each question of the show and in each byte. The chip is there, so it must stay in use:
+   Keyway asks for the ID every 4 seconds, so in an hour of the show a rare wrong bit is no longer rare. */
+static void test_a_wrong_bit_in_the_id(void) {
+    int good = 1, all;
+    fresh(1);
+    one_show(&good);
+    all = (int)chip.looks;
+    CHECK(good && all > 30);
+    for (chip.bad_byte = 0; chip.bad_byte < 8; chip.bad_byte++) for (int at = 0; at < all; at++) {
+        good = 1;
+        chip.good_looks = at; chip.bad_looks = 1;
+        one_show(&good);
+        CHECK(good && !chip.bad_looks && !chip.broken);
+        if (failed) { printf("   byte %d of the ID, question %d\n", chip.bad_byte, at); return; }
+    }
+    /* The same right after a supply that was gone for a moment. */
+    chip.bad_byte = 2;
+    for (int bad = 0; bad < 2; bad++) {
+        uint32_t opened = chip.opened;
+        fram_start();
+        chip.noise_for = 1; chip.noise_mv = 1950; chip.bad_looks = bad;
+        CHECK(fram_id() == 0x06805160 && fram_real() && !chip.noise_for && !chip.bad_looks && !chip.broken);
+        CHECK(chip.opened == opened + 2);            /* the pins did let go in between */
+    }
+    /* A chip that never says its name again is another matter: two questions, and it is over until the next start. */
+    for (int supply = 0; supply < 2; supply++) {
+        uint32_t start;
+        fram_start();
+        CHECK(fram_real());
+        chip.noise_for = supply; chip.bad_looks = 1000; chip.looks = 0; start = now;
+        CHECK(fram_id() == 0x06885160 && !fram_real() && !chip.pins);
+        CHECK(chip.looks == 2 && now - start <= 40);
+        chip.bad_looks = 0;                          /* now it does, but its cards are old */
+        check_stand_in();
+    }
+}
+/* The rule for every access says: go over the wire, look, go over the wire again. The second look at the ID must not
+   weaken it. The data wire is loose twice: from somewhere in the write until into the look, and again while fram.c reads
+   what it wrote. The wire rests high and the data is all ones, so a silent chip seems to say "I have them". */
+static void test_two_gaps(void) {
+    enum { AT = 2048, N = 8, WRITE = 9 + 1 + 4 + N + 1, LOOK = 9 };   /* the bytes until the look, with one look before them */
+    uint8_t ones[N], b[N];
+    int told = 0, stays = 0;
+    fresh(1);
+    fram_start();
+    memset(ones, 0xFF, N);
+    for (int first = 9; first < WRITE; first++) for (int end = WRITE + 1; end <= WRITE + LOOK; end++) for (int pause = 0; pause <= 2 * LOOK; pause += 3) {
+        if (!fram_real()) fram_start();
+        memset(cells + AT, 0, N);
+        chip.good_bytes = first; chip.loose_bytes = end - first;
+        chip.good_again = WRITE + LOOK - end + pause; chip.loose_again = 4 + N + LOOK;
+        fram_write(AT, ones, N);
+        chip.good_bytes = chip.loose_bytes = chip.good_again = chip.loose_again = 0;   /* and the wire is fine again */
+        told += fram_real() && memcmp(cells + AT, ones, N);
+        stays += fram_real();
+        fram_read(AT, b, N);
+        CHECK(!memcmp(b, ones, N) && !chip.broken);
+    }
+    CHECK(!told);                                    /* it never says "written" when it isn't */
+    CHECK(stays > 0);
+}
 /* The supply really goes away for a moment, and comes back. A dead chip answers with all 0 or all 1,
    twice the same. Nobody may take that for a card, or think that a write has worked. */
 static int stayed, gave_up;
@@ -505,7 +576,7 @@ static void test_dip(int seen, int idle) {
     CHECK(gave_up > 5);
 }
 /* Nobody uses the F-RAM, and somebody pulls the stick. main.c has nothing to do and calls fram_idle()
-   again and again. It switches off, and nothing more: the next access decides how it goes on. */
+   again and again. It switches off. From then on it only measures: the next access decides how it goes on. */
 static void idle_for(uint32_t time) { for (uint32_t t = now; now - t < time; millis()) fram_idle(); }
 static void test_idle(void) {
     uint8_t a[64], b[64];
@@ -526,16 +597,47 @@ static void test_idle(void) {
         idle_for(1000);
         if (again) chip.mv = 1800;
         idle_for(1000);
-        CHECK(!chip.measured && !chip.opened && !chip.pins && chip.bytes == bytes && !chip.broken);
+        CHECK(chip.measured >= 18 && chip.measured <= 22 && !chip.opened && !chip.pins && chip.bytes == bytes && !chip.broken);
+        chip.in_a_row = 0; chip.good = 0;            /* what fram_idle() has seen is no permission: the access needs two good ones of its own */
         fram_read(3000, b, sizeof b);
         CHECK(!memcmp(a, b, sizeof a) && fram_real() == again && chip.pins == again && !chip.broken);
     }
     fram_start();
     chip.mv = 1950;
-    fram_start();                                    /* without an F-RAM there is nothing to look after */
+    fram_start();                                    /* without an F-RAM it still measures, for "max", and opens nothing */
     chip.measured = chip.opened = 0;
     idle_for(1000);
-    CHECK(!chip.measured && !chip.opened && !chip.broken);
+    CHECK(chip.measured >= 9 && chip.measured <= 11 && !chip.opened && !chip.broken);
+}
+/* The stick stays on after we have let go, and too much voltage breaks the F-RAM then too. So somebody must see it: a
+   contact reads 0, the supply rises to 2,600 mV between two questions of the laptop, and falls again.
+   All ways to closed pins: 0 a bad measurement, 1 the F-RAM went silent, 2 it was never there, 3 nor was its supply. */
+static void test_watch_goes_on(void) {
+    static const uint32_t after[] = { 0, 1500, 1800 };   /* what the contact says after the rise */
+    uint8_t a[64];
+    for (int way = 0; way < 4; way++) for (int i = 0; i < 3; i++) {
+        fresh(1);
+        if (way == 2) chip.power = 0;
+        if (way == 3) chip.mv = 0;
+        fram_start();
+        if (way == 1) { chip.power = 0; fram_read(0, a, sizeof a); }
+        CHECK(fram_real() == !way && chip.pins == !way);
+        chip.mv = 0;
+        idle_for(500 + 37 * (uint32_t)i);
+        CHECK(!chip.pins && chip.highest <= 1890);
+        uint32_t bytes = chip.bytes;
+        chip.opened = 0;
+        chip.mv = 2600; idle_for(200);
+        chip.mv = after[i];
+        chip.measured = 0;
+        idle_for(60000);                             /* it goes on for as long as the board runs */
+        CHECK(chip.highest == 2600 && chip.measured >= 590 && chip.measured <= 610);
+        CHECK(!chip.opened && !chip.pins && chip.bytes == bytes && fram_real() == !way && !chip.broken);
+        if (after[i] != 1800) continue;
+        chip.in_a_row = 0; chip.good = 0;
+        fram_read(0, a, sizeof a);                   /* and only now, if the F-RAM is still in use, the pins open again */
+        CHECK(chip.pins == !way && fram_real() == !way && !chip.broken);
+    }
 }
 /* A clock that stands still must not stop the board. */
 static void test_no_clock(void) {
@@ -713,7 +815,7 @@ static void test_lost(uint32_t mv, uint8_t id) {
     CHECK(fram_real());
 }
 
-/* Nobody typed a voltage. Then a perfect measurement opens nothing, not even after an hour. */
+/* Nobody typed a voltage. Then a perfect measurement opens nothing, not even after an hour, and fram.c doesn't measure at all. */
 static void test_nobody_typed(void) {
     for (int noise = 0; noise < 2; noise++) {
         fresh(1);
@@ -723,6 +825,7 @@ static void test_nobody_typed(void) {
             idle_for(20000);
             check_stand_in();
             CHECK(!chip.opened && !chip.bytes && !fram_id());
+            CHECK(!chip.measured);
             restart();
         }
     }
@@ -743,8 +846,11 @@ int main(void) {
     test_long_start();
     test_wrap();
     test_noise();
+    test_a_wrong_bit_in_the_id();
+    test_two_gaps();
     for (int i = 0; i < 4; i++) test_dip(i & 1, i & 2 ? 0xFF : 0);
     test_idle();
+    test_watch_goes_on();
     test_no_clock();
     test_loose_wire();
     test_half_copy();
