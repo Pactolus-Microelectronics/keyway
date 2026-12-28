@@ -1092,6 +1092,20 @@ class Voltage(Supplied):
                 self.assertEqual((hub.supply.mv, hub.supply.high, hub.supply.good()), (mv, high or None, free))
                 keyway.Supply.FILE.unlink(missing_ok=True)
 
+    def test_no_f_ram_only_if_the_board_says_so(self):
+        """ "No F-RAM is connected" ends an alarm without any measurement. So the board must say typed 0, in a whole and valid answer."""
+        hub = keyway.Hub(0)
+        hub.board, hub.real = argparse.Namespace(over=True), True
+        for typed in '"typed":0', '"typed":1800', '"typed":null', '"typed":"0"', '"typed":""', '"typed":false', '"typed":0.0', '"typed":-1', '"typed":[]', '"type\u007f":0':
+            with self.subTest(typed):
+                hub.supply = keyway.Supply(hub)
+                hub.supply.reading({"mv": 2600, "max": 2600, "typed": 0})
+                self.assertEqual(hub.supply.message()["end"], [])
+                hub.supply.reading(json.loads('{"mv":1800,"max":1800,' + typed + "}"))
+                self.assertEqual(hub.supply.message()["end"], ["measured", "none"] if typed == '"typed":0' else ["measured"])
+                self.assertEqual(hub.supply.press("none"), typed == '"typed":0')
+                keyway.Supply.FILE.unlink(missing_ok=True)
+
     def test_no_reading_ends_the_alarm_and_a_person_does(self):
         self.old = True
         self.start(2600)
@@ -1112,6 +1126,7 @@ class Voltage(Supplied):
     def test_the_real_pace(self):
         """The other tests ask more often. This one has the real times, and a board that remembers nothing."""
         self.assertTrue(3 <= keyway.Hub.EVERY <= 5 and 0.5 <= keyway.Hub.QUIET <= 2)
+        self.assertEqual((keyway.Hub.LATEST, keyway.Hub.ACT), (30, 20))  # longer ones hide a high voltage for longer, and with a shorter ACT we talk in the middle of an act
         self.old = True
         self.start(1800, every=keyway.Hub.EVERY, quiet=keyway.Hub.QUIET)
         self.shows("in range", 1800)

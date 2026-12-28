@@ -371,7 +371,7 @@ class Supply:
         self.hub, self.changing = hub, threading.Lock()
         self.mv = None  # what the board measures now. None: there is no good number since the last trouble
         self.top = None  # the highest one since the board's start, in the same way. A board with an older firmware doesn't say it
-        self.typed = None  # the voltage that a person has typed for the F-RAM. 0: nobody has
+        self.typed = None  # the voltage that a person has typed for the F-RAM. 0: nobody has. None: we don't know
         self.high = self.saved()  # the highest number of this alarm, 0 if it is lost, and None if there is no alarm
         self.away = False  # without a real board, somebody has put the alarm away until the next start
         self.told = False
@@ -429,10 +429,10 @@ class Supply:
         if not self.hub.real:
             return True
         answer = answer or {}
-        mv, top = (v if type(v) is int and 0 <= v <= self.MOST else None for v in (answer.get("mv"), answer.get("max", answer.get("mv"))))
+        mv, top, typed = (v if type(v) is int and 0 <= v <= self.MOST else None for v in (answer.get("mv"), answer.get("max", answer.get("mv")), answer.get("typed")))
         highest = max(mv or 0, top or 0)
         with self.change():
-            self.mv, self.top, self.typed = mv, top, answer.get("typed")
+            self.mv, self.top, self.typed = mv, top, typed
             if highest > max(self.high or 0, self.HIGH):
                 self.high = highest
         return None not in (mv, top)
