@@ -525,7 +525,8 @@ class Hub:
             if page:
                 self.tell(page)
                 if answer.get("r") == "hello":
-                    self.fw = str(answer.get("fw"))
+                    if str(answer.get("fw")).startswith("keyway"):  # one damaged letter must not end our questions. Wire.meet() hears of any other program
+                        self.fw = answer["fw"]
                     self.reading(answer)
         except (ValueError, RecursionError):
             if self.command == "hello":

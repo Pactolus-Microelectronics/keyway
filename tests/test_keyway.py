@@ -1394,21 +1394,76 @@ class Question(Supplied):
         self.hub.window.join()
         self.assertEqual(self.said.getvalue().count("a test"), 1)
 
-    def test_only_keyway_is_asked(self):
-        """The test program for the wires (firmware/h6.c) answers hello too, but it never sends ~irq. It would look silent."""
+    def named(self, name, **options):
+        """Starts Keyway with a board whose firmware has this name."""
         begin = serial.Board.__init__
 
-        def h6(board):
+        def other(board):
             begin(board)
-            board.disguise[b'"fw":"keyway 0.1"'] = b'"fw":"H6 wire test, NOT the show"'
-        with mock.patch.object(serial.Board, "__init__", h6):
-            board = self.start(1800)
+            board.disguise[b'"fw":"keyway 0.1"'] = b'"fw":"' + name + b'"'
+        with mock.patch.object(serial.Board, "__init__", other):
+            return self.start(1800, **options)
+
+    def asked(self, board, more=3):
+        """Does Keyway ask this board again and again?"""
+        soon(lambda: not self.hub.mine, LONG)
+        before = board.commands.count("hello")
+        soon(lambda: board.commands.count("hello") > before + more, LONG)
+
+    def not_asked(self, board):
         before = len(board.commands)
         time.sleep(1.5)
         self.assertEqual(len(board.commands), before)
+
+    def test_only_keyway_is_asked(self):
+        """The test program for the wires (firmware/h6.c) answers hello too, but it never sends ~irq. It would look silent."""
+        board = self.named(b"H6 wire test, NOT the show")
+        self.not_asked(board)
+        self.ask("hello")
+        self.not_asked(board)
         board.disguise.popitem()  # the show is on the board again
         self.black_button()
-        soon(lambda: len(board.commands) > before + 5, LONG)
+        self.asked(board)
+
+    def test_the_wire_test_comes_and_goes(self):
+        """flash.sh ends with a restart, so the board gets its name anew. The wire test says no boot line, and it is silent after our question."""
+        board = self.start(1800)
+        self.asked(board)
+        plain, h6 = board.run, [True]
+        hear = lambda line: re.sub(b"~irq.*\n", b"", plain(line).replace(b"keyway 0.1", b"H6 wire test, NOT the show")) if h6 else plain(line)
+        soon(lambda: not self.hub.mine, LONG)
+        board.run = hear
+        soon(lambda: self.hub.fw.startswith("H6") and not self.hub.board.why, LONG)
+        self.not_asked(board)
+        h6.clear()
+        self.black_button()
+        self.asked(board)
+
+    def test_a_damaged_name_does_not_end_the_questions(self):
+        """One letter of noise in somebody's hello, just before the voltage gets too high."""
+        for damaged in b"~", b"\\u007e", b'"', b"\xff":  # another name, and three broken lines
+            with self.subTest(damaged):
+                keyway.Supply.FILE.unlink(missing_ok=True)
+                board = self.start(1800)
+                self.asked(board)
+                self.hub.EVERY = 99  # so the damage meets our hello, and not a question
+                soon(lambda: not self.hub.mine, LONG)
+                board.plan.append((b'"fw":"', damaged))
+                self.ask("hello")
+                self.assertEqual(board.plan, [])
+                del self.hub.EVERY
+                self.asked(board)
+                self.mv = 2600
+                self.shows("high", 2600)
+                self.hub.board.close()
+
+    def test_a_damaged_name_at_the_start_is_healed_by_connect(self):
+        """The first hello has a wrong letter. The button Connect sends another one, and from then on we ask."""
+        board = self.named(b"~eyway 0.1")
+        self.not_asked(board)
+        board.disguise.popitem()
+        self.ask("hello")
+        self.asked(board)
 
     def garbage(self, every):
         """Something sends rubbish again and again, until the test ends."""
