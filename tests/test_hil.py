@@ -908,6 +908,17 @@ class Alarm(Bench):
         self.assertIn("The alarm can't be saved", text)
         self.assertNotIn(FOLDER.name, text)
 
+    def test_other_news_of_keyway(self):
+        """keyway.py may also say other things in its window. hil.py has its own words, and looks at the file itself."""
+        real = keyway.Supply.reading
+
+        def reading(supply, answer):
+            supply.hub.say("some news")
+            return real(supply, answer)
+        with mock.patch.object(keyway.Supply, "reading", reading):
+            _, _, text = self.run_hil({b'"mv":0': b'"mv":2600'})
+        self.assertEqual((self.standing(), "can't be saved" in text, "some news" in text), (2600, False, False), text)
+
     def test_a_run_that_ends_early(self):
         for more in {"ports": "COM5=busy"}, {"ports": "COM5=silent"}, {"plan": [(b'{"r":"dump"', "pull")]}:
             code, rows, text = self.run_hil(alarm=b'{"high": 2600}', **more)

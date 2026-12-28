@@ -87,8 +87,7 @@ def supply(mv):
 def alarm_of_keyway():
     """The alarm of keyway.py, from its file. .high: the voltage, 0 if the file is damaged, None if there is no alarm. .reading() sets
     it and writes the file. There is no page here, so nobody hears its news. We never end it: only a person can, and only in keyway.py."""
-    return Supply(types.SimpleNamespace(real=True, tell=lambda news: None, say=lambda words: print(
-        "\n  The alarm can't be saved in this folder, so keyway.py won't know of it. Write the voltage down.\n", flush=True)))
+    return Supply(types.SimpleNamespace(real=True, tell=lambda news: None, say=lambda words: None))
 
 
 def danger(highest, alarm):
@@ -302,10 +301,13 @@ class Bench:
         """Every voltage that the board says, also in an answer that is good for nothing else. Of "max" and "~high", only a high one
         counts: a low one is older than this run, or damaged."""
         if mv > HIGH:
-            if not self.high():  # the table comes much too late for this
+            first = not self.high()
+            if first:  # the table comes much too late for this
                 self.tell(f"\n  {supply(mv)}.\n")
             if self.alarm:  # and the file comes now, because this run can end at any moment
                 self.alarm.reading({"mv": mv})
+                if first and self.alarm.saved() != self.alarm.high:
+                    self.tell("\n  The alarm can't be saved in this folder, so keyway.py won't know of it. Write the voltage down.\n")
         self.highest = max(self.highest, mv)
         if name == b"mv":
             self.volts.append(mv)
