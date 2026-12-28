@@ -384,11 +384,11 @@ const tests = {
     return s;
   },
   async 'high for a moment between two questions: the order stands until the black button and a person'(b) {
-    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '1800 1800' }); await s.click('Connect'); await s.hand('every 1'); const hellos = async () => (await s.commands()).filter(c => c === 'hello').length;
+    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '1800 1800' }); await s.click('Connect'); assert.strictEqual(await s.text('#alarm'), '', 'no word of it is in the page, not even a hidden one'); await s.hand('every 1'); const hellos = async () => (await s.commands()).filter(c => c === 'hello').length;
     await s.hand('mv 2600 1800'); await sleep(100); await s.hand('mv 1800 1800');
     await until(async () => /^Switch the 1\.8 V stick off now\. Now the board reads 1,800 mV\. The highest was 2,600 mV.* Then press the black button\. /.test(await s.order()), 'the board has measured it all by itself');
     const n = await hellos(); await until(async () => await hellos() > n + 2, 'more good answers'); assert.deepStrictEqual(await s.buttons(), []); assert.match(await s.order(), /^Switch the 1\.8 V stick off now/);
-    await s.hand('restart'); await until(() => s.confirm('I measured'), 'the button is there after the black button'); await until(async () => await s.order() === '', 'the end');
+    await s.hand('restart'); await until(() => s.confirm('I measured'), 'the button is there after the black button'); await until(async () => await s.text('#alarm') === '', 'the end');
     const m = await hellos(); await until(async () => await hellos() > m + 2, 'more good answers'); assert.strictEqual(await s.order(), '', 'no later answer brings it back');
     return s;
   },
@@ -508,6 +508,7 @@ const tests = {
     await until(() => s.page.eval(`!document.querySelector('.hot')`), 'the light of the last command is out');
     await s.page.eval(`window.changes = []; new MutationObserver(l => changes.push(...l.map(m => m.type + ' ' + (m.attributeName || '') + ' of ' + (m.target.id || m.target.className?.baseVal || m.target.className || m.target.nodeName)))).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true }); 0`);
     const before = (await s.commands()).length; await s.hand('every 0.2'); await until(async () => (await s.commands()).length > before + 8, 'eight questions');
+    for (const mv of [1800, 1803, 1798]) { await s.hand(`mv ${mv} 1800`); await sleep(400); } // a good supply is never quite still
     assert.deepStrictEqual([...new Set((await s.commands()).slice(before))], ['hello']); assert.deepStrictEqual(await s.page.eval('changes'), [], 'no log, no flash, no words');
     // The page writes a file and shows it for a long time. No question comes between the parts of that act.
     await s.open(false); await s.click('Connect'); await s.act(5); await s.press('Write both'); await sleep(300); await s.idle();
