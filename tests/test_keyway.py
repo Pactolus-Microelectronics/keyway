@@ -1452,6 +1452,7 @@ class Saved(Supplied):
             self.hub.heard("~high 2600")
             for mv in 1800, 3000:  # whatever it says
                 self.hub.answered(json.dumps({"r": "hello", "fw": "keyway 0.1", "mv": mv, "max": mv, "typed": 0}), {"line": "x"})
+            soon(lambda: all(p.heard.count({"line": "x"}) == 2 for p in pages), LONG)  # they have heard all of it
             self.assertEqual([len(p.supply) for p in pages], [1, 1])
             self.assertTrue(self.press("off"))
             for page in *pages, Page(self.a.http):
