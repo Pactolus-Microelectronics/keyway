@@ -10,7 +10,8 @@
   press COMMAND       somebody presses the blue button, and the board runs this command
   alone COMMAND       the same while the cable is out, so nobody hears it
   after THIS|COMMAND  the same, once, right after the answer to THIS: nothing can come between them
-  restart             the board starts again, and its memory is new
+  dark                the board's own USB cable goes out, so it has no power. The CP2102 has a cable of its own, and the port stays
+  restart             the board starts again, and its memory is new. That is also USB in again after "dark"
   hang up             the stream to each page ends, and the page opens a new one 0.3 s later
   every 0.3           Keyway asks for the voltage every 0.3 s, and not every 4 s
   commands            prints all commands that the board has heard, in one line
@@ -111,7 +112,10 @@ def hands():
             answer = pressed(world.board.run, rest)
             if word == "press":
                 port().push(answer)
+        elif word == "dark":
+            world.board.asleep, world.board.half = True, b""
         elif word == "restart":
+            world.board.asleep = False
             port().push(world.board.run(b"\x01"))
 
 

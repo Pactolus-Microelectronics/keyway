@@ -11,9 +11,12 @@ const BLOCKS = [['XMP header', 640, 64], ['Profile 1', 704, 64], ['Profile 2', 7
 const crc = (c, at, len) => { let k = 0; for (let j = at; j < at + len; j++) { k ^= c[j] << 8; for (let b = 0; b < 8; b++) k = (k & 0x8000 ? k << 1 ^ 0x1021 : k << 1) & 0xffff; } return k; };
 const broken = c => BLOCKS.filter(([, at, len]) => crc(c, at, len - 2) !== c.readUInt16LE(at + len - 2)).map(b => b[0]);
 const speeds = c => [[709, 773], [846, 886]].map(places => places.map(at => c.readUInt16LE(at)).filter(Boolean).map(ps => Math.round(2e4 / ps) * 100)); // Intel's, and AMD's
-/* What a person must do after the order. The stick is set while nothing hangs on it, and USB comes last. */
-const STEPS = ['Unplug the board’s USB cable.', 'Pull out the stick’s 1.8 V wire, so that nothing hangs on the stick.', 'Switch the stick on, set it to 1.8 V with the multimeter, and switch it off again.',
-  'Put the wire back, switch the stick on, and measure at the F-RAM’s own contacts.', 'Only if it is between 1.71 and 1.89 V there, plug USB in. If not, switch the stick off and start again.'];
+/* The order, and what a person must do after it. The stick is set while the F-RAM is out, and nobody touches the F-RAM while USB is in. */
+const NOW = 'Switch the 1.8 V off now: pull the board’s Mini-USB cable, or switch the stick off.';
+const STEPS = ['Pull out the board’s Mini-USB cable. The stick gets its power from the board, so its 1.8 V goes off too.', 'Lift the F-RAM out.',
+  'Plug USB in, switch the stick on, and set it to 1.8 V. Measure at the F-RAM’s empty place with the multimeter.', 'Pull USB out again, and put the F-RAM back.',
+  'Plug USB in only if it was between 1.71 and 1.89 V there. If not, leave the F-RAM out.'];
+const MEASURED = 'I measured at the F-RAM’s place, and it is between 1.71 and 1.89 V', NONE = 'No F-RAM belongs to this board', OFF = 'The 1.8 V is switched off';
 const AFTER = 'After the steps at the top of this page, the button that ends this alarm appears here.';
 
 /* One Keyway with a fake board, and a page in the browser. */
@@ -370,13 +373,13 @@ const tests = {
     await s.post('poke 901 11'); await s.heard(); assert.match((await s.memory())[0], /ordinary memory$/); assert.match(await s.text('#wk'), /4 of 11 weeks run on the real chip/); assert.deepStrictEqual((await s.dark()).filter(w => ![5, 8, 11, 12].includes(w)), []);
     return s;
   },
-  async 'a voltage that is too high stands above everything, and the first order is the 1.8 V stick'(b) {
+  async 'a voltage that is too high stands above everything, and the first order is to switch the 1.8 V off'(b) {
     const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 1800' });
-    await until(async () => /^Switch the 1\.8 V stick off now\. Now the board reads 2,600 mV\. The highest was 2,600 mV, .*Pulling USB alone does not help, because the stick feeds the F-RAM\./.test(await s.order()), 'the order, before anybody has pressed a button');
-    assert((await s.order()).endsWith(' ' + AFTER)); assert.deepStrictEqual(await s.steps(), STEPS); // first the stick, and then USB
-    assert.doesNotMatch(await s.order(), /unplug|black button/i); // USB in starts the board again anyway
+    await until(async () => await s.order() === `${NOW} Now the board reads 2,600 mV. The highest was 2,600 mV, and above 2,400 mV the F-RAM can break. ${AFTER}`, 'the order, before anybody has pressed a button');
+    assert.deepStrictEqual(await s.steps(), STEPS);
+    assert.doesNotMatch(await s.order(), /unplug|black button|not help/i); // USB in starts the board again anyway, and pulling it helps
     assert.strictEqual(await s.page.eval(`document.getElementById('alarm').nextElementSibling.className`), 'steps'); // right under the band
-    await s.click('Connect'); for (const n of [1, 2, 3, 4, 5, 6]) { await s.act(n); assert.match(await s.order(), /^Switch the 1\.8 V stick off now/); assert.strictEqual(await s.band(), '', 'act ' + n); }
+    await s.click('Connect'); for (const n of [1, 2, 3, 4, 5, 6]) { await s.act(n); assert.match(await s.order(), /^Switch the 1\.8 V off now: pull the board’s Mini-USB cable, or switch the stick off\./); assert.strictEqual(await s.band(), '', 'act ' + n); }
     assert.strictEqual(await s.confirm(), false, 'nobody can end it while it is high');
     return s;
   },
@@ -386,14 +389,14 @@ const tests = {
   },
   async 'no reading ends the order, and a person does, on every page'(b) {
     const s = await Show.start(b, { real: '5,7,8,11,12', mv: '0 0' }), one = s.page, says = async (r, what) => { await until(async () => r.test(await s.order()), what); assert.strictEqual(await s.band(), '', what); };
-    const reads = now => new RegExp(`^Switch the 1\\.8 V stick off now\\. ${now} The highest was 2,600 mV\\. A loose contact can make a high voltage look low, so only the multimeter can tell\\. Press “I measured” only after the steps at the top of this page\\.`);
-    await s.hand('old'); await s.hand('mv 2600 1800'); await s.hand('every 0.3'); await says(/^Switch the 1\.8 V stick off now\. Now the board reads 2,600 mV/, 'the order');
+    const reads = now => new RegExp(`^${NOW.replaceAll('.', '\\.')} ${now} The highest was 2,600 mV\\. A loose contact can make a high voltage look low, so only the multimeter can tell\\. Press “I measured” only after the steps at the top of this page\\.`);
+    await s.hand('old'); await s.hand('mv 2600 1800'); await s.hand('every 0.3'); await says(/^Switch the 1\.8 V off now: pull the board’s Mini-USB cable, or switch the stick off\. Now the board reads 2,600 mV/, 'the order');
     for (const mv of ['1,409', '0', '1,800']) { await s.hand(`mv ${mv.replace(',', '')} 1800`); await says(reads(mv !== '0' ? `Now the board reads ${mv} mV\\.` : 'Now it is not measured\\.'), 'nobody clicks here, and it reads ' + mv); assert.doesNotMatch(await s.order(), /\b0 mV/); }
     await s.open(); const two = s.page; await says(reads('Now the board reads 1,800 mV\\.'), 'a page that comes later');
-    await s.hand('pull'); await says(/^Switch the 1\.8 V stick off now\. There is no number from the board now\. The highest was 2,600 mV.* After the steps at the top of this page, the button that ends this alarm appears here\.$/, 'the cable is out'); assert.deepStrictEqual(await s.steps(), STEPS); assert.strictEqual(await s.confirm(), false, 'no number is not a good number');
+    await s.hand('pull'); await says(/^Switch the 1\.8 V off now: pull the board’s Mini-USB cable, or switch the stick off\. There is no number from the board now\. The highest was 2,600 mV.* After the steps at the top of this page, the button that ends this alarm appears here\.$/, 'the cable is out'); assert.deepStrictEqual(await s.steps(), STEPS); assert.strictEqual(await s.confirm(), false, 'no number is not a good number');
     await two.close(); await s.open(); await says(/There is no number/, 'a page that is loaded while the cable is out');
     await s.hand('mv 1500 1800'); await s.hand('plug'); await says(reads('Now the board reads 1,500 mV\\.'), 'the board is back');
-    assert.deepStrictEqual(await s.buttons(), ['I measured at the F-RAM’s own contacts, and it is between 1.71 and 1.89 V']); assert.deepStrictEqual(await s.steps(), STEPS); assert(await s.confirm());
+    assert.deepStrictEqual(await s.buttons(), [MEASURED]); assert.deepStrictEqual(await s.steps(), STEPS); assert(await s.confirm());
     for (const page of [s.page, one]) { s.page = page; await until(async () => await s.order() === '', 'a person has ended it, on both pages'); assert.strictEqual(await s.page.eval(`document.getElementById('alarm').getBoundingClientRect().height`), 0); assert.deepStrictEqual(await s.steps(), []); }
     await s.hand('mv 2500 1800'); await says(/^Switch .* reads 2,500 mV/, 'and it is high again');
     return s;
@@ -401,17 +404,29 @@ const tests = {
   async 'high for a moment between two questions: the order stands until the black button and a person'(b) {
     const s = await Show.start(b, { real: '5,7,8,11,12', mv: '1800 1800' }); await s.click('Connect'); assert.strictEqual(await s.text('#alarm'), '', 'no word of it is in the page, not even a hidden one'); await s.hand('mute'); await s.hand('every 1'); const hellos = async () => (await s.commands()).filter(c => c === 'hello').length;
     await s.hand('mv 2600 1800'); await sleep(100); await s.hand('mv 1800 1800');
-    await until(async () => /^Switch the 1\.8 V stick off now\. Now the board reads 1,800 mV\. The highest was 2,600 mV.* After the steps at the top of this page, the button that ends this alarm appears here\.$/.test(await s.order()), 'the board has measured it all by itself');
-    const n = await hellos(); await until(async () => await hellos() > n + 2, 'more good answers'); assert.deepStrictEqual(await s.buttons(), []); assert.match(await s.order(), /^Switch the 1\.8 V stick off now/);
+    await until(async () => /^Switch the 1\.8 V off now: pull the board’s Mini-USB cable, or switch the stick off\. Now the board reads 1,800 mV\. The highest was 2,600 mV.* After the steps at the top of this page, the button that ends this alarm appears here\.$/.test(await s.order()), 'the board has measured it all by itself');
+    const n = await hellos(); await until(async () => await hellos() > n + 2, 'more good answers'); assert.deepStrictEqual(await s.buttons(), []); assert.match(await s.order(), /^Switch the 1\.8 V off now: pull the board’s Mini-USB cable, or switch the stick off\./);
     await s.hand('restart'); await until(() => s.confirm('I measured'), 'the button is there after the black button'); await until(async () => await s.text('#alarm') === '', 'the end');
     const m = await hellos(); await until(async () => await hellos() > m + 2, 'more good answers'); assert.strictEqual(await s.order(), '', 'no later answer brings it back');
     return s;
   },
+  async 'the five steps end at the button, with a stick that gets its power from the board'(b) {
+    const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 1800' }), says = (now, what) => until(async () => (await s.order()).startsWith(`${NOW} ${now} `), what), hellos = async () => (await s.commands()).filter(c => c === 'hello').length;
+    const nothing = async what => { const n = await hellos(); await until(async () => await hellos() > n + 2, 'more answers'); assert.deepStrictEqual(await s.buttons(), [], what); assert.deepStrictEqual(await s.steps(), STEPS, what); };
+    await s.hand('every 0.3'); await says('Now the board reads 2,600 mV.', 'the order');
+    await s.hand('dark'); await says('There is no number from the board now.', 'step 1, USB is out. The CP2102 has a cable of its own'); assert.deepStrictEqual([await s.buttons(), await s.steps()], [[], STEPS]);
+    await s.hand('restart'); await says('Now the board reads 2,600 mV.', 'step 3, USB is in, and the stick stands where it stood'); await nothing('it is still high');
+    await s.hand('mv 1800 1800'); await says('Now the board reads 1,800 mV.', 'step 3, the stick is set'); await nothing('since this start it was high once');
+    await s.hand('dark'); await says('There is no number from the board now.', 'step 4, USB is out again'); assert.deepStrictEqual(await s.buttons(), []);
+    await s.hand('restart'); await until(async () => (await s.buttons()).length, 'step 5, USB is in, and the button is there without the black button'); assert.deepStrictEqual(await s.buttons(), [MEASURED]);
+    assert(await s.confirm()); await until(async () => await s.order() === '', 'the end'); assert(!fs.existsSync(s.alarm));
+    return s;
+  },
   async 'without an F-RAM nobody has to claim a measurement'(b) {
     const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 0' }); await until(async () => /^Switch/.test(await s.order()), 'the order, from a damp finger'); assert.deepStrictEqual(await s.buttons(), []);
-    assert((await s.order()).endsWith(` ${AFTER} No F-RAM is connected? Then just press the black button, and a button for that appears here.`)); assert.deepStrictEqual(await s.steps(), STEPS); // perhaps there is one, and nobody has typed its voltage yet
-    await s.hand('mv 0 0'); await s.hand('restart'); await until(async () => (await s.buttons()).length === 2, 'two buttons'); assert.match(await s.order(), /Now it is not measured\./); assert.strictEqual(await s.band(), '');
-    assert(await s.confirm('No F-RAM is connected to this board')); await until(async () => await s.order() === '', 'the end'); assert(!fs.existsSync(s.alarm));
+    assert((await s.order()).endsWith(` ${AFTER} No F-RAM belongs to this board? Then just switch the stick off and press the black button, and a button for that appears here.`)); assert.deepStrictEqual(await s.steps(), STEPS); // perhaps there is one, and nobody has typed its voltage yet
+    await s.hand('mv 0 0'); await s.hand('restart'); await until(async () => (await s.buttons()).length === 2, 'two buttons'); assert.deepStrictEqual(await s.buttons(), [MEASURED, NONE]); assert.match(await s.order(), /Now it is not measured\./); assert.strictEqual(await s.band(), '');
+    assert(await s.confirm(NONE)); await until(async () => await s.order() === '', 'the end'); assert(!fs.existsSync(s.alarm));
     return s;
   },
   async 'while the order stands, nothing else says what to do with the F-RAM'(b) {
@@ -427,7 +442,7 @@ const tests = {
   async 'a number that is never quite still disturbs nobody'(b) {
     const s = await Show.start(b, { real: '5,7,8,11,12', mv: '1800 1800' }), focus = () => s.page.eval(`document.activeElement?.closest('#alarm') ? document.activeElement.textContent : ''`); await s.hand('old');
     await s.hand('mv 2600 1800'); await s.hand('every 0.3'); await until(async () => /^Switch/.test(await s.order()), 'the order');
-    assert.strictEqual(await s.page.eval(`[...document.querySelectorAll('[role=alert]')].map(e => e.textContent).join()`), 'Switch the 1.8 V stick off now.', 'a screen reader reads the order, and not each new number');
+    assert.strictEqual(await s.page.eval(`[...document.querySelectorAll('[role=alert]')].map(e => e.textContent).join()`), NOW, 'a screen reader reads the order, and not each new number');
     await s.page.eval(`window.read = 0; for (const e of document.querySelectorAll('[role=alert]')) new MutationObserver(l => read += l.length).observe(e, { subtree: true, childList: true, characterData: true, attributes: true }); 0`);
     await s.hand('mv 1800 1800'); await until(async () => (await s.buttons()).length, 'the button'); await s.page.eval(`document.querySelector('#alarm button').focus(); 0`); const mine = await focus(); assert.match(mine, /^I measured/);
     for (const mv of [1801, 1799, 1800]) { await s.hand(`mv ${mv} 1800`); await until(async () => (await s.order()).includes(`reads ${mv.toLocaleString('en-US')} mV`), 'the new number'); assert.strictEqual(await focus(), mine); }
@@ -449,23 +464,23 @@ const tests = {
   },
   async 'keyway.py starts again during the order'(b) {
     const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 1800' }); await until(async () => /^Switch/.test(await s.order()), 'the order'); await s.page.close(); // no page can tell the new one
-    await s.keyway('5,7,8,11,12', '1800 1800'); await s.open(); await until(async () => /^Switch the 1\.8 V stick off now\. Now the board reads 1,800 mV\. The highest was 2,600 mV\./.test(await s.order()), 'the order stands');
+    await s.keyway('5,7,8,11,12', '1800 1800'); await s.open(); await until(async () => /^Switch the 1\.8 V off now: pull the board’s Mini-USB cable, or switch the stick off\. Now the board reads 1,800 mV\. The highest was 2,600 mV\./.test(await s.order()), 'the order stands');
     assert(await s.confirm()); await until(async () => await s.order() === '', 'the end'); await s.keyway('5,7,8,11,12', '1800 1800'); await sleep(1500); assert.strictEqual(await s.order(), '');
     return s;
   },
   async 'the practice board can put the order away, and the real board brings it back'(b) {
     const s = await Show.start(b, { real: '5,7,8,11,12', mv: '2600 1800' }), one = s.page, link = t => until(async () => (await s.text('#link')).includes(t), 'the page says: ' + t); await until(async () => /^Switch/.test(await s.order()), 'the order');
-    await s.keyway(BARE, '0 0', 'none'); await link('Practice board'); await until(async () => (await s.buttons()).length, 'a button'); assert.deepStrictEqual(await s.buttons(), ['The 1.8 V stick is switched off']);
-    assert.match(await s.order(), /^Switch the 1\.8 V stick off now\. The highest was 2,600 mV, and above 2,400 mV the F-RAM can break\. This is not the real board, so the order comes back when that one is connected\. The 1\.8 V stick is switched off$/); assert.deepStrictEqual(await s.steps(), []); assert.strictEqual(await s.band(), '');
+    await s.keyway(BARE, '0 0', 'none'); await link('Practice board'); await until(async () => (await s.buttons()).length, 'a button'); assert.deepStrictEqual(await s.buttons(), [OFF]);
+    assert.match(await s.order(), /^Switch the 1\.8 V off now: pull the board’s Mini-USB cable, or switch the stick off\. The highest was 2,600 mV, and above 2,400 mV the F-RAM can break\. This is not the real board, so the order comes back when that one is connected\. The 1\.8 V is switched off$/); assert.deepStrictEqual(await s.steps(), []); assert.strictEqual(await s.band(), '');
     await s.open(); const two = s.page; await until(() => s.confirm(), 'the button on another page'); for (const p of [one, two]) { s.page = p; await until(async () => await s.order() === '', 'it is gone on both'); }
     await s.click('Connect'); assert.match(await s.words(), /places are in use/); await s.act(3); await s.press('Check the card'); await s.idle(); assert.strictEqual(await s.order(), '', 'the show goes on, and it stays away'); assert(fs.existsSync(s.alarm)); await one.close();
-    await s.keyway('5,7,8,11,12', '1800 1800'); await link('Real board'); await until(async () => /^Switch the 1\.8 V stick off now\. Now the board reads 1,800 mV\. The highest was 2,600 mV\./.test(await s.order()), 'the order is back');
+    await s.keyway('5,7,8,11,12', '1800 1800'); await link('Real board'); await until(async () => /^Switch the 1\.8 V off now: pull the board’s Mini-USB cable, or switch the stick off\. Now the board reads 1,800 mV\. The highest was 2,600 mV\./.test(await s.order()), 'the order is back');
     assert(await s.confirm('I measured')); await until(async () => await s.order() === '', 'the end');
     return s;
   },
   async 'the order stays in sight when a person scrolls, also at 200 percent'(b) {
     const s = await Show.start(b, { real: '5,7,8,11,12', mv: '1800 0' }), wrong = []; await s.hand('old'); await s.click('Connect');
-    for (const [w, h, scale] of [[1400, 900, 1], [1024, 768, 1], [512, 384, 2], [768, 432, 2], [960, 540, 2]]) for (const act of [3, 4, 5, 6]) {
+    for (const [w, h, scale] of [[1400, 900, 1], [1024, 768, 1], [1280, 590, 1], [1024, 640, 1], [390, 844, 1], [512, 384, 2], [768, 432, 2], [960, 540, 2]]) for (const act of [3, 4, 5, 6]) {
       const check = async (what, buttons) => { const bad = await s.band(buttons); if (bad) wrong.push(`${w}x${h}, act ${act}, ${what}: ${bad}`); };
       await s.page.size(w, h, scale); await s.act(act); // the person has scrolled just so far that the first button is on the screen
       await s.page.eval(`document.querySelector('#tools button').scrollIntoView({ block: 'nearest' }); 0`); await sleep(50);
@@ -473,6 +488,7 @@ const tests = {
       for (const y of [0, 200, 99999]) { await s.page.eval(`scrollTo(0, ${y})`); await sleep(30); await check('scrolled to ' + y, y === 0); }
       await s.page.eval(`document.querySelector('#tools button').scrollIntoView({ block: 'nearest' }); 0`); await sleep(50);
       await s.hand('mv 1800 0'); await s.post('hello'); await until(async () => (await s.buttons()).length === 2, 'the other words, and both buttons'); await sleep(50); await check('it was high', true);
+      const [tall, room] = await s.page.eval(`[document.getElementById('alarm').getBoundingClientRect().height, parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop)]`); if (tall > room) wrong.push(`${w}x${h}: the Tab key can put something behind the band, ${Math.round(tall)} of ${room}`);
       assert(await s.confirm()); await until(async () => await s.order() === '', 'the end');
     }
     assert.deepStrictEqual(wrong, []); return s;
@@ -596,7 +612,7 @@ const tests = {
     const s = await Show.start(b, { real: ALL, mv: '1800 1800' }); await s.click('Connect'); await s.act(3);
     await s.hand('mv 2600 1800'); await s.hand('real 5,7,8,11,12'); await s.hand('plan |~fram lost\\n'); // main.c says it before the line of the access that showed it
     await s.post('poke 900 11');
-    await until(async () => /^Switch the 1\.8 V stick off now/.test(await s.text('#alarm')), 'the board gives the F-RAM up, and keyway.py asks why');
+    await until(async () => /^Switch the 1\.8 V off now: pull the board’s Mini-USB cable, or switch the stick off\./.test(await s.text('#alarm')), 'the board gives the F-RAM up, and keyway.py asks why');
     await s.idle(); await sleep(300); assert.match((await s.memory())[0], /ordinary memory$/);
     return s;
   },

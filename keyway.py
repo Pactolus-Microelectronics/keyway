@@ -362,20 +362,22 @@ class Stream(queue.Queue):
             return True
 
 
-# What a person must do, in this order. The stick is set while nothing hangs on it: the F-RAM must never see how it is set. The page says the same.
-STEPS = """Pulling USB alone does not help, because the stick feeds the F-RAM.
-  1. Unplug the board's USB cable.
-  2. Pull out the stick's 1.8 V wire, so that nothing hangs on the stick.
-  3. Switch the stick on, set it to 1.8 V with the multimeter, and switch it off again.
-  4. Put the wire back, switch the stick on, and measure at the F-RAM's own contacts.
-  5. Only if it is between 1.71 and 1.89 V there, plug USB in. If not, switch the stick off and start again.
+# What a person must do, in this order. The stick gets its 5 V from the board, so the board's own cable switches the 1.8 V off too. A stick with a
+# supply of its own has a switch. It is set while the F-RAM is out: the F-RAM must never see how it is set. The page, tests/hil.py, build-hw.sh and
+# README.md say the same words, and tests/test_hil.py compares them.
+NOW = "Switch the 1.8 V off now: pull the board's Mini-USB cable, or switch the stick off."
+STEPS = """  1. Pull out the board's Mini-USB cable. The stick gets its power from the board, so its 1.8 V goes off too.
+  2. Lift the F-RAM out.
+  3. Plug USB in, switch the stick on, and set it to 1.8 V. Measure at the F-RAM's empty place with the multimeter.
+  4. Pull USB out again, and put the F-RAM back.
+  5. Plug USB in only if it was between 1.71 and 1.89 V there. If not, leave the F-RAM out.
 After that, the button that ends this alarm is on Keyway's page."""
 
 
 class Supply:
     """What we know about the 1.8 V of the F-RAM. Above 1,890 mV it can break. The multimeter is the real protection, not this:
     a loose contact can make a real 2,600 mV look like 1,409. So one high number sets the alarm, and no number ends it. Only a
-    person does, who has measured at the F-RAM's own contacts. For the same reason a number below 1,710 is as good as none: unknown.
+    person does, who has measured at the F-RAM's place. For the same reason a number below 1,710 is as good as none: unknown.
     Every page gets each change as a message, and the state of now as its first one."""
 
     LOW, HIGH = 1710, 1890
@@ -417,8 +419,8 @@ class Supply:
     def order(self):
         """What the window says about this alarm. Perhaps nobody looks at the page."""
         high = f"The highest voltage was {self.high:,} mV{' or more' if self.high > 2800 else ''}" if self.high else "The highest number is lost"
-        return (f"\nSwitch the 1.8 V stick off now. {high}, and above 2,400 mV the F-RAM can break.\n{STEPS}\n"
-                + ("No F-RAM is connected? Then just press the black button, and the page has a button for that.\n" if self.typed == 0 else ""))
+        return (f"\n{NOW} {high}, and above 2,400 mV the F-RAM can break.\n{STEPS}\n"
+                + ("No F-RAM belongs to this board? Then just switch the stick off and press the black button, and the page has a button for that.\n" if self.typed == 0 else ""))
 
     def message(self):
         state = "high" if self.high is not None and not self.away else "in range" if self.mv is not None and self.LOW <= self.mv <= self.HIGH else "unknown"
@@ -429,7 +431,8 @@ class Supply:
         return None not in (self.mv, self.top) and max(self.mv, self.top) <= self.HIGH
 
     def buttons(self):
-        """What a person can say now about the alarm. "none": no F-RAM is connected. On a bare board, a damp finger at pin PC1 is enough for an alarm."""
+        """What a person can say now about the alarm. "none": no F-RAM belongs to this board. One that was only lifted out
+        does belong to it. On a bare board, a damp finger at pin PC1 is enough for an alarm."""
         if not self.hub.real:
             return ["off"]
         return [] if not self.good() else ["measured", "none"] if self.typed == 0 else ["measured"]

@@ -38,6 +38,7 @@ REAL_FILE, FOLDER = keyway.Supply.FILE, pathlib.Path(tempfile.mkdtemp())
 keyway.Supply.FILE = FOLDER / "alarm.json"
 atexit.register(shutil.rmtree, FOLDER, True)
 LAPTOP = "COM3=bluetooth COM4=bluetooth COM5=cp2102 COM6=bluetooth"
+NOW = "Switch the 1.8 V off now: pull the board's Mini-USB cable, or switch the stick off."
 
 
 def free_port():
@@ -819,7 +820,7 @@ class Rehearsal(Rehearsing):
         """All answers are right, but the F-RAM is in danger. The window says the order at once, and again at the end."""
         code, n, text = self.high(2600)
         self.assertEqual((code, n["shows"], n["errors"]), (1, 2, 1), text)
-        self.assertEqual(text.count("Switch the 1.8 V stick off now."), 2)
+        self.assertEqual(text.count(keyway.NOW), 2)
         self.assertRegex(text.splitlines()[-1], r"^Keyway rehearsal .* 1 errors")
 
     def test_a_high_voltage_counts_also_when_it_is_over(self):
@@ -833,7 +834,7 @@ class Rehearsal(Rehearsing):
             return hubs[0]
         with mock.patch.object(keyway, "opened", noted):
             code, n, text = self.high(1800)
-        self.assertEqual((code, n["errors"], text.count("Switch the 1.8 V stick off now.")), (1, 1, 1), text)
+        self.assertEqual((code, n["errors"], text.count(keyway.NOW)), (1, 1, 1), text)
 
     def test_without_a_board(self):
         with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(io.StringIO()):
@@ -1138,7 +1139,7 @@ class Voltage(Supplied):
                 keyway.Supply.FILE.unlink(missing_ok=True)
 
     def test_no_f_ram_only_if_the_board_says_so(self):
-        """ "No F-RAM is connected" ends an alarm without any measurement. So the board must say typed 0, in a whole and valid answer."""
+        """ "No F-RAM belongs to this board" ends an alarm without any measurement. So the board must say typed 0, in a whole and valid answer."""
         hub = keyway.Hub(0)
         hub.board, hub.real = argparse.Namespace(over=True), True
         for typed in '"typed":0', '"typed":1800', '"typed":null', '"typed":"0"', '"typed":""', '"typed":false', '"typed":0.0', '"typed":-1', '"typed":[]', '"type\u007f":0':
@@ -1403,7 +1404,7 @@ class Warned(Supplied):
         with mock.patch.object(serial.Board, "heard", lambda board, data: (b"", None)), self.assertRaises(SystemExit) as e:
             self.start(2600)
         self.assertIn("it isn't Keyway", str(e.exception))
-        self.assertIn("Switch the 1.8 V stick off now. The highest voltage was 2,600 mV", self.said.getvalue())
+        self.assertIn(f"{NOW} The highest voltage was 2,600 mV", self.said.getvalue())
         self.assertEqual(json.loads(keyway.Supply.FILE.read_text()), {"high": 2600})
 
     def test_the_highest_one_stays(self):
@@ -1417,6 +1418,35 @@ class Warned(Supplied):
         self.shows("high", None)
         self.assertEqual((self.page.supply[-1]["max"], self.page.supply[-1]["high"]), (1950, 3100))
         self.assertEqual(json.loads(keyway.Supply.FILE.read_text()), {"high": 3100})
+
+    def test_the_five_steps(self):
+        """The stick gets its power from the board. When the board's own USB cable is out, the CP2102 is still there, and the board says nothing."""
+        board = self.start(2600)
+
+        def usb(plugged):
+            board.asleep, board.half = not plugged, b""
+            if plugged:
+                self.world.open["COM5"].push(board.run(b"\x01"))
+
+        def shows(mv, *end):
+            self.shows("high", mv)
+            soon(lambda: self.page.supply[-1]["end"] == [*end], LONG)
+        shows(2600)
+        usb(False)  # step 1
+        shows(None)
+        usb(True)  # step 3, and the stick stands where it stood
+        shows(2600)
+        self.mv = 1800  # a person sets it
+        shows(1800)
+        self.assertFalse(self.press())  # since this start it was too high once
+        usb(False)  # step 4
+        shows(None)
+        self.assertFalse(self.press())
+        usb(True)  # step 5, and nobody has pressed the black button
+        shows(1800, "measured")
+        self.assertTrue(self.press())
+        self.shows("in range", 1800)
+        self.assertFalse(keyway.Supply.FILE.exists())
 
     def test_the_same_one_again_changes_nothing(self):
         """It comes each second. The number of now stays on the page."""
@@ -1473,7 +1503,7 @@ class Saved(Supplied):
     def orders(self):
         """What the window has said about the voltage, one text for each time."""
         self.hub.window.join()
-        return ["Switch the 1.8 V stick off now." + x for x in self.said.getvalue().split("Switch the 1.8 V stick off now.")[1:]]
+        return [NOW + x for x in self.said.getvalue().split(NOW)[1:]]
 
     def test_the_window_says_the_order_once(self):
         """Perhaps nobody looks at the page. The window says it once for each alarm, with every step in the safe order."""
@@ -1489,9 +1519,10 @@ class Saved(Supplied):
         said, = self.orders()
         self.assertIn("was 2,600 mV", said)
         self.assertTrue(said.isascii())  # an old Windows console can't show more
-        steps = "Pulling USB alone does not help", "1. Unplug the board's USB cable.", "2. Pull out the stick's 1.8 V wire", "3. Switch the stick on, set it to 1.8 V", "switch it off again", "4. Put the wire back", "measure at the F-RAM's own contacts", "5. Only if it is between 1.71 and 1.89 V there, plug USB in.", "the button that ends this alarm"
+        steps = NOW, "1. Pull out the board's Mini-USB cable. The stick gets its power from the board, so its 1.8 V goes off too.\n", "2. Lift the F-RAM out.\n", "3. Plug USB in, switch the stick on, and set it to 1.8 V. Measure at the F-RAM's empty place with the multimeter.\n", "4. Pull USB out again, and put the F-RAM back.\n", "5. Plug USB in only if it was between 1.71 and 1.89 V there. If not, leave the F-RAM out.\n", "the button that ends this alarm"
         places = [said.index(x) for x in steps]
         self.assertEqual(places, sorted(places))
+        self.assertNotIn("not help", said)  # the stick can get its power from the board, and then pulling USB helps
         self.assertNotIn("black button", said)  # a person has typed a voltage, so there is an F-RAM
         page = (ROOT / "console" / "app.js").read_text("utf-8").replace("\\u2019", "'")
         same = re.findall(r"\d\. (.*)", keyway.STEPS)
@@ -1511,7 +1542,7 @@ class Saved(Supplied):
         self.shows("high", 3000)
         said, = self.orders()
         self.assertIn("was 3,000 mV or more", said)
-        self.assertIn("No F-RAM is connected? Then just press the black button", said)
+        self.assertIn("No F-RAM belongs to this board? Then just switch the stick off and press the black button, and the page has a button for that.", said)
 
     def test_a_damaged_file_is_an_alarm_without_a_number(self):
         file = keyway.Supply.FILE

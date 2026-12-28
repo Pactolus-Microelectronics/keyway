@@ -36,6 +36,7 @@ static void settle(void) {
 static volatile uint32_t *reg(uint32_t a) {
     settle();
     r.last = a;
+    RULE(a >> 10 != 0x40020800 >> 10 && !(r.ahb >> 2 & 1));   /* never port C: PC1 hangs on the 1.8 V directly, and stays the input that it is after a reset */
     switch (a) {
     case 0x40023830: return &r.ahb;
     case 0x40020010: return &r.a_idr;
@@ -89,6 +90,8 @@ static void check_step(int n) {
     CHECK((shine() & (n == 7 ? 7 : 15)) == want[n].lights);
     CHECK(!strncmp(said, title, strlen(title)) && strstr(said, want[n].word) && strstr(said, "F-RAM must NOT be in"));
     CHECK(n || (strstr(said, "PC1") && strstr(said, "no capacitor")));   /* it can hide a voltage that is too high: rail.h */
+    CHECK(n || (strstr(said, "OE must show less than 0.15 V if its wire goes to PB11") && strstr(said, "1.71 to 1.89 V if it goes to the stick's 1.8 V")));
+    CHECK(n != 8 || strstr(said, "with its own switch"));   /* pulling USB would switch it off too, and then this step shows nothing */
     CHECK(!broken);
     if (broken) printf("   rule in line %d, step %d\n", why, n);
 }

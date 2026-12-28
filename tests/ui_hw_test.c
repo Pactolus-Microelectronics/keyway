@@ -53,6 +53,16 @@ static double lowest, open_lowest, open_single; static int in_row;
 static double pulled_up;                   /* the highest voltage of the pin while the pull-up is on, compared with VDDA */
 static int ups;                            /* readings with the pull-up in front of them */
 
+/* PC1 hangs on the 1.8 V directly, without a resistor. As an output it would work against the supply, so it may never be one, not even
+   for a moment: only input (0) and analog (3). And nobody gives it an output bit or an alternate function. No test sets these two back. */
+static int never, analog;                  /* how often that was wrong, and how often it was analog: else this would prove nothing */
+static void pc1(uint32_t offset, uint32_t v) {
+    uint32_t m = v >> 2 & 3;
+    if (offset == 0x00) { analog += m == 3; never += m == 1 || m == 2; }
+    if (offset == 0x14) never += v >> 1 & 1;             /* ODR */
+    if (offset == 0x18) never += (v >> 1 | v >> 17) & 1;   /* BSRR */
+    if (offset == 0x20) never += (v >> 4 & 15) != 0;     /* AFRL */
+}
 static uint32_t mode(void) { return pc[0] >> 2 & 3; }                /* 0 input, 3 analog */
 static uint32_t pull(void) { return pc[3] >> 2 & 3; }                /* 1 up, 2 down; in analog mode both are off */
 
@@ -137,6 +147,7 @@ static void chip_set(uint32_t a, uint32_t v) {
     uint32_t *r = find(a), was = *r;
     if (w.no_adc && (a & ~0x3FFu) == AD) return;
     *r = v;
+    if ((a & ~0x3FFu) == PC) pc1(a & 0x3FF, v);
     if (r == &rcc[12] || r == &rcc[16] || r == &rcc[17]) fresh = 1;
     if (r == &adc[0]) { if (!(v & 2)) done = -1; *r = 0; }
     if (r == &adc[2]) {
@@ -325,10 +336,10 @@ static void test_contact(void) {
     double worst = 0, off = 0;
     for (int corner = 0; corner < 16; corner++) {
         double down = corner & 1 ? 50 : 30, up = corner & 2 ? 50 : 30, vdda = corner & 4 ? 3.1 : 2.9, leak = corner & 8 ? 1 : -1;
-        /* The wire that we recommend: 4.7 kOhm, and up to 100 pF. Every allowed voltage is measured, and well. */
-        for (int mv = 1710; mv <= 1890; mv += 20) for (int c = 0; c < 4; c++) {
-            board(); w.wire = 1; w.down = down; w.up = up; w.vdda = vdda; w.leak = leak; w.ohm = 4.7; w.pf = pf[c]; w.rail = mv / 1000.;
-            double e = rail_mv() - (mv + 4.7 * leak); if (e < 0) e = -e;
+        /* A direct wire, or one with 4.7 kOhm, and up to 100 pF. Every allowed voltage is measured, and well. */
+        for (int k = 0; k < 2; k++) for (int mv = 1710; mv <= 1890; mv += 20) for (int c = 0; c < 4; c++) {
+            board(); w.wire = 1; w.down = down; w.up = up; w.vdda = vdda; w.leak = leak; w.ohm = 4.7 * k; w.pf = pf[c]; w.rail = mv / 1000.;
+            double e = rail_mv() - (mv + 4.7 * k * leak); if (e < 0) e = -e;
             if (e > off) off = e;
             CHECK(pulled_up <= 0); CHECK(strange == 0); CHECK(pull() == 0);
         }
@@ -344,7 +355,7 @@ static void test_contact(void) {
         }
     }
     CHECK(off <= 10);
-    printf("ui_hw: with 4.7 kOhm and 100 pF the result is %.0f mV off at most. A voltage that looks good is %.0f mV too high at most\n", off, worst);
+    printf("ui_hw: with a direct wire or 4.7 kOhm, and 100 pF, the result is %.0f mV off at most. A voltage that looks good is %.0f mV too high at most\n", off, worst);
     /* The pull-up never feeds a supply that is off or wrong. */
     static const double bad[] = { 0, .5, .9, 1.2, 1.6, 1.68, 1.93, 2.5, 3.3, 5 };
     for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) { board(); w.wire = 1; w.ohm = 4.7; w.rail = bad[i]; rail_mv(); CHECK(ups == 0); }
@@ -539,6 +550,7 @@ int main(void) {
     test_short_selftest();
     test_screen();
     test_steady();
+    CHECK(never == 0); CHECK(analog > 1000);             /* PC1, in everything above */
     printf("ui_hw: %d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

@@ -13,6 +13,7 @@ int main(void) {
     board_init();
     uart_init();
     lights(15);                              /* a healthy card, */
+    if (rail_mv() != 1800) for (;;) { }      /* the board has measured once: stop_ui_hw.c. If not, nothing below happens, and the test fails */
     fram_pins(1);                            /* and the level shifter is on */
     pause(20);
 #if BREAK == 1

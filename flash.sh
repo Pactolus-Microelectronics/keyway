@@ -42,7 +42,7 @@ if [ $H6 ]; then
   echo "This is the H6 wire test, NOT the show. The F-RAM must not be in its place."
   echo "Now look at the board: the green and the blue light shine, and they don't blink. That is step 0."
   echo "Press the blue button for the next step. The serial port (115200 baud) says what the multimeter must show."
-  echo "Look at PC1 too. This test doesn't measure it: only the wire with its 4.7 kOhm may be there, and no capacitor."
+  echo "Look at PC1 too. This test doesn't measure it: only the wire to the 1.8 V may be there, with or without a resistor of 4.7 kOhm in it, and no capacitor."
   echo "Back to the show: bash flash.sh"
   exit
 fi

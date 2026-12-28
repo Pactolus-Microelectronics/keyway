@@ -128,6 +128,8 @@ const char *board_real(void) {
    A level shifter stands between them and the chip, and PB11 is its switch (OE). While
    OE is low, no signal passes. TI wants it low until both supplies are stable (SCES642L,
    8.3). A resistor to ground holds it low during a reset, and from the start on we do.
+   That needs the wire from PB11 to OE. With OE at the shifter's VA, the shifter is on with the
+   1.8 V, PB11 switches nothing, and "off" means only that our four pins let go.
 
    On:  select is high, the other pins are ready, then OE goes high.
    Off: OE goes low, then the pins let go.

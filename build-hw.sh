@@ -25,9 +25,14 @@ H6=
 for typed in "$@"; do
   typed=${typed#*=}
   if LC_ALL=C awk -v v="${typed/,/.}" 'BEGIN { v += 0; if (v >= 1000) v /= 1000; exit !(v > 1.89) }'; then
-    echo "SWITCH THE 1.8 V STICK OFF NOW. You typed $typed, and more than 1.89 V can destroy the F-RAM. Pulling USB doesn't help, because the stick feeds the F-RAM."
-    # Nobody may set the stick while the F-RAM hangs on it. tests/hil.py says the same words.
-    echo "Then unplug the board's USB cable. Pull out the stick's 1.8 V wire, so that nothing hangs on the stick. Switch the stick on, set it to 1.8 V with the multimeter, and switch it off again. Put the wire back, switch the stick on, and measure at the F-RAM's own contacts. Only if it is between 1.71 and 1.89 V there, plug USB in. If not, switch the stick off and start again. Nothing was built."
+    echo "SWITCH THE 1.8 V OFF NOW: pull the board's Mini-USB cable, or switch the stick off. You typed $typed, and more than 1.89 V can destroy the F-RAM."
+    # Nobody may set the stick while the F-RAM hangs on it. keyway.py, its page, tests/hil.py and README.md say the same words, and tests/test_hil.py compares them.
+    echo "1. Pull out the board's Mini-USB cable. The stick gets its power from the board, so its 1.8 V goes off too."
+    echo "2. Lift the F-RAM out."
+    echo "3. Plug USB in, switch the stick on, and set it to 1.8 V. Measure at the F-RAM's empty place with the multimeter."
+    echo "4. Pull USB out again, and put the F-RAM back."
+    echo "5. Plug USB in only if it was between 1.71 and 1.89 V there. If not, leave the F-RAM out."
+    echo "Nothing was built."
     exit 1
   fi
 done

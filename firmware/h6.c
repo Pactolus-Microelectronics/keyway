@@ -8,6 +8,8 @@
    It switches the level shifter on without a measured supply. The firmware of the show never
    does that. Here it is the test: is the supply right, and does the shifter protect the F-RAM's
    place when the supply is off? So this program must never run with an F-RAM in its place.
+   OE, the shifter's switch, can hang on PB11 or on the stick's 1.8 V. With the 1.8 V, the shifter
+   is always on while the stick is, and PB11 changes nothing. The other wires show the same.
 
    It can't talk to an F-RAM: the SPI has no clock, and PB14 stays an input at all times.
    The sources of the addresses are the same as in board_hw.c. */
@@ -34,7 +36,7 @@ enum { OE = 1 << 11, SELECT = 1 << 12, CLOCK = 1 << 13, FROM_FRAM = 14, DATA = 1
 enum { STEPS = 9, NOTHING = 0, LET_GO = 6, FOLLOW = 7 };
 
 static const struct { uint16_t high; uint8_t lights; const char *text; } step[STEPS] = {
-    { 0, 9, "Stick on. The board drives nothing. OE must show less than 0.15 V, and no contact of the F-RAM more than 1.89 V. And look at PC1: no capacitor may sit there." },
+    { 0, 9, "Stick on. The board drives nothing. OE must show less than 0.15 V if its wire goes to PB11, and 1.71 to 1.89 V if it goes to the stick's 1.8 V. No contact of the F-RAM may show more than 1.89 V. And look at PC1: no capacitor may sit there." },
     { 0, 1, "Select, clock and data in are low. Each must show below 0.15 V at the F-RAM's place." },
     { SELECT, 2, "Only select is high: 1.71 to 1.89 V. Clock and data in: below 0.15 V." },
     { CLOCK, 3, "Only clock is high: 1.71 to 1.89 V. Select and data in: below 0.15 V." },
@@ -42,7 +44,7 @@ static const struct { uint16_t high; uint8_t lights; const char *text; } step[ST
     { ALL, 5, "Select, clock and data in are high. Each must show 1.71 to 1.89 V." },
     { 0, 6, "The lines were low, and now the board has let go of them. Clock above 1.6 V: the shifter is a TXS0108E. Below 0.2 V: a TXB0108." },
     { SELECT, 7, "The blue light follows data out. Connect that contact to the F-RAM's 1.8 V: light on. To ground: light off." },
-    { ALL, 8, "Now switch the stick OFF and leave USB in. Every contact of the F-RAM, also its supply, must show below 0.5 V. Then stick on, and press." },
+    { ALL, 8, "Now switch the stick OFF with its own switch, and leave USB in. Every contact of the F-RAM, also its supply, must show below 0.5 V. Then stick on, and press." },
 };
 
 static volatile uint32_t ms, presses;
@@ -65,7 +67,7 @@ static void go(int n) {
     PAUSE(1);                                 /* 0.41 us to go off, 1 us to go on: see board_hw.c */
     GPIOB_BSRR = step[n].high | (uint32_t)(ALL & ~step[n].high) << 16;
     GPIOB_MODER = (GPIOB_MODER & ~(3u << 24 | 3u << 26 | 3u << 30)) | (n == NOTHING ? 0 : 1u << 24 | 1u << 26 | 1u << 30);
-    if (n == NOTHING) GPIOB_MODER &= ~(3u << 22);   /* now only the resistor holds OE low */
+    if (n == NOTHING) GPIOB_MODER &= ~(3u << 22);   /* now PB11 holds nothing: only a resistor to ground keeps OE low, if OE hangs on PB11 */
     else {
         GPIOB_BSRR = OE;
         PAUSE(1);

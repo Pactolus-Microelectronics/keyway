@@ -42,11 +42,12 @@ TOP = 3600  # mV. The board can't measure more than its own supply, and firmware
 # The answer to hello has "mv", the voltage now, and "max", the highest one since the start. "~high 2600" comes by itself, at any
 # moment between two answers: at once when the voltage is too high, and then every second until the board starts again.
 VOLTS = re.compile(rb'"(mv|max)":(\d{1,9})[,}]|~(high) (\d{1,9})(?=\D)')
-ORDER = "SWITCH THE 1.8 V STICK OFF NOW"
-# What comes after it. Nobody may set the stick while the F-RAM hangs on it. The same words stand in build-hw.sh.
-STEPS = ("Then unplug the board's USB cable. Pull out the stick's 1.8 V wire, so that nothing hangs on the stick. Switch the stick on, set it to 1.8 V with the multimeter, "
-         "and switch it off again. Put the wire back, switch the stick on, and measure at the F-RAM's own contacts. Only if it is between 1.71 and 1.89 V there, plug USB in. If not, switch the stick off and start again")
-MULTIMETER = "Measure with the multimeter before you turn anything, and pull out the stick's 1.8 V wire before you set it"
+ORDER = "SWITCH THE 1.8 V OFF NOW: pull the board's Mini-USB cable, or switch the stick off"
+# What comes after it. Nobody may set the stick while the F-RAM hangs on it. keyway.py, its page, build-hw.sh and README.md say the same words, and test_hil.py compares them.
+STEPS = ("1. Pull out the board's Mini-USB cable. The stick gets its power from the board, so its 1.8 V goes off too. 2. Lift the F-RAM out. "
+         "3. Plug USB in, switch the stick on, and set it to 1.8 V. Measure at the F-RAM's empty place with the multimeter. 4. Pull USB out again, and put the F-RAM back. "
+         "5. Plug USB in only if it was between 1.71 and 1.89 V there. If not, leave the F-RAM out")
+MULTIMETER = "Measure with the multimeter before you turn anything, and lift the F-RAM out before you set the stick"
 WIRING = "wire|contact|cable|ground|loose"  # words that send a person to a wire
 PATIENCE = Wire.PATIENCE  # an answer that comes later than this is lost for the page too
 # What the firmware must say about the public card. The practice board says the same (tests/test_hil.py).
@@ -73,10 +74,10 @@ FULL, QUICK = (2000, 320, 500), (300, 64, 100)  # lines, stored bytes, healed bl
 
 def supply(mv):
     """What a person must do about this voltage at the F-RAM, or "" if it is good. The first order stops the danger: the F-RAM
-    gets its power from the 1.8 V stick and not from the board, so the stick goes off first, and USB comes later.
+    gets its power from the 1.8 V stick, and that gets its own from the board, or it has a switch.
     A low value, or none, is no proof of a low voltage: in our model of the pin (ui_hw_test.c), 2.6 V look like 1.4 V through a bad contact."""
     if mv > HIGH:
-        return f"{ORDER}. The board measured {mv} mV, and above 2400 mV the F-RAM can break. Pulling USB doesn't help, because the stick feeds the F-RAM. {STEPS}"
+        return f"{ORDER}. The board measured {mv} mV, and above 2400 mV the F-RAM can break. {STEPS}"
     if not mv:
         return f"The board can't measure the 1.8 V any more: the stick is off, or a contact is loose. That can also hide a HIGH voltage. {MULTIMETER}"
     if mv < LOW:
@@ -526,6 +527,7 @@ class Bench:
         before = b.dump(7), b.dump(8)
         need(not self.high(), "the test stopped, because it needs the stick once more")  # it can rise during the commands above too
         # The stick feeds the F-RAM. The cable goes out first and in last, so that no signal is higher than the F-RAM's supply.
+        # A stick that gets its 5 V from the board goes off and on with the cable. Then its switch changes nothing, and the order is right too.
         self.tell("Pull the board's own USB cable now. Then switch off the 1.8 V stick and count to five.\n"
                   "Switch the stick on again first, and plug the cable in after it. The CP2102 stays in. You have 2 minutes.")
         until = time.monotonic() + 120

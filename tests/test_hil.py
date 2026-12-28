@@ -26,6 +26,11 @@ FOLDER = tempfile.TemporaryDirectory()
 ALARM = keyway.Supply.FILE = pathlib.Path(FOLDER.name) / "alarm.json"  # the real alarm of this folder must stay as it is, whatever happens here
 ALL = ["hello", "serial link", "F-RAM ID", "storage", "all acts", "320 of 320", "heal", "voltage"]
 PARTS = {b'"fram":"00000000"': b'"fram":"06805160"', b'"mv":0': b'"mv":1800', b'"real":[]': b'"real":[3,5,6,7,8,11,12]'}
+# What a person must do about a voltage that is too high, word for word. test_the_same_order_everywhere looks for it in every place that says it
+NOW = "SWITCH THE 1.8 V OFF NOW: pull the board's Mini-USB cable, or switch the stick off"
+STEPS = ["Pull out the board's Mini-USB cable. The stick gets its power from the board, so its 1.8 V goes off too.", "Lift the F-RAM out.",
+         "Plug USB in, switch the stick on, and set it to 1.8 V. Measure at the F-RAM's empty place with the multimeter.", "Pull USB out again, and put the F-RAM back.",
+         "Plug USB in only if it was between 1.71 and 1.89 V there. If not, leave the F-RAM out"]
 
 
 def card(answer):
@@ -282,7 +287,7 @@ class Quiet(Bench):
             return run(line).replace(b'"mv":1800', b'"mv":3300') if late else run(line)
         code, rows, text = self.run_hil(PARTS, change=change)
         self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, ["all acts", "voltage"]), text)
-        self.assertRegex(text, r"all acts +FAIL +SWITCH THE 1\.8 V STICK OFF NOW.*1800 mV before, 3300 mV now")
+        self.assertRegex(text, r"all acts +FAIL +SWITCH THE 1\.8 V OFF NOW.*1800 mV before, 3300 mV now")
 
     def test_a_voltage_that_is_low_and_then_too_high(self):
         late = []
@@ -292,7 +297,7 @@ class Quiet(Bench):
             return run(line).replace(b'"mv":1800', b'"mv":2600' if late else b'"mv":300')
         code, rows, text = self.run_hil(PARTS, change=change)
         self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, ["all acts", "voltage"]), text)
-        self.assertRegex(text, r"all acts +FAIL +SWITCH THE 1\.8 V STICK OFF NOW.*300 mV before, 2600 mV now")
+        self.assertRegex(text, r"all acts +FAIL +SWITCH THE 1\.8 V OFF NOW.*300 mV before, 2600 mV now")
 
     def test_a_voltage_that_is_good_only_for_a_moment(self):
         """It was too high at the start, and good in every later answer."""
@@ -424,17 +429,16 @@ class Broken(Bench):
         self.only("voltage", "sends no value", disguise={b'"mv":0,': b"", b'"real":[]': b'"real":[7]'})
 
     def test_a_voltage_that_is_too_high(self):
-        """The F-RAM has a supply of its own, the 1.8 V stick. So USB comes second, and the order can't wait for the table."""
+        """The F-RAM has a supply of its own, the 1.8 V stick. Only a person can switch that off, and the order can't wait for the table."""
         for mv in 1891, 2600:
             text = self.only("voltage", f"{mv} mV", disguise={**PARTS, b'"mv":0': b'"mv":%d' % mv})
-            self.assertRegex(text, r"voltage +FAIL +SWITCH THE 1\.8 V STICK OFF NOW\. .*Pulling USB doesn't help.*Then unplug the board's USB cable")
+            self.assertRegex(text, rf"voltage +FAIL +{NOW}\. The board measured {mv} mV")
             for order in re.findall("SWITCH THE.*", text):  # nobody may set the stick while the F-RAM hangs on it
-                at = [order.index(step) for step in ("unplug the board's USB cable", "Pull out the stick's 1.8 V wire", "Switch the stick on", "set it to 1.8 V with the multimeter", "switch it off again",
-                                                     "Put the wire back", "switch the stick on", "measure at the F-RAM's own contacts",
-                                                     "Only if it is between 1.71 and 1.89 V there, plug USB in", "If not, switch the stick off and start again")]
+                self.assertTrue(order.startswith(NOW + ". "), order)
+                at = [order.index(f" {i}. {step}") for i, step in enumerate(STEPS, 1)]
                 self.assertEqual(at, sorted(at), order)
-                self.assertNotIn("black button", order)  # USB comes in last, and that starts the board anyway
-            self.assertLess(text.index("SWITCH THE 1.8 V STICK OFF NOW"), text.index("  hello  "), text)
+                self.assertNotRegex(order, "black button|n't help")  # USB comes in last, and that starts the board anyway. And pulling it helps
+            self.assertLess(text.index(NOW), text.index("  hello  "), text)
             self.assertEqual((text.count("SWITCH THE"), "dangerous" in text), (2, False), text)  # at once, and in the table
 
     def test_a_voltage_that_is_too_low(self):
@@ -442,7 +446,7 @@ class Broken(Bench):
             text = self.only("voltage", f"{mv} mV", disguise={**PARTS, b'"mv":0': b'"mv":%d' % mv})
             self.assertRegex(text, r"voltage +FAIL +.* too low.*loose contact can also make a HIGH voltage look low.*[Mm]easure with the multimeter before you turn anything")
             self.assertNotRegex(text, "(?i)dangerous|set too low|unplug|switch the|\\bnow\\b")
-            self.assertIn("pull out the stick's 1.8 V wire before you set it", text)
+            self.assertIn("lift the F-RAM out before you set the stick", text)
 
     def test_a_voltage_that_was_too_high_and_is_low_now(self):
         """Somebody has switched the stick off meanwhile. The table must still say what was wrong."""
@@ -452,7 +456,7 @@ class Broken(Bench):
             heard.extend([line] * (line == b"hello"))
             return run(line).replace(b'"mv":1800', b'"mv":2600' if len(heard) < 4 else b'"mv":300')
         text = self.run_hil(PARTS, change=change)[2]
-        self.assertRegex(text, r"voltage +FAIL +SWITCH THE 1\.8 V STICK OFF NOW\. .*2600 mV")
+        self.assertRegex(text, rf"voltage +FAIL +{NOW}\. .*2600 mV")
 
     def test_a_voltage_that_the_board_cannot_measure_any_more(self):
         late = []
@@ -563,20 +567,19 @@ class Firmware:
 class Voltage(Bench):
     """The board gives up the F-RAM at a wrong voltage, but the 1.8 V stick still feeds it. Only a person can switch that off, so every
     sight of a high voltage counts, and nothing may hide it."""
-    ORDER = "SWITCH THE 1.8 V STICK OFF NOW"
 
     def high(self, failed, change, first=2600, highest=2600, **more):
         """Exactly these rows fail. From the order on, no line may say anything else first, or send the person to a wire."""
         code, rows, text = self.run_hil(PARTS if change.__name__ == "change" else None, change=change if change.__name__ == "change" else Firmware(change), **more)
         self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, failed), text)
-        self.assertRegex(text, rf"\n  {self.ORDER}\. .*{first} mV")  # at once
-        later = text[text.index(self.ORDER):]
+        self.assertRegex(text, rf"\n  {NOW}\. .*{first} mV")  # at once
+        later = text[text.index(NOW):]
         lines = re.findall(r"^  (\S.{12}) (?:FAIL|NOT CONNECTED) +(.*)$", later, re.M)
         for row, words in lines:
-            self.assertTrue(words.startswith(self.ORDER), row + words)
-            words = words.replace(hil.STEPS, "")  # the order itself has one wire in it: the one that brings the 1.8 V
+            self.assertTrue(words.startswith(NOW + ". "), row + words)
+            words = words[len(NOW):].replace(hil.STEPS, "")  # the order itself has one cable in it: the board's own one, which can switch the 1.8 V off
             self.assertNotRegex(words, "(?i)wire|contact|cable|ground|loose|is it on|not dangerous")
-        self.assertRegex(lines[-1][0] + lines[-1][1], rf"^voltage +{self.ORDER}\. .*{highest} mV")
+        self.assertRegex(lines[-1][0] + lines[-1][1], rf"^voltage +{NOW}\. .*{highest} mV")
         self.assertNotIn("stick on again", later)
         return text
 
@@ -700,7 +703,7 @@ class Voltage(Bench):
             return fw(run, line)
         code, rows, text = self.run_hil(change=change)
         self.assertEqual((code, list(rows)[-2:], rows["voltage"]), (1, ["stopped", "voltage"], "FAIL"), text)
-        self.assertRegex(text, rf"voltage +FAIL +{self.ORDER}")
+        self.assertRegex(text, rf"voltage +FAIL +{NOW}")
 
     def test_the_stick_comes_back_too_high(self):
         """--pull: somebody touched the screw of the stick while it was off."""
@@ -715,7 +718,7 @@ class Voltage(Bench):
         fw = Firmware(lambda n: 2600 if n["\x01"] else 1800)
         code, rows, text = self.run_hil(change=change, args=("--port", "COM5", "--pull"))
         self.assertEqual((code, [r for r in rows if rows[r] == "FAIL"]), (1, ["survival", "voltage"]), text)
-        self.assertRegex(text, rf"(?s)\n  {self.ORDER}\..*survival +FAIL +{self.ORDER}.*voltage +FAIL +{self.ORDER}")
+        self.assertRegex(text, rf"(?s)\n  {NOW}\..*survival +FAIL +{NOW}.*voltage +FAIL +{NOW}")
 
     def test_only_the_first_answer_after_the_restart_sees_it(self):
         """--pull: the contact comes and goes. The card is still there, and every later answer says 1,800 mV."""
@@ -766,7 +769,7 @@ class Voltage(Bench):
 class High(Bench):
     """The board says ~high 2600 by itself: at once, and then every second. In all answers here, "mv" and "max" are good, so only this line can tell."""
     LINE = b"~high 2600\n"
-    ORDER, high = Voltage.ORDER, Voltage.high
+    high = Voltage.high
 
     def said(self, command, put, times=1):
         """put(answer, line) puts the line somewhere, at the first answers to this command."""
@@ -868,7 +871,7 @@ class High(Bench):
 class Alarm(Bench):
     """keyway.py keeps an alarm in a file, until a person has measured and says so there. hil.py has the board for itself while it
     runs, so it must set this alarm too, and it can't end one."""
-    ORDER, high = Voltage.ORDER, Voltage.high
+    high = Voltage.high
 
     def standing(self):
         """What keyway.py would find at its next start."""
@@ -913,7 +916,7 @@ class Alarm(Bench):
             for parts in PARTS, None:
                 with self.subTest(alarm, bare=not parts):
                     text = self.only("voltage", number, disguise=parts, alarm=alarm)
-                    self.assertRegex(text, r"voltage +FAIL +SWITCH THE 1\.8 V STICK OFF NOW\. .*Pull out the stick's 1.8 V wire.*start keyway\.py.*press the button there")
+                    self.assertRegex(text, rf"voltage +FAIL +{NOW}\. .*2\. Lift the F-RAM out\. .*start keyway\.py.*press the button there")
                     self.assertLess(text.index("SWITCH THE"), text.index("  hello  "))  # the table comes much too late
                     self.assertEqual(ALARM.read_bytes(), alarm)
 
@@ -962,8 +965,25 @@ class Alarm(Bench):
                 self.assertEqual(ALARM.read_bytes() if ALARM.exists() else None, alarm)
 
     def test_the_same_order_everywhere(self):
-        self.assertIn(hil.STEPS, (HERE.parent / "build-hw.sh").read_text("utf-8"))
-        self.assertIn(hil.ORDER, (HERE.parent / "build-hw.sh").read_text("utf-8"))
+        """A person can read it in five places. One of them with another step would be worse than none."""
+        text = {name: (HERE.parent / name).read_text("utf-8").replace("\\u2019", "'") for name in ("keyway.py", "console/app.js", "build-hw.sh", "README.md")}
+        page = re.search(r"steps\.append\(\.\.\.\[(.*?)\]\.map", text["console/app.js"], re.S)[1]
+        steps = {"keyway.py": re.findall(r"^  (\d)\. (.*)$", keyway.STEPS, re.M),
+                 "console/app.js": [(str(i), step) for i, step in enumerate(re.findall(r"'([^\n]*?)'(?:,|$)", page), 1)],
+                 "tests/hil.py": re.findall(r"(\d)\. (.*?)(?= \d\. |$)", hil.STEPS),
+                 "build-hw.sh": re.findall(r'^ +echo "(\d)\. (.*)"$', text["build-hw.sh"], re.M),
+                 "README.md": re.findall(r"^> (\d)\. (.*)$", text["README.md"], re.M)}
+        right = [(str(i), step) for i, step in enumerate(STEPS, 1)]
+        for place, found in steps.items():
+            with self.subTest(place):
+                self.assertEqual([(i, step.rstrip(".")) for i, step in found], [(i, step.rstrip(".")) for i, step in right])
+        # And the order itself. In two places its first words are in capitals.
+        self.assertEqual((hil.ORDER, keyway.NOW.lower()), (NOW, NOW.lower() + "."))
+        self.assertIn(f'echo "{NOW}. You typed', text["build-hw.sh"])
+        self.assertIn(f"order.textContent = '{keyway.NOW}'", text["console/app.js"])
+        self.assertIn(f"> {keyway.NOW}\n", text["README.md"])
+        for place, words in {**text, "tests/hil.py": (HERE / "hil.py").read_text("utf-8")}.items():
+            self.assertNotRegex(words, "(?i)pulling USB (alone )?(does not|doesn't) help", place)
 
 
 if __name__ == "__main__":

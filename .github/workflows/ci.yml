@@ -65,7 +65,7 @@ jobs:
         run: |
           for file in $(git ls-files tests); do
             case $file in
-              tests/fake/* | tests/compare.js | tests/pins_model.h | tests/side_by_side.py | tests/stop_main.c)
+              tests/fake/* | tests/compare.js | tests/pins_model.h | tests/side_by_side.py | tests/stop_main.c | tests/stop_ui_hw.c)
                 echo "$file: a part of other tests"; continue ;;
               tests/*/*) echo "No job looks into this folder: $file"; exit 1 ;;
               tests/*_test.c) echo "$file: the job laptop runs all of these"; continue ;;

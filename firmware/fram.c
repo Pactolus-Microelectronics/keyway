@@ -18,7 +18,7 @@ enum { WREN = 0x06, WRDI = 0x04, WRITE = 0x02, READ = 0x03, RDID = 0x9F };   /* 
 static uint8_t memory[16 * 1024];
 static uint32_t id;              /* the last answer, also a wrong one. 0: nobody asked, or nobody answered */
 static int real;                 /* the F-RAM holds the cards */
-static int open;                 /* the pins are ours, and the level shifter is on */
+static int open;                 /* the pins are ours, and the level shifter is on. With OE at its VA it is always on with the 1.8 V: board_hw.c */
 static uint32_t gaps;            /* how often we had to let go of the pins, or got a wrong ID */
 
 /* TWO LOCKS, and the pins open only when both are open.
@@ -117,7 +117,7 @@ static int holds(uint32_t at, const uint8_t *what, uint32_t n) {
 }
 
 void fram_start(void) {
-    let_go();                                   /* from the first moment on, we hold the level shifter off */
+    let_go();                                   /* from the first moment on, we hold the level shifter off, if its OE hangs on PB11 */
     real = 0;
     id = 0;
     wait(10);                                   /* for the supply to rise */

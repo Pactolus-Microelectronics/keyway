@@ -103,10 +103,12 @@ class Typed(unittest.TestCase):
             with self.subTest(typed):
                 good, mv, text = self.build("--i-measured", typed)
                 self.assertEqual((good, mv, "TOOL" in text), (False, None, False), text)
-                self.assertRegex(text, r"(?s)^SWITCH THE 1\.8 V STICK OFF NOW.*destroy the F-RAM.*Pulling USB doesn't help.*Nothing was built")
+                self.assertRegex(text, r"(?s)^SWITCH THE 1\.8 V OFF NOW: pull the board's Mini-USB cable, or switch the stick off\. .*destroy the F-RAM\.\n1\. Pull out the board's Mini-USB cable\..*\n"
+                                       r"2\. Lift the F-RAM out\.\n3\. Plug USB in, .*\n4\. Pull USB out again, .*\n5\. Plug USB in only if .*\nNothing was built")
+                self.assertNotIn("n't help", text)
                 self.assertNotIn("type the volts", text)
         for words in ("--i-measured", "2.60", "V"), ("2.60",), ("--i-measured=2.60",):
-            self.assertIn("STICK OFF NOW", self.build(*words)[2], words)
+            self.assertIn("SWITCH THE 1.8 V OFF NOW", self.build(*words)[2], words)
         for typed in "1.70 1.709 0 1.8 1,80 1800 1.80V -2.60".split() + ["", "abc"]:
             with self.subTest(typed):
                 self.assertNotIn("OFF NOW", self.build("--i-measured", typed)[2])

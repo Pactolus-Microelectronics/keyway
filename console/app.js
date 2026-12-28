@@ -174,19 +174,21 @@ const locked = h => realFram() || !real.length ? ''
   : h.mv < 1710 || h.mv > 1890 ? ` The F-RAM stays locked: a person typed ${big(h.typed)} mV, but the board measures ${h.mv ? 'another voltage' : 'none'}.`
   : ' Both locks are open, but the F-RAM is not in use. Press the black button; if that does not help, look at its wires.';
 const millivolt = mv => `${big(mv)} mV${mv > 2800 ? ' or more' : ''}`;    // the board's own supply is the end of its scale
-/* Above 1,890 mV the F-RAM can break. Its supply is the 1.8 V stick and not USB, so that goes off first. This stands above everything, in
-   every act. keyway.py asks the board and tells every page what it knows (class Supply). No reading ends the order, because a loose
-   contact makes a high voltage look low. Only a person ends it, who has measured. */
+/* Above 1,890 mV the F-RAM can break. Its supply is the 1.8 V stick, so that goes off first: with the board's own USB cable, because the
+   stick gets its 5 V from the board, or with the stick's switch. This stands above everything, in every act. keyway.py asks the board and
+   tells every page what it knows (class Supply). No reading ends the order, because a loose contact makes a high voltage look low. Only a
+   person ends it, who has measured. */
 let band = null, missing; // the last message about it, while the order stands here
 const page = (path, body) => net(path, { method: 'POST', body, headers: { 'X-Page': ME } }).catch(() => {}); // without a link, the next stream brings the news
-const order = el('b'), details = el('span'), ends = Object.entries({ measured: 'I measured at the F-RAM\u2019s own contacts, and it is between 1.71 and 1.89 V', none: 'No F-RAM is connected to this board', off: 'The 1.8 V stick is switched off' })
+const order = el('b'), details = el('span'), ends = Object.entries({ measured: 'I measured at the F-RAM\u2019s place, and it is between 1.71 and 1.89 V', none: 'No F-RAM belongs to this board', off: 'The 1.8 V is switched off' })
   .map(([name, t]) => { const b = el('button', 'b', t); b.name = name; b.hidden = true; b.onclick = () => page('/api/alarm', name); return b; });
 order.setAttribute('role', 'alert'); $('alarm').append(order); // it is always there, but empty. And only the order is an alert: a screen reader would read each new number aloud
 /* What comes after the order. The steps stand under the band and scroll with the page, so the band leaves room for the act. The stick is set
-   while nothing hangs on it: the F-RAM must never see how it is set. keyway.py says the same in its window (STEPS). */
+   while the F-RAM is out: the F-RAM must never see how it is set. keyway.py says the same in its window (NOW and STEPS). */
 const steps = el('ol', 'steps');
-steps.append(...['Unplug the board\u2019s USB cable.', 'Pull out the stick\u2019s 1.8 V wire, so that nothing hangs on the stick.', 'Switch the stick on, set it to 1.8 V with the multimeter, and switch it off again.',
-  'Put the wire back, switch the stick on, and measure at the F-RAM\u2019s own contacts.', 'Only if it is between 1.71 and 1.89 V there, plug USB in. If not, switch the stick off and start again.'].map(t => el('li', '', t)));
+steps.append(...['Pull out the board\u2019s Mini-USB cable. The stick gets its power from the board, so its 1.8 V goes off too.', 'Lift the F-RAM out.',
+  'Plug USB in, switch the stick on, and set it to 1.8 V. Measure at the F-RAM\u2019s empty place with the multimeter.', 'Pull USB out again, and put the F-RAM back.',
+  'Plug USB in only if it was between 1.71 and 1.89 V there. If not, leave the F-RAM out.'].map(t => el('li', '', t)));
 /* What to do about the locks and the supply of the F-RAM. While the order stands, only the order says what to do, and style.css hides this. */
 const advice = t => el('span', 'advice', t);
 function supply(m, late) {
@@ -197,12 +199,12 @@ function supply(m, late) {
   band = m.supply === 'high' ? m : null; document.body.classList.toggle('alarm', !!band);
   const news = band && !order.textContent, high = m.high ? `The highest was ${millivolt(m.high)}` : 'The highest number is lost';
   const now = m.mv === null ? 'There is no number from the board now.' : m.mv ? `Now the board reads ${millivolt(m.mv)}.` : 'Now it is not measured.', danger = `${high}, and above 2,400 mV the F-RAM can break.`;
-  if (news) { order.textContent = 'Switch the 1.8 V stick off now.'; $('alarm').append(details, ...ends); }
+  if (news) { order.textContent = 'Switch the 1.8 V off now: pull the board\u2019s Mini-USB cable, or switch the stick off.'; $('alarm').append(details, ...ends); }
   if (!band) { if (order.textContent) { order.textContent = ''; $('alarm').replaceChildren(order); steps.remove(); } return; }
   const away = m.end.includes('off'); if (away) steps.remove(); else if (!steps.isConnected) $('alarm').after(steps); // away: the board with the stick isn't here
   details.textContent = away ? ` ${danger} This is not the real board, so the order comes back when that one is connected. `
     : m.end.length ? ` ${now} ${high}. A loose contact can make a high voltage look low, so only the multimeter can tell. Press \u201cI measured\u201d only after the steps at the top of this page. `
-    : ` ${now} ${danger} Pulling USB alone does not help, because the stick feeds the F-RAM. After the steps at the top of this page, the button that ends this alarm appears here.${m.typed === 0 ? ' No F-RAM is connected? Then just press the black button, and a button for that appears here.' : ''}`;
+    : ` ${now} ${danger} After the steps at the top of this page, the button that ends this alarm appears here.${m.typed === 0 ? ' No F-RAM belongs to this board? Then just switch the stick off and press the black button, and a button for that appears here.' : ''}`;
   for (const e of ends) e.hidden = !m.end.includes(e.name); // in place: a new button would take the click or the focus away
   if (!news || was.bottom <= 0 || was.top >= innerHeight) return;
   // The band has just come, and it has moved the page. The person saw the buttons of the act, so they stay in sight.

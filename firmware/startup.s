@@ -49,7 +49,8 @@
 .text
 /* EVERY FAULT ENDS HERE, and so do a panic of the Rust core and an interrupt without a handler.
    From now on nobody measures the F-RAM's supply. So its level shifter goes off (OE is PB11), as in
-   fram_pins(0) of board_hw.c.
+   fram_pins(0) of board_hw.c. That needs the wire from PB11 to OE. With OE at the shifter's VA, the shifter stays on
+   with the 1.8 V, and PB12 to PB15 stay as they are: nobody lets go of them here.
    The timer would go on without us, with four steady lights that look healthy. So we
    take its pins away. Then only the red light, PD14, blinks fast, and no other state looks like that.
    No stack and no variable here, because they can be what broke. A fault can also come before the ports

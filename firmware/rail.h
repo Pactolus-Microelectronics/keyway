@@ -51,7 +51,7 @@
    up again in the 1.9 us of a reading: 1.95 V look like 1.88 V. With 100 pF at the pin, 12 kOhm are enough. So
    ui_hw.c measures twice, first with the pull-down and then with the pull-up. The first reading is
    too low and the second too high, so the truth lies between them. More than RAIL_PULL apart means no
-   good contact, and the answer is 0. With our 4.7 kOhm and up to 100 pF they are less than 10 mV
+   good contact, and the answer is 0. With 4.7 kOhm or less and up to 100 pF they are less than 10 mV
    apart, for 30 and for 50 kOhm in the chip (table 48). tests/ui_hw_test.c tries contacts up to 1 MOhm with up
    to 100 nF, also five measurements in a row, as fram.c makes them: a voltage that looks good is at most 1.95 V, before
    the 26 mV from above. With only a little more than 100 nF that is not true, see below.
@@ -77,7 +77,7 @@
    A WIRE WITH 3.3 OR 5 V AT PC1. While the ADC reads the pin, it isn't five-volt tolerant (note 5, page 63). Then its
    absolute limit is 4.0 V (table 11, page 80), and 3.3 V stay below that. 5 V don't: a direct wire puts them on the
    pin already in the first measurement, and through a very bad contact the second one can lift the pin to about
-   4.5 V. Only the resistors in the wire limit the current then. ST also wants the pull resistors off above
+   4.5 V. Only a resistor in the wire limits the current then, and a direct wire has none. ST also wants the pull resistors off above
    VDD + 0.3 V (note 5, page 117), and we can't know the voltage before we measure. So: never 5 V at this pin. */
 #ifndef RAIL_H
 #define RAIL_H
