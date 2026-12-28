@@ -22,7 +22,7 @@ You need Python 3.9 or newer. Nothing else for the first two lines.
 | Make a card | `python keyway.py make "HOCAM" --speed 6000` | |
 | Is the card on the stick healthy? | `python keyway.py check` | `check.bat` |
 | Use the emulated ARM chip | `python keyway.py start --emu` (needs QEMU) | |
-| Play the show again and again for 30 minutes, and count errors | `python keyway.py rehearse` (`--minutes 2`, `--emu`) | |
+| Play the show again and again for 30 minutes, and count errors (a too high voltage is one) | `python keyway.py rehearse` (`--minutes 2`, `--emu`) | |
 | Does the real board work? One table, one line to copy | `python tests/hil.py` (`--quick`, `--pull`, `--emu`) | |
 
 Keep the first window open and run the other commands in a second one.
@@ -69,16 +69,19 @@ voltage meter, and `i2c1.c` the small screen. The stick is still an empty functi
 defines the same function replaces the empty one.
 
 More than 1.89 V can destroy the F-RAM, so it has two locks. A person measures its supply and types the value
-(`--i-measured`), and the board measures it too: at the start, around every access, and about every 0.1 s in between.
+(`--i-measured`), and from then on the board measures it too: at the start, around every access, and about every 0.1 s in
+between. Without a typed value the F-RAM stays off, and the board measures only when it is asked.
 If one of them says no, the board sends the F-RAM no signal, and 16 KB of ordinary memory take its place. The locks
 can't switch off the F-RAM's own supply, so they can't protect it from a supply that is set too high. Only the person
 with the multimeter can.
 
 While a real board is connected, `keyway.py` asks it for this voltage about every four seconds, whenever nobody else
-talks to it. The board also says the highest voltage that it has measured since its start. One number above 1.89 V puts an
-order at the top of the page: switch the 1.8 V stick off. No later number takes the order away, because a loose contact
-can make a high voltage look good. A person ends it with a button, after measuring at the F-RAM and pressing the black
-button of the board. Until then the file `.keyway-alarm.json` keeps the alarm, also when Keyway starts again.
+talks to it. The board also says the highest voltage that it has measured since its start, and with a typed value it
+reports one above 1.89 V by itself. Then an order stands at the top of the page and in the window of `keyway.py`: switch
+the 1.8 V stick off, and set it again only while nothing hangs on it. No later number takes the order away, because a
+loose contact can make a high voltage look good. A person ends it with a button, after measuring at the F-RAM's own
+contacts. Until then the file `.keyway-alarm.json` keeps the alarm, also when Keyway starts again. `tests/hil.py` sets the
+same alarm, and fails while one stands.
 A rise that is shorter than 0.1 s, or one behind a contact that is always bad, stays unseen.
 
 `board_real` returns the syllabus weeks whose hardware is real, and the page shows them as real. Week 7
@@ -104,6 +107,8 @@ is one of them only while the board measures a voltage on pin PC1.
 
 Lines that start with `~` show the work: F-RAM access, checksums, lights, tones, interrupts.
 `~fram lost` means that the board has stopped using the F-RAM, and that ordinary memory stands in for it until the next start.
+`~high 2600` belongs to no command. The board sends it by itself, between two commands: its F-RAM supply was 2,600 mV at the
+highest. It comes at once and then every second until the board starts again, and only if somebody has typed a voltage.
 
 The blue button works without a laptop. A short press puts the next card on the stick, a press of one
 second breaks it, and the next long press heals it. The board then announces each command itself, for
@@ -124,10 +129,10 @@ list of repairs.
 - The drivers for the F-RAM, lights, sound, button, voltage and screen (`firmware/*.c`): only on a laptop, with the
   C tests in `tests/`. They run against models of the registers and of the F-RAM, which we wrote from the datasheets.
   A model can have the same mistake as the driver, so only the real board can prove them.
-- `keyway.py`, `hil.py` and the `.bat` files: 188 tests on Windows 11 with a fake serial port that is busy,
+- `keyway.py`, `hil.py` and the `.bat` files: 223 tests on Windows 11 with a fake serial port that is busy,
   silent, noisy, pulled out in the middle of a line, or restarts. The `.bat` files ran in `cmd`, also from
   folders with a space, `ş`, `%`, `^` and `&` in the name.
-- The page: 52 tests in Microsoft Edge without a window (`node tests/test_page.js`, Node.js 22 or newer), on the same
+- The page: 54 tests in Microsoft Edge without a window (`node tests/test_page.js`, Node.js 22 or newer), on the same
   fake serial port: after a restart or a pulled cable, does it show the card that the board holds now? After every mix
   of damaged blocks, do its words fit the bytes?
 - **Not tested:** the real STM32F407, the F-RAM, the level shifter, any wire, and a real serial port.
