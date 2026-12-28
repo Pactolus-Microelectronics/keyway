@@ -1431,10 +1431,13 @@ class Saved(Supplied):
         said, = self.orders()
         self.assertIn("was 2,600 mV", said)
         self.assertTrue(said.isascii())  # an old Windows console can't show more
-        steps = "Pulling USB alone does not help", "1. Unplug USB", "2. Pull out the wire", "3. Switch the stick on, set it to 1.8 V", "4. Put the wire back", "measure at the F-RAM's own contacts", "5. Only then plug USB in", "the button that ends this alarm"
+        steps = "Pulling USB alone does not help", "1. Unplug the board's USB cable.", "2. Pull out the stick's 1.8 V wire", "3. Switch the stick on, set it to 1.8 V", "switch it off again", "4. Put the wire back", "measure at the F-RAM's own contacts", "5. Only if it is between 1.71 and 1.89 V there, plug USB in.", "the button that ends this alarm"
         places = [said.index(x) for x in steps]
         self.assertEqual(places, sorted(places))
         self.assertNotIn("black button", said)  # a person has typed a voltage, so there is an F-RAM
+        page = (ROOT / "console" / "app.js").read_text("utf-8").replace("\\u2019", "'")
+        same = re.findall(r"\d\. (.*)", keyway.STEPS)
+        self.assertEqual((len(same), [x for x in same if f"'{x}'" not in page]), (5, []))  # the page says the same steps
         self.mv = 1800
         self.black_button()
         soon(lambda: self.press(), LONG)

@@ -359,11 +359,12 @@ class Stream(queue.Queue):
 
 # What a person must do, in this order. The stick is set while nothing hangs on it: the F-RAM must never see how it is set. The page says the same.
 STEPS = """Pulling USB alone does not help, because the stick feeds the F-RAM.
-  1. Unplug USB.
-  2. Pull out the wire that brings the stick's 1.8 V to the breadboard.
+  1. Unplug the board's USB cable.
+  2. Pull out the stick's 1.8 V wire, so that nothing hangs on the stick.
   3. Switch the stick on, set it to 1.8 V with the multimeter, and switch it off again.
   4. Put the wire back, switch the stick on, and measure at the F-RAM's own contacts.
-  5. Only then plug USB in: after that, the button that ends this alarm is on Keyway's page."""
+  5. Only if it is between 1.71 and 1.89 V there, plug USB in. If not, switch the stick off and start again.
+After that, the button that ends this alarm is on Keyway's page."""
 
 
 class Supply:
@@ -416,7 +417,7 @@ class Supply:
 
     def message(self):
         state = "high" if self.high is not None and not self.away else "in range" if self.mv is not None and self.LOW <= self.mv <= self.HIGH else "unknown"
-        return {"supply": state, "mv": self.mv, "max": self.top, "high": self.high, "end": self.buttons() if state == "high" else []}
+        return {"supply": state, "mv": self.mv, "max": self.top, "high": self.high, "typed": self.typed, "end": self.buttons() if state == "high" else []}
 
     def good(self):
         """Are both numbers there, and is none of them too high?"""
