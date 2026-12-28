@@ -47,7 +47,7 @@ ORDER = "SWITCH THE 1.8 V OFF NOW: pull the board's Mini-USB cable, or switch th
 STEPS = ("1. Pull out the board's Mini-USB cable. The stick gets its power from the board, so its 1.8 V goes off too. 2. Lift the F-RAM out. "
          "3. Plug USB in, switch the stick on, and set it to 1.8 V. Measure at the F-RAM's empty place with the multimeter. 4. Pull USB out again, and put the F-RAM back. "
          "5. Plug USB in only if it was between 1.71 and 1.89 V there. If not, leave the F-RAM out")
-MULTIMETER = "Measure with the multimeter before you turn anything, and lift the F-RAM out before you set the stick"
+MULTIMETER = "Measure with the multimeter before you turn anything, and pull USB out and lift the F-RAM out before you set the stick"
 WIRING = "wire|contact|cable|ground|loose"  # words that send a person to a wire
 PATIENCE = Wire.PATIENCE  # an answer that comes later than this is lost for the page too
 # What the firmware must say about the public card. The practice board says the same (tests/test_hil.py).

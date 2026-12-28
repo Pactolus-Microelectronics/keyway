@@ -446,7 +446,7 @@ class Broken(Bench):
             text = self.only("voltage", f"{mv} mV", disguise={**PARTS, b'"mv":0': b'"mv":%d' % mv})
             self.assertRegex(text, r"voltage +FAIL +.* too low.*loose contact can also make a HIGH voltage look low.*[Mm]easure with the multimeter before you turn anything")
             self.assertNotRegex(text, "(?i)dangerous|set too low|unplug|switch the|\\bnow\\b")
-            self.assertIn("lift the F-RAM out before you set the stick", text)
+            self.assertIn("pull USB out and lift the F-RAM out before you set the stick", text)  # nobody touches the F-RAM while it has power
 
     def test_a_voltage_that_was_too_high_and_is_low_now(self):
         """Somebody has switched the stick off meanwhile. The table must still say what was wrong."""
