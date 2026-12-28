@@ -833,6 +833,22 @@ class High(Bench):
             return run(line).replace(b'"max":0', b'"max":2600') if state else run(line)
         self.high(["serial link", "voltage"], change)
 
+    def test_right_before_the_stick_goes_off(self):
+        """--pull asks for the stick to be switched on again. That must never be the newest order on the screen after this one."""
+        for command in b"HIL-", b"make", b"dump 7", b"dump 8":
+            with self.subTest(command):
+                state = []
+
+                def change(run, line):
+                    if b"HIL-" in line:  # the name of a new card. "all acts" makes the first one, this test the second
+                        state.append("card")
+                    if command in line and state == ["card"] * 2:
+                        state.append("said")
+                        return self.LINE + run(line)
+                    return run(line)
+                text = self.high(["survival", "voltage"], change, args=("--port", "COM5", "--pull"))
+                self.assertEqual((state, "stick on again" in text, "this test didn't run" in text), (["card", "card", "said"], False, False), text)
+
     def test_while_the_stick_comes_back(self):
         """--pull: "switch the stick on again" was the last order. The test ends at once, and doesn't wait for a restart."""
         makes = []

@@ -524,6 +524,7 @@ class Bench:
             b.ask("src " + line)
         need(b.ask("make")["err"] == 0, "the board refused the new card")
         before = b.dump(7), b.dump(8)
+        need(not self.high(), "the test stopped, because it needs the stick once more")  # it can rise during the commands above too
         # The stick feeds the F-RAM. The cable goes out first and in last, so that no signal is higher than the F-RAM's supply.
         self.tell("Pull the board's own USB cable now. Then switch off the 1.8 V stick and count to five.\n"
                   "Switch the stick on again first, and plug the cable in after it. The CP2102 stays in. You have 2 minutes.")
