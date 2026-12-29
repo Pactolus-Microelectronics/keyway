@@ -197,7 +197,8 @@ static void run(const char *p) {
     else if (word(&p, "poke")) {
         uint32_t a = number(&p, 10);
         uint8_t v = (uint8_t)number(&p, 16), was;
-        if (a < 640 || a > 959) { put("{\"r\":\"err\",\"m\":\"poke works on bytes 640 to 959\"}\n"); return; }
+        /* XMP and EXPO, and the 32 bytes of the OFP profile behind them (CARD.md). The maker's data comes after that. */
+        if (a < 640 || a > 991) { put("{\"r\":\"err\",\"m\":\"poke works on bytes 640 to 991\"}\n"); return; }
         fram_read(SLOT(STICK) + a, &was, 1);
         save(SLOT(STICK) + a, &v, 1);
         put("{\"r\":\"poke\",\"a\":"); num(a); put(",\"was\":\""); hex(was, 2); put("\",\"now\":\""); hex(v, 2); put("\"}\n");

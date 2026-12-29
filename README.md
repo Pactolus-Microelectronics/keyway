@@ -106,7 +106,7 @@ is one of them only while the board measures a voltage on pin PC1.
 | `plug 3` | copies card 3 to the stick |
 | `read` | the card, decoded by spdr |
 | `check` | the four calculated and stored checksums |
-| `poke 854 91` | writes one byte (640 to 959) |
+| `poke 854 91` | writes one byte (640 to 991: XMP, EXPO and the OFP profile) |
 | `heal` | what was broken, healed, and left |
 | `src`, then `src speed = 6000` and so on | starts an OFP file, then adds one line at a time |
 | `write` | writes that file on the stick, and says where each of the 320 bytes came from. `"stays":1` means that the card is in the F-RAM and stays without power |
@@ -133,8 +133,8 @@ list of repairs.
 - `core/`: 10 tests on Windows 11. Every possible change of a single byte in the 320 bytes is noticed in the right
   block, 20,000 randomly damaged cards never cause a crash, and in 10,000 more, healing twice never loses a profile
   without saying so.
-- Firmware: 1,367 commands on QEMU's Cortex-M4 gave the same 5,262 lines as the browser version, apart from the
-  processor's own ID. With five more cards, which we may not publish, it is 5,287 lines. Repeated on Windows 11.
+- Firmware: 1,370 commands on QEMU's Cortex-M4 gave the same 5,270 lines as the browser version, apart from the
+  processor's own ID. With five more cards, which we may not publish, it is 5,295 lines. Repeated on Windows 11.
 - The drivers for the F-RAM, lights, button, voltage and screen (`firmware/*.c`): on a laptop, with the
   C tests in `tests/`. They run against models of the registers and of the F-RAM, which we wrote from the datasheets.
   A model can have the same mistake as the driver, so only the real board can prove them. What it has shown so far
@@ -153,6 +153,7 @@ list of repairs.
 - The whole show again and again on the same board and the same day, `python keyway.py rehearse` for 30 minutes: 358 shows,
   29,714 commands, 0 errors, 0 reconnects and 0 restarts. The F-RAM's supply was between 1,800 and 1,805 mV each time that
   the board said it (414 times).
+- Both tests on the real board were done with the firmware before `poke` reached byte 991.
 - **Not tested:** the played stick, a second board, a run of more than 30 minutes on the real board, and a supply
   that is really too high.
   No PC has started with a card made here.

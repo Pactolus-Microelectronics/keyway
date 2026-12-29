@@ -12,3 +12,11 @@ console/cards-private.js
 oled-*.pbm
 # keyway.py writes it when the 1.8 V of the F-RAM was too high, and a person deletes it with a button on the page.
 .keyway-alarm.json
+# Programs, and cards that we have no permission to publish. The public card is the only .spd in git.
+*.exe
+*.dll
+private-cards/
+*.spd
+!/cards/teamgroup-6000.spd
+# What the commands of README.md save.
+/*.ofp.toml

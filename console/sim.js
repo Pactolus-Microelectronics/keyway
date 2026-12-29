@@ -73,7 +73,7 @@ class PracticeBoard {
       say(`{"r":"file","text":"${String.fromCharCode(...this.mem.subarray(o, o + n)).replaceAll('"', '\\"').replaceAll(tail, '\\n')}"}`);
     } else if (cmd === 'poke') {
       const a = +rest[0], v = parseInt(rest[1], 16) & 255;
-      if (!(a >= 640 && a <= 959)) say('{"r":"err","m":"poke works on bytes 640 to 959"}');
+      if (!(a >= 640 && a <= 991)) say('{"r":"err","m":"poke works on bytes 640 to 991"}');
       else { const was = fram[STICK + a]; fram[STICK + a] = v; say(`~fram w ${hx(STICK + a, 6)} 1`); say(`{"r":"poke","a":${a},"was":"${hx(was, 2)}","now":"${hx(v, 2)}"}`); }
     } else if (cmd === 'test') say('{"r":"test","seconds":20}');
     else say('{"r":"err","m":"unknown command"}');
