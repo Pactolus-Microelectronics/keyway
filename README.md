@@ -1,11 +1,19 @@
 # Keyway
 
-A repair tool for the ID card (SPD) of a DDR5 RAM stick. It reads the fast profiles
-(Intel XMP 3.0 and AMD EXPO), proves which blocks are healthy, heals a damaged block
-from its healthy twin, and writes both formats from one small open text file.
+[![CI](https://github.com/Pactolus-Microelectronics/keyway/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Pactolus-Microelectronics/keyway/actions/workflows/ci.yml)
 
-That file format is [Open Fast Profile](https://github.com/Pactolus-Microelectronics/open-fast-profile)
-(OFP). Keyway is its first user.
+A repair tool for the ID card (SPD) of DDR5 memory. It runs on an STM32F407 board, and the card is kept in an
+F-RAM, a memory chip that is wired to the board. **No real memory stick is connected.** Keyway reads the fast
+profiles (Intel XMP 3.0 and AMD EXPO), proves which blocks are healthy, heals a damaged block from its healthy
+twin, and writes both formats from one small open text file.
+
+<img src="docs/keyway-board.jpg" width="360" alt="The board from above: the blue STM32F407 Discovery, a breadboard with the level shifter and a small screen that shows MERT, many wires, and the F-RAM on its own small board at the bottom right">
+
+The presentation of 30 December 2026: [PDF](presentation/Keyway-presentation.pdf) and
+[PowerPoint](presentation/Keyway-presentation.pptx). The PowerPoint has the films inside.
+
+The format of the text file is [Open Fast Profile](https://github.com/Pactolus-Microelectronics/open-fast-profile)
+(OFP). The desktop app [OFP Studio](https://github.com/Pactolus-Microelectronics/ofp-studio) works with this board too.
 
 ## Start
 
@@ -153,7 +161,9 @@ list of repairs.
 - The whole show again and again on the same board and the same day, `python keyway.py rehearse` for 30 minutes: 358 shows,
   29,714 commands, 0 errors, 0 reconnects and 0 restarts. The F-RAM's supply was between 1,800 and 1,805 mV each time that
   the board said it (414 times).
-- Both tests on the real board were done with the firmware before `poke` reached byte 991.
+- Both tests above were done with the firmware before `poke` reached byte 991. On 29 December 2026, `python tests/hil.py`
+  ran again on the same board, with the firmware of version 0.1.0: 8 PASS and 0 FAIL, 2,000 right answers of 2,000, and
+  500 healed blocks of 500.
 - **Not tested:** the played stick, a second board, a run of more than 30 minutes on the real board, and a supply
   that is really too high.
   No PC has started with a card made here.
