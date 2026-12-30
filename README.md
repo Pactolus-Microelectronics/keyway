@@ -7,7 +7,7 @@ F-RAM, a memory chip that is wired to the board. **No real memory stick is conne
 profiles (Intel XMP 3.0 and AMD EXPO), proves which blocks are healthy, heals a damaged block from its healthy
 twin, and writes both formats from one small open text file.
 
-The board decodes the card with [spdr](https://github.com/The-Open-Memory-Initiative-OMI/spdr), our own open-source
+The board decodes the card with [spdr](https://github.com/Pactolus-Microelectronics/spdr), our own open-source
 Rust library for DDR5 SPD data.
 
 <img src="docs/keyway-board.jpg" width="360" alt="The board from above: the blue STM32F407 Discovery, a breadboard with the level shifter and a small screen that shows MERT, many wires, and the F-RAM on its own small board at the bottom right">
